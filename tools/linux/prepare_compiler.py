@@ -51,6 +51,7 @@ subprocess.run(['g++','-std=c++20','-O2','-static-libstdc++','-static-libgcc',
     str(next(BUILD.rglob('libraylib.a'))),'-lGL','-lX11','-ldl','-pthread','-lm',
     '-o',str(OUT / 'bin/sotc-video-tool')],check=True)
 subprocess.run(['g++', '-std=c++20', '-O2', '-static-libstdc++', '-static-libgcc',
+    '-I'+str(ROOT / 'PS2Recomp/ps2xRuntime/include'),
     '-I'+str(BUILD / '_deps/raylib-src/src'),
     '-I'+str(BUILD / '_deps/raylib-src/src/external/glfw/include'),
     str(ROOT / 'tools/linux/input_tool.cpp'), str(next(BUILD.rglob('libraylib.a'))),

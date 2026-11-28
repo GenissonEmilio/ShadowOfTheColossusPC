@@ -1101,6 +1101,12 @@ bool PS2Runtime::initialize(const char *title)
         setenv("RESOURCE_NAME", "shadow-of-the-colossus-pc", 0);
 #endif
         InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+        // The desktop pad code polls GLFW directly. Raylib's hotplug callback
+        // indexes its four-slot name cache with an unbounded GLFW joystick ID.
+        if (IsWindowReady())
+            glfwSetJoystickCallback(nullptr);
+#endif
 #if defined(__ANDROID__)
         if (!IsWindowReady() || !ps2x::android::initializeRenderer())
         {

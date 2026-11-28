@@ -23,14 +23,12 @@
 #include <array>
 #include <string_view>
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+#define GLFW_INCLUDE_NONE
+#include "GLFW/glfw3.h"
+#include "runtime/desktop_gamepad.h"
 #if defined(__linux__)
 #include "runtime/linux_gamepad_mappings.h"
 #endif
-// GLFW is linked by the desktop raylib backend. A present joystick may have
-// no mapping: raylib still reports it available, but returns no gamepad input.
-extern "C" int glfwJoystickIsGamepad(int jid);
-extern "C" const char *glfwGetGamepadName(int jid);
-extern "C" const char *glfwGetJoystickGUID(int jid);
 #endif
 
 namespace
@@ -90,7 +88,7 @@ namespace
                 name.find("ps4 controller") != name.npos || name.find("ps5 controller") != name.npos ||
                 name.find("dualshock") != name.npos || name.find("dualsense") != name.npos || name.find("sony") != name.npos;
         };
-        const std::string raw = lowerName(GetGamepadName(index));
+        const std::string raw = lowerName(glfwGetJoystickName(index));
         if (raw.find("xbox") != raw.npos || raw.find("x-box") != raw.npos || raw.find("xinput") != raw.npos)
             return PromptStyle::Xbox;
         return sonyName(raw) || sonyName(lowerName(glfwGetGamepadName(index))) ? PromptStyle::PlayStation : PromptStyle::Xbox;
@@ -162,7 +160,12 @@ namespace
 
 namespace {
     std::mutex gamepadMutex;
-    std::array<ps2pad::GamepadState, 4> gamepads;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    constexpr int gamepadSlots = GLFW_JOYSTICK_LAST + 1;
+#else
+    constexpr int gamepadSlots = 4;
+#endif
+    std::array<ps2pad::GamepadState, gamepadSlots> gamepads;
     int selectedGamepad = -1;
     bool stateReleaseGate = false;
 }
@@ -170,20 +173,47 @@ namespace {
 void ps2pad::pollGamepads()
 {
     loadGamepadMappings();
-    std::array<GamepadState, 4> snapshot;
-    for (int i = 0; i < 4; ++i) {
-        if (!IsGamepadAvailable(i)) continue;
+    decltype(gamepads) snapshot;
+    for (int i = 0; i < gamepadSlots; ++i) {
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
-        if (!glfwJoystickIsGamepad(i)) continue;
-#endif
+        GLFWgamepadstate raw{};
+        if (!glfwGetGamepadState(i, &raw)) continue;
+        const char *name = glfwGetJoystickName(i);
+        if (name && auxiliaryGamepadInterface(name)) continue;
+        // GLFW joystick IDs can be sparse and exceed raylib's gamepad cache.
+        constexpr int buttonMap[] = {
+            GAMEPAD_BUTTON_RIGHT_FACE_DOWN, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT,
+            GAMEPAD_BUTTON_RIGHT_FACE_LEFT, GAMEPAD_BUTTON_RIGHT_FACE_UP,
+            GAMEPAD_BUTTON_LEFT_TRIGGER_1, GAMEPAD_BUTTON_RIGHT_TRIGGER_1,
+            GAMEPAD_BUTTON_MIDDLE_LEFT, GAMEPAD_BUTTON_MIDDLE_RIGHT, GAMEPAD_BUTTON_MIDDLE,
+            GAMEPAD_BUTTON_LEFT_THUMB, GAMEPAD_BUTTON_RIGHT_THUMB,
+            GAMEPAD_BUTTON_LEFT_FACE_UP, GAMEPAD_BUTTON_LEFT_FACE_RIGHT,
+            GAMEPAD_BUTTON_LEFT_FACE_DOWN, GAMEPAD_BUTTON_LEFT_FACE_LEFT,
+        };
+        constexpr int axisMap[] = {
+            GAMEPAD_AXIS_LEFT_X, GAMEPAD_AXIS_LEFT_Y, GAMEPAD_AXIS_RIGHT_X, GAMEPAD_AXIS_RIGHT_Y,
+            GAMEPAD_AXIS_LEFT_TRIGGER, GAMEPAD_AXIS_RIGHT_TRIGGER,
+        };
+        static_assert(std::size(buttonMap) == GLFW_GAMEPAD_BUTTON_LAST + 1);
+        static_assert(std::size(axisMap) == GLFW_GAMEPAD_AXIS_LAST + 1);
+        snapshot[i].index = i;
+        for (size_t button = 0; button < std::size(buttonMap); ++button)
+            snapshot[i].buttons[buttonMap[button]] = raw.buttons[button] == GLFW_PRESS;
+        for (size_t axis = 0; axis < std::size(axisMap); ++axis)
+            snapshot[i].axes[axisMap[axis]] = raw.axes[axis];
+        snapshot[i].buttons[GAMEPAD_BUTTON_LEFT_TRIGGER_2] = raw.axes[GLFW_GAMEPAD_AXIS_LEFT_TRIGGER] > 0.1f;
+        snapshot[i].buttons[GAMEPAD_BUTTON_RIGHT_TRIGGER_2] = raw.axes[GLFW_GAMEPAD_AXIS_RIGHT_TRIGGER] > 0.1f;
+#else
+        if (!IsGamepadAvailable(i)) continue;
         snapshot[i].index = i;
         for (int button = GAMEPAD_BUTTON_LEFT_FACE_UP; button <= GAMEPAD_BUTTON_RIGHT_THUMB; ++button)
             snapshot[i].buttons[button] = IsGamepadButtonDown(i, button);
         for (int axis = GAMEPAD_AXIS_LEFT_X; axis <= GAMEPAD_AXIS_RIGHT_TRIGGER; ++axis)
             snapshot[i].axes[axis] = GetGamepadAxisMovement(i, axis);
+#endif
     }
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
-    static std::array<PromptPadActivity, 4> promptActivity;
+    static std::array<PromptPadActivity, gamepadSlots> promptActivity;
     int promptPad = -1;
 #endif
     {
@@ -223,7 +253,7 @@ ps2pad::GamepadState ps2pad::readGamepad()
         return {};
     }
     int first = -1;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < gamepadSlots; ++i) {
         if (gamepads[i].index < 0) continue;
         if (first < 0) first = i;
         bool pressed = false;

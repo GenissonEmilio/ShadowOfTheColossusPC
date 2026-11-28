@@ -1,4 +1,5 @@
 #include "runtime/host_menu.h"
+#include "runtime/ps2_pad.h"
 #include <map>
 #include <string>
 #include <cstdlib>
@@ -86,18 +87,6 @@ namespace ps2_stubs
             }
         }
 
-        int findFirstGamepad()
-        {
-            for (int i = 0; i < 4; ++i)
-            {
-                if (IsGamepadAvailable(i))
-                {
-                    return i;
-                }
-            }
-            return -1;
-        }
-
         void applyGamepadState(PadInputState &state)
         {
             if (!IsWindowReady() || hostmenu::inputBlocked())
@@ -105,8 +94,8 @@ namespace ps2_stubs
                 return;
             }
 
-            const int gamepad = findFirstGamepad();
-            if (gamepad < 0)
+            const auto gamepad = ps2pad::readGamepad();
+            if (gamepad.index < 0)
             {
                 return;
             }
@@ -115,31 +104,31 @@ namespace ps2_stubs
             // D-Pad -> LEFT_FACE_*, Cross/Circle/Square/Triangle -> RIGHT_FACE_*
             // L1/R1 -> TRIGGER_1, L2/R2 -> TRIGGER_2, L3/R3 -> THUMB
             // Select/Start -> MIDDLE_LEFT/MIDDLE_RIGHT
-            state.lx = axisToByte(GetGamepadAxisMovement(gamepad, GAMEPAD_AXIS_LEFT_X));
-            state.ly = axisToByte(GetGamepadAxisMovement(gamepad, GAMEPAD_AXIS_LEFT_Y));
-            state.rx = axisToByte(GetGamepadAxisMovement(gamepad, GAMEPAD_AXIS_RIGHT_X));
-            state.ry = axisToByte(GetGamepadAxisMovement(gamepad, GAMEPAD_AXIS_RIGHT_Y));
+            state.lx = axisToByte(gamepad.axes[GAMEPAD_AXIS_LEFT_X]);
+            state.ly = axisToByte(gamepad.axes[GAMEPAD_AXIS_LEFT_Y]);
+            state.rx = axisToByte(gamepad.axes[GAMEPAD_AXIS_RIGHT_X]);
+            state.ry = axisToByte(gamepad.axes[GAMEPAD_AXIS_RIGHT_Y]);
 
-            setButton(state, kPadBtnUp, IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_LEFT_FACE_UP));
-            setButton(state, kPadBtnDown, IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_LEFT_FACE_DOWN));
-            setButton(state, kPadBtnLeft, IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_LEFT_FACE_LEFT));
-            setButton(state, kPadBtnRight, IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_LEFT_FACE_RIGHT));
+            setButton(state, kPadBtnUp, gamepad.buttons[GAMEPAD_BUTTON_LEFT_FACE_UP]);
+            setButton(state, kPadBtnDown, gamepad.buttons[GAMEPAD_BUTTON_LEFT_FACE_DOWN]);
+            setButton(state, kPadBtnLeft, gamepad.buttons[GAMEPAD_BUTTON_LEFT_FACE_LEFT]);
+            setButton(state, kPadBtnRight, gamepad.buttons[GAMEPAD_BUTTON_LEFT_FACE_RIGHT]);
 
-            setButton(state, kPadBtnCross, IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_RIGHT_FACE_DOWN));
-            setButton(state, kPadBtnCircle, IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_RIGHT_FACE_RIGHT));
-            setButton(state, kPadBtnSquare, IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_RIGHT_FACE_LEFT));
-            setButton(state, kPadBtnTriangle, IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_RIGHT_FACE_UP));
+            setButton(state, kPadBtnCross, gamepad.buttons[GAMEPAD_BUTTON_RIGHT_FACE_DOWN]);
+            setButton(state, kPadBtnCircle, gamepad.buttons[GAMEPAD_BUTTON_RIGHT_FACE_RIGHT]);
+            setButton(state, kPadBtnSquare, gamepad.buttons[GAMEPAD_BUTTON_RIGHT_FACE_LEFT]);
+            setButton(state, kPadBtnTriangle, gamepad.buttons[GAMEPAD_BUTTON_RIGHT_FACE_UP]);
 
-            setButton(state, kPadBtnL1, IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_LEFT_TRIGGER_1));
-            setButton(state, kPadBtnR1, IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_RIGHT_TRIGGER_1));
-            setButton(state, kPadBtnL2, IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_LEFT_TRIGGER_2));
-            setButton(state, kPadBtnR2, IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_RIGHT_TRIGGER_2));
+            setButton(state, kPadBtnL1, gamepad.buttons[GAMEPAD_BUTTON_LEFT_TRIGGER_1]);
+            setButton(state, kPadBtnR1, gamepad.buttons[GAMEPAD_BUTTON_RIGHT_TRIGGER_1]);
+            setButton(state, kPadBtnL2, gamepad.buttons[GAMEPAD_BUTTON_LEFT_TRIGGER_2]);
+            setButton(state, kPadBtnR2, gamepad.buttons[GAMEPAD_BUTTON_RIGHT_TRIGGER_2]);
 
-            setButton(state, kPadBtnL3, IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_LEFT_THUMB));
-            setButton(state, kPadBtnR3, IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_RIGHT_THUMB));
+            setButton(state, kPadBtnL3, gamepad.buttons[GAMEPAD_BUTTON_LEFT_THUMB]);
+            setButton(state, kPadBtnR3, gamepad.buttons[GAMEPAD_BUTTON_RIGHT_THUMB]);
 
-            setButton(state, kPadBtnSelect, IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_MIDDLE_LEFT));
-            setButton(state, kPadBtnStart, IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_MIDDLE_RIGHT));
+            setButton(state, kPadBtnSelect, gamepad.buttons[GAMEPAD_BUTTON_MIDDLE_LEFT]);
+            setButton(state, kPadBtnStart, gamepad.buttons[GAMEPAD_BUTTON_MIDDLE_RIGHT]);
         }
 
         void applyKeyboardState(PadInputState &state, bool allowAnalog)
@@ -650,9 +639,7 @@ namespace ps2_stubs
         PS2_IF_AGRESSIVE_LOGS({
             if (g_padReadLogCount < 48)
             {
-                const int gamepad = findFirstGamepad();
-                const bool gamepadStartPressed =
-                    (gamepad >= 0) && IsGamepadButtonDown(gamepad, GAMEPAD_BUTTON_MIDDLE_RIGHT);
+                const bool gamepadStartPressed = ps2pad::readGamepad().buttons[GAMEPAD_BUTTON_MIDDLE_RIGHT];
                 const bool startPressed = (data[2] != 0xFFu || data[3] != 0xFFu ||
                                            IsKeyDown(KEY_ENTER) || gamepadStartPressed);
                 if (startPressed)
