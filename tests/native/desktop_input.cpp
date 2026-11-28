@@ -14,10 +14,17 @@ namespace fixture {
     bool keys[512]{}, mouse[8]{}, focused = true, menu = false, cursor = false;
     Vector2 delta{};
     float dt = 1.0f/60.0f;
-    ps2pad::GamepadState physical[4];
-    const char *padNames[4]{"Controller", "Wireless Controller", "Sony virtual controller", "Controller"};
-    const char *padGuids[4]{"", "050000004c050000e60c000000010000", "030000005e0400008e02000014010000", ""};
-    const char *mappingNames[4]{"Generic pad", "Generic pad", "Sony DualShock 4", "Sony DualShock 3"};
+    ps2pad::GamepadState physical[GLFW_JOYSTICK_LAST + 1];
+    const char *padNames[GLFW_JOYSTICK_LAST + 1]{
+        "Controller", "Wireless Controller", "Sony virtual controller", "Controller",
+        "Wireless Controller Touchpad", "Wireless Controller",
+    };
+    const char *padGuids[GLFW_JOYSTICK_LAST + 1]{
+        "", "050000004c050000e60c000000010000", "030000005e0400008e02000014010000", "",
+    };
+    const char *mappingNames[GLFW_JOYSTICK_LAST + 1]{
+        "Generic pad", "Generic pad", "Sony DualShock 4", "Sony DualShock 3",
+    };
     int exitKey = KEY_ESCAPE;
     const auto host = std::this_thread::get_id();
     void onHost() { assert(std::this_thread::get_id() == host); }
@@ -35,12 +42,18 @@ bool IsKeyDown(int key) { fixture::onHost(); return fixture::keys[key]; }
 bool IsMouseButtonDown(int button) { fixture::onHost(); return fixture::mouse[button]; }
 bool IsWindowFocused() { fixture::onHost(); return fixture::focused; }
 bool IsWindowReady() { fixture::onHost(); return true; }
-bool IsGamepadAvailable(int slot) { fixture::onHost(); return fixture::physical[slot].index >= 0; }
-bool IsGamepadButtonDown(int slot, int button) { fixture::onHost(); return fixture::physical[slot].buttons[button]; }
-float GetGamepadAxisMovement(int slot, int axis) { fixture::onHost(); return fixture::physical[slot].axes[axis]; }
 int SetGamepadMappings(const char *) { return 0; }
-const char *GetGamepadName(int slot) { fixture::onHost(); return fixture::padNames[slot]; }
-int glfwJoystickIsGamepad(int) { fixture::onHost(); return 1; }
+int glfwGetGamepadState(int slot, GLFWgamepadstate *state)
+{
+    fixture::onHost();
+    const auto &pad = fixture::physical[slot];
+    if (pad.index < 0) return GLFW_FALSE;
+    state->buttons[GLFW_GAMEPAD_BUTTON_A] = pad.buttons[GAMEPAD_BUTTON_RIGHT_FACE_DOWN];
+    state->buttons[GLFW_GAMEPAD_BUTTON_Y] = pad.buttons[GAMEPAD_BUTTON_RIGHT_FACE_UP];
+    std::copy_n(pad.axes, GLFW_GAMEPAD_AXIS_LAST + 1, state->axes);
+    return GLFW_TRUE;
+}
+const char *glfwGetJoystickName(int slot) { fixture::onHost(); return fixture::padNames[slot]; }
 const char *glfwGetGamepadName(int slot) { fixture::onHost(); return fixture::mappingNames[slot]; }
 const char *glfwGetJoystickGUID(int slot) { fixture::onHost(); return fixture::padGuids[slot]; }
 void SetExitKey(int key) { fixture::exitKey = key; }
@@ -245,6 +258,16 @@ int main(int argc, char **argv)
     }
     for (auto &pad : physical) pad = {};
     neutral();
+    physical[4].index = 4;
+    physical[4].buttons[GAMEPAD_BUTTON_RIGHT_FACE_UP] = true;
+    physical[5].index = 5;
+    physical[5].buttons[GAMEPAD_BUTTON_RIGHT_FACE_DOWN] = true;
+    poll();
+    assert(ps2pad::activeGamepad() == 5 && packet(data) == 0x4000);
+    physical[5] = {};
+    poll();
+    assert(ps2pad::activeGamepad() == -1 && packet(data) == 0);
+    physical[4] = {};
     { std::lock_guard<std::mutex> lock(gamepadMutex);
       gamepads[2].index = 2;
       gamepads[2].buttons[GAMEPAD_BUTTON_RIGHT_FACE_UP] = true;

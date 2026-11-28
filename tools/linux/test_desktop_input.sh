@@ -4,6 +4,7 @@ cd "$(dirname "$0")/../.."
 mkdir -p artifacts/keyboard-mouse-check
 g++ -std=c++20 -O1 -ffunction-sections -fdata-sections \
   -IPS2Recomp/ps2xRuntime/include -Iartifacts/compiler/source/raylib \
+  -Ibuild/cmake/_deps/raylib-src/src/external/glfw/include \
   tests/native/desktop_input.cpp -Wl,--gc-sections -pthread \
   -o artifacts/keyboard-mouse-check/packets
 timeout --kill-after=3s 10s artifacts/keyboard-mouse-check/packets artifacts/keyboard-mouse-check/profile.cfg
