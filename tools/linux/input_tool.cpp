@@ -3,6 +3,7 @@
 #define GLFW_INCLUDE_NONE
 #include "GLFW/glfw3.h"
 #include "raylib.h"
+#include "runtime/desktop_gamepad.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -105,12 +106,15 @@ int main(int argc, char **argv) {
         else if (a == "--status" && i + 1 < argc) status = argv[++i];
         else if (a == "--device" && i + 1 < argc) { device = std::atoi(argv[++i]); begin = true; }
         else if (a == "--screenshot" && i + 1 < argc) screenshot = argv[++i];
-        else { std::fprintf(stderr, "--output profiles.txt [--status progress.json] [--device 0..3]\n"); return 2; }
+        else { std::fprintf(stderr, "--output profiles.txt [--status progress.json] [--device 0..15]\n"); return 2; }
     }
-    if (output.empty() || device < -1 || device > 3) return 2;
+    if (output.empty() || device < -1 || device > GLFW_JOYSTICK_LAST) return 2;
     output = std::filesystem::absolute(output);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
     InitWindow(840, 570, "Shadow of the Colossus - Configurar controle");
+    if (!IsWindowReady()) return 1;
+    // This tool reads joystick names and controls directly from GLFW.
+    glfwSetJoystickCallback(nullptr);
     SetWindowMinSize(720, 540); SetTargetFPS(60);
     int step = -1, published = -99; bool release = false;
     double releaseAt = 0;
@@ -120,8 +124,11 @@ int main(int argc, char **argv) {
     bool saved = false;
     while (!WindowShouldClose()) {
         std::vector<int> devices;
-        for (int i = 0; i < 4; ++i) if (glfwJoystickPresent(i)) devices.push_back(i);
-        const bool present = device >= 0 && glfwJoystickPresent(device);
+        for (int i = GLFW_JOYSTICK_1; i <= GLFW_JOYSTICK_LAST; ++i) {
+            const char *name = glfwGetJoystickName(i);
+            if (name && !ps2pad::auxiliaryGamepadInterface(name)) devices.push_back(i);
+        }
+        const bool present = std::find(devices.begin(), devices.end(), device) != devices.end();
         if (!present && step >= 0) { error = "Controle desconectado. Reconecte e comece novamente."; step = -1; }
         if (!present && !devices.empty()) device = devices.front();
         if (step < 0 && !devices.empty()) {

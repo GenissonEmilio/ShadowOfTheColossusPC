@@ -14,7 +14,8 @@ add_executable(sotc-video-tool "${repo}/tools/linux/video_tool.cpp" ${win_manife
 target_link_libraries(sotc-video-tool PRIVATE ps2_runtime)
 target_compile_features(sotc-video-tool PRIVATE cxx_std_20)
 add_executable(sotc-input-tool "${repo}/tools/linux/input_tool.cpp" ${win_manifest})
-target_include_directories(sotc-input-tool PRIVATE "${raylib_SOURCE_DIR}/src/external/glfw/include")
+target_include_directories(sotc-input-tool PRIVATE "${raylib_SOURCE_DIR}/src/external/glfw/include"
+    "${repo}/PS2Recomp/ps2xRuntime/include")
 target_link_libraries(sotc-input-tool PRIVATE raylib glfw)
 target_compile_features(sotc-input-tool PRIVATE cxx_std_20)
 target_sources(ps2_recomp PRIVATE ${win_manifest})
