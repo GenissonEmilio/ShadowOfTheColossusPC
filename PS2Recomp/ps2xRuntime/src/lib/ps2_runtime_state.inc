@@ -104,21 +104,18 @@ bool PS2Runtime::decodeRuntimeState(const std::vector<uint8_t> &blob,bool apply,
     return true;
 }
 
-namespace {
-    using MachineChunks=std::array<std::vector<uint8_t>,17>;
-    bool decodeMachine(const std::vector<uint8_t> &blob,MachineChunks &chunks,std::string &error) {
-        ps2state::Reader r(blob,error); uint32_t magic=0,count=0; r.pod(magic); r.pod(count);
-        if (!r.good() || magic!=0x31504353 || count!=chunks.size()) { error="Unsupported machine-state layout."; return false; }
-        for (auto &chunk:chunks) if (!r.vector(chunk,ps2state::DefaultLimit)) return false;
-        return r.finish();
-    }
+bool PS2Runtime::decodeMachineState(const std::vector<uint8_t> &blob,MachineStateChunks &chunks,std::string &error) {
+    ps2state::Reader r(blob,error); uint32_t magic=0,count=0; r.pod(magic); r.pod(count);
+    if (!r.good() || magic!=0x31504353 || count!=chunks.size()) { error="Unsupported machine-state layout."; return false; }
+    for (auto &chunk:chunks) if (!r.vector(chunk,ps2state::DefaultLimit)) return false;
+    return r.finish();
 }
 bool PS2Runtime::captureMachineState(std::vector<uint8_t> &out,std::string &error) {
     if (!m_stateCaptureHook || !m_stateValidateHook || !m_stateRestoreHook) { error="Save states require the native Shadow runtime."; return false; }
     if (!m_audioBackend.stateCaptureSupported(error) || !native_renderer::stateBarrier(error)) return false;
     m_memory.syncVu1();
     if (!m_gs.prepareStateCapture(error)) return false;
-    MachineChunks chunks;
+    MachineStateChunks chunks;
     { auto &b=chunks[0]; auto &e=error; if (!(captureRuntimeState(b,e))) { error="Runtime: "+error; return false; } }
     { auto &b=chunks[1]; auto &e=error; if (!(m_eeScheduler->captureState(b,e))) { error="EE: "+error; return false; } }
     { auto &b=chunks[2]; auto &e=error; if (!(m_memory.captureState(b,e))) { error="Memory: "+error; return false; } }
@@ -141,8 +138,11 @@ bool PS2Runtime::captureMachineState(std::vector<uint8_t> &out,std::string &erro
     return w.finish();
 }
 bool PS2Runtime::validateMachineState(const std::vector<uint8_t> &blob,std::string &error) {
+    MachineStateChunks chunks;
+    return decodeMachineState(blob,chunks,error) && validateMachineChunks(chunks,error);
+}
+bool PS2Runtime::validateMachineChunks(const MachineStateChunks &chunks,std::string &error) {
     if (!m_stateValidateHook) { error="No native state decoder."; return false; }
-    MachineChunks chunks; if (!decodeMachine(blob,chunks,error)) return false;
     const auto &paths=getIoPaths(); const PS2VfsMounts mounts{paths.hostRoot,paths.cdRoot,paths.mcRoot};
     { const auto &b=chunks[0]; auto &e=error; if (!(decodeRuntimeState(b,false,e))) { error="Runtime: "+error; return false; } }
     { const auto &b=chunks[1]; auto &e=error; if (!(m_eeScheduler->validateState(b,e))) { error="EE: "+error; return false; } }
@@ -164,8 +164,10 @@ bool PS2Runtime::validateMachineState(const std::vector<uint8_t> &blob,std::stri
     return true;
 }
 bool PS2Runtime::restoreMachineState(const std::vector<uint8_t> &blob,std::string &error) {
-    if (!validateMachineState(blob,error)) return false;
-    MachineChunks chunks; if (!decodeMachine(blob,chunks,error)) return false;
+    MachineStateChunks chunks;
+    return decodeMachineState(blob,chunks,error) && validateMachineChunks(chunks,error) && applyMachineChunks(chunks,error);
+}
+bool PS2Runtime::applyMachineChunks(const MachineStateChunks &chunks,std::string &error) {
     const auto &paths=getIoPaths(); const PS2VfsMounts mounts{paths.hostRoot,paths.cdRoot,paths.mcRoot};
     { const auto &b=chunks[2]; auto &e=error; if (!(m_memory.restoreState(b,e))) { error="Memory: "+error; return false; } }
     { const auto &b=chunks[3]; auto &e=error; if (!(m_vu0.restoreState(b,e))) { error="VU0: "+error; return false; } }
@@ -272,8 +274,8 @@ void PS2Runtime::processStateRequest()
             std::error_code ec; const bool removed=std::filesystem::remove(path,ec);
             savestates::complete(ec?"Não foi possível remover o estado.":removed?"Estado removido.":"Este slot já está vazio."); return;
         }
-        std::vector<uint8_t> payload;
         if (action==savestates::Action::Save) {
+            std::vector<uint8_t> payload;
             using Clock = std::chrono::steady_clock;
             const auto captureStarted = Clock::now();
             {
@@ -321,13 +323,22 @@ void PS2Runtime::processStateRequest()
                 }
             });
         } else {
+            MachineStateChunks chunks;
+            {
+                // File I/O, checksum and archive parsing don't access live machine state.
+                std::vector<uint8_t> payload;
+                if (!readStateFile(path,payload,error) || !decodeMachineState(payload,chunks,error)) {
+                    savestates::complete("Não foi possível carregar: "+error);
+                    return;
+                }
+            }
             std::lock_guard<std::mutex> audio(g_stateAudioMutex);
-            if (!readStateFile(path,payload,error) || !validateMachineState(payload,error)) { savestates::complete("Não foi possível carregar: "+error); return; }
+            if (!validateMachineChunks(chunks,error)) { savestates::complete("Não foi possível carregar: "+error); return; }
             // A failed restore must not leave a half-restored running machine.
             std::vector<uint8_t> rollback;
             if (!captureMachineState(rollback,error)) { savestates::complete("Aguarde um ponto seguro para carregar: "+error); return; }
             bool restored=false;
-            try { restored=restoreMachineState(payload,error); }
+            try { restored=applyMachineChunks(chunks,error); }
             catch (const std::exception &exception) { error=exception.what(); }
             if (!restored) {
                 std::string rollbackError;
