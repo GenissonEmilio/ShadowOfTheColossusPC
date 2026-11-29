@@ -25,6 +25,7 @@ PATCH_PATHS = {"windows": f"{NAME}/desktop/assets/campaign/pt-BR.xdelta",
                "linux": f"{NAME}/_internal/assets/campaign/pt-BR.xdelta"}
 PLATFORMS = {"windows": "windows-x86_64.zip", "linux": "linux-x86_64.tar.gz"}
 MAX_RELEASE_METADATA = 4096
+MAX_PROFILE_SIZE = 64 * 1024
 MAX_TAR_MEMBERS = 100_000
 MAX_TAR_EXPANDED = 8 * 1024**3
 
@@ -158,7 +159,7 @@ def package_paths(root):
     packages = []
     sidecars = []
     metadata = []
-    expected_profile = (Path(__file__).resolve().parents[3] / "recomplauncher.json").read_bytes()
+    expected_profile = json.loads((Path(__file__).resolve().parents[3] / "recomplauncher.json").read_bytes())
     for platform, suffix in PLATFORMS.items():
         directory = root / platform
         package = directory / f"{NAME}-{VERSION}-{suffix}"
@@ -169,12 +170,12 @@ def package_paths(root):
             if file.is_symlink() or not file.is_file() or not 0 < file.stat().st_size <= max_size:
                 raise StageError(f"Invalid file in the {platform} build artifact: {file.name}")
         patch_path = PATCH_PATHS[platform]
-        limits = {METADATA_PATH: MAX_RELEASE_METADATA, PROFILE_PATH: len(expected_profile), patch_path: PATCH_SIZE}
+        limits = {METADATA_PATH: MAX_RELEASE_METADATA, PROFILE_PATH: MAX_PROFILE_SIZE, patch_path: PATCH_SIZE}
         read_files = read_zip_files if platform == "windows" else read_tar_files
         files = read_files(package, limits)
         if files.keys() != limits.keys():
             raise StageError(f"Missing release metadata, RecompLauncher profile or Brazilian Portuguese patch in {package.name}")
-        if files[PROFILE_PATH] != expected_profile:
+        if json.loads(files[PROFILE_PATH]) != expected_profile:
             raise StageError(f"The packaged RecompLauncher profile differs from the release commit in {package.name}")
         patch = files[patch_path]
         if len(patch) != PATCH_SIZE or hashlib.sha256(patch).hexdigest() != PATCH_SHA256:
