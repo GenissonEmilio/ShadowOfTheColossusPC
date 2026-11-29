@@ -150,6 +150,7 @@ namespace ps2x::iop::detail
 
         static constexpr uint32_t kRamWords = RamBytes / 2u;
         static constexpr uint32_t kBlock = 64u;
+        static constexpr int32_t kStreamFadeFrames = 32;
         static constexpr uint64_t kStreamLeadFrames = 1024u;
         static constexpr uint64_t kNoStreamTime = std::numeric_limits<uint64_t>::max();
 
@@ -160,7 +161,7 @@ namespace ps2x::iop::detail
         void tickEnvelope(Voice &voice);
         void mixVoice(Voice &voice, int32_t *left, int32_t *right, uint32_t frames);
         void reverb(Core &core, int32_t inL, int32_t inR, int32_t &outL, int32_t &outR);
-        void render(int16_t *destination, uint32_t frames, uint32_t streamFrames = kBlock);
+        void render(int16_t *destination, uint32_t frames, uint32_t streamFrames, bool guestClock = false);
         void pushOutput(const int16_t *frames, size_t count);
         void resetStreamClock();
         uint32_t streamBudget(uint32_t frames);
@@ -177,6 +178,9 @@ namespace ps2x::iop::detail
         uint64_t m_streamLastCycle = kNoStreamTime;
         uint64_t m_streamSample = 0;
         std::array<uint32_t, 2> m_streamVoices{};
+        // Host-only smoothing of the routed stream sends during a clock hold.
+        std::array<std::array<int32_t, 4>, 2> m_lastStreamSends{};
+        int32_t m_streamGain = 0;
         uint64_t m_streamFramesMixed = 0, m_streamFramesHeld = 0;
         std::chrono::steady_clock::time_point m_streamStatsTime{};
 

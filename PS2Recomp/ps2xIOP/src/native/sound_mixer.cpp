@@ -81,6 +81,8 @@ namespace ps2x::iop::detail
         m_streamSample = 0u;
         m_streamFramesMixed = m_streamFramesHeld = 0u;
         m_streamStatsTime = {};
+        m_lastStreamSends = {};
+        m_streamGain = 0;
     }
 
     void SoundMixer::setStreamVoices(int core, uint32_t mask, bool enabled)
@@ -95,6 +97,11 @@ namespace ps2x::iop::detail
             m_streamLastCycle = m_streamIopCycle.load(std::memory_order_relaxed);
             if (m_streamLastCycle != kNoStreamTime)
                 m_streamSample = m_streamLastCycle / CyclesPerSample;
+        }
+        if (!(m_streamVoices[0] | m_streamVoices[1]))
+        {
+            m_lastStreamSends = {};
+            m_streamGain = 0;
         }
     }
 
@@ -520,87 +527,117 @@ namespace ps2x::iop::detail
     // Mixes frames in blocks: every playing voice over the block first
     // (into its core's dry / reverb sums), then the two cores sample by
     // sample (input, reverb, core 0 into core 1, master volume).
-    void SoundMixer::render(int16_t *destination, uint32_t frames, uint32_t streamFrames)
+    void SoundMixer::render(int16_t *destination, uint32_t n, uint32_t streamFrames, bool guestClock)
     {
         int32_t sums[2][4][kBlock]; // per core: dry L, dry R, wet L, wet R
         int32_t left[kBlock], right[kBlock];
-        while (frames != 0u)
+        const bool fadeIn = guestClock && streamFrames != 0 && m_streamGain < kStreamFadeFrames;
+        int32_t gains[kBlock];
+        if (fadeIn)
+            for (uint32_t i = 0; i < streamFrames; ++i)
+            {
+                m_streamGain = std::min(m_streamGain + 1, kStreamFadeFrames);
+                gains[i] = m_streamGain;
+            }
+        int32_t holdGain = m_streamGain;
+        if (guestClock)
+            m_streamGain = std::max(0, holdGain - static_cast<int32_t>(n - streamFrames));
+        for (int c = 0; c < 2; ++c)
         {
-            const uint32_t n = std::min(frames, kBlock);
+            Core &core = m_cores[c];
+            auto &lastSends = m_lastStreamSends[c];
+            if (guestClock && streamFrames != 0)
+                lastSends.fill(0);
+            for (auto &sum : sums[c])
+                std::fill(sum, sum + n, 0);
+            for (int v = 0; v < 24; ++v)
+            {
+                Voice &voice = m_voices[c * 24 + v];
+                if (voice.phase == Phase::Off)
+                    continue;
+                const uint32_t bit = 1u << v;
+                const bool stream = guestClock && (m_streamVoices[c] & bit);
+                const uint32_t count = stream ? streamFrames : n;
+                if (count == 0)
+                    continue;
+                mixVoice(voice, left, right, count);
+                if (stream)
+                {
+                    lastSends[0] += (core.dryL & bit) ? left[count - 1] : 0;
+                    lastSends[1] += (core.dryR & bit) ? right[count - 1] : 0;
+                    lastSends[2] += (core.wetL & bit) ? left[count - 1] : 0;
+                    lastSends[3] += (core.wetR & bit) ? right[count - 1] : 0;
+                    if (fadeIn)
+                        for (uint32_t i = 0; i < count; ++i)
+                        {
+                            left[i] = left[i] * gains[i] / kStreamFadeFrames;
+                            right[i] = right[i] * gains[i] / kStreamFadeFrames;
+                        }
+                }
+                if (core.dryL & bit)
+                    for (uint32_t i = 0; i < count; ++i)
+                        sums[c][0][i] += left[i];
+                if (core.dryR & bit)
+                    for (uint32_t i = 0; i < count; ++i)
+                        sums[c][1][i] += right[i];
+                if (core.wetL & bit)
+                    for (uint32_t i = 0; i < count; ++i)
+                        sums[c][2][i] += left[i];
+                if (core.wetR & bit)
+                    for (uint32_t i = 0; i < count; ++i)
+                        sums[c][3][i] += right[i];
+            }
+            // Fade the last stream sample toward silence without advancing
+            // the guest stream cursor. One-shots stay on the host clock.
+            if (guestClock)
+                for (int lane = 0; lane < 4; ++lane)
+                    for (uint32_t i = streamFrames; i < n && i - streamFrames < static_cast<uint32_t>(holdGain); ++i)
+                        sums[c][lane][i] += lastSends[lane] * (holdGain - 1 - static_cast<int32_t>(i - streamFrames)) / kStreamFadeFrames;
+        }
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            int32_t externalL = 0, externalR = 0; // core 0's output feeds core 1
             for (int c = 0; c < 2; ++c)
             {
                 Core &core = m_cores[c];
-                for (auto &sum : sums[c])
-                    std::fill(sum, sum + n, 0);
-                for (int v = 0; v < 24; ++v)
+                int32_t inputL = 0, inputR = 0;
+                if (!core.input.empty())
                 {
-                    Voice &voice = m_voices[c * 24 + v];
-                    if (voice.phase == Phase::Off)
-                        continue;
-                    const uint32_t bit = 1u << v;
-                    const uint32_t count = m_streamVoices[c] & bit ? std::min(n, streamFrames) : n;
-                    mixVoice(voice, left, right, count);
-                    if (core.dryL & bit)
-                        for (uint32_t i = 0; i < count; ++i)
-                            sums[c][0][i] += left[i];
-                    if (core.dryR & bit)
-                        for (uint32_t i = 0; i < count; ++i)
-                            sums[c][1][i] += right[i];
-                    if (core.wetL & bit)
-                        for (uint32_t i = 0; i < count; ++i)
-                            sums[c][2][i] += left[i];
-                    if (core.wetR & bit)
-                        for (uint32_t i = 0; i < count; ++i)
-                            sums[c][3][i] += right[i];
+                    const auto frame = core.input.front();
+                    core.input.pop_front();
+                    inputL = (frame[0] * core.inputL) >> 15;
+                    inputR = (frame[1] * core.inputR) >> 15;
+                    if (m_inputRefill && core.input.size() == 256u)
+                        m_inputRefill(c);
                 }
+                const int32_t extL = c == 1 ? (externalL * core.externalL) >> 15 : 0;
+                const int32_t extR = c == 1 ? (externalR * core.externalR) >> 15 : 0;
+                const uint16_t r = core.routing;
+                // Dry: 0x800/0x400 voices, 0x80/0x40 input, 0x8/0x4 external.
+                int32_t mixL = 0, mixR = 0;
+                if (r & 0x800u) mixL += sums[c][0][i];
+                if (r & 0x400u) mixR += sums[c][1][i];
+                if (r & 0x080u) mixL += inputL;
+                if (r & 0x040u) mixR += inputR;
+                if (r & 0x008u) mixL += extL;
+                if (r & 0x004u) mixR += extR;
+                // Reverb: 0x200/0x100 voices, 0x20/0x10 input, 0x2/0x1 external.
+                int32_t revL = 0, revR = 0;
+                if (r & 0x200u) revL += sums[c][2][i];
+                if (r & 0x100u) revR += sums[c][3][i];
+                if (r & 0x020u) revL += inputL;
+                if (r & 0x010u) revR += inputR;
+                if (r & 0x002u) revL += extL;
+                if (r & 0x001u) revR += extR;
+                int32_t reverbL = 0, reverbR = 0;
+                reverb(core, clamp16(revL), clamp16(revR), reverbL, reverbR);
+                mixL += (reverbL * core.reverbL) >> 15;
+                mixR += (reverbR * core.reverbR) >> 15;
+                externalL = clamp16((mixL * core.masterL) >> 15);
+                externalR = clamp16((mixR * core.masterR) >> 15);
             }
-            for (uint32_t i = 0; i < n; ++i)
-            {
-                int32_t externalL = 0, externalR = 0; // core 0's output feeds core 1
-                for (int c = 0; c < 2; ++c)
-                {
-                    Core &core = m_cores[c];
-                    int32_t inputL = 0, inputR = 0;
-                    if (!core.input.empty())
-                    {
-                        const auto frame = core.input.front();
-                        core.input.pop_front();
-                        inputL = (frame[0] * core.inputL) >> 15;
-                        inputR = (frame[1] * core.inputR) >> 15;
-                        if (m_inputRefill && core.input.size() == 256u)
-                            m_inputRefill(c);
-                    }
-                    const int32_t extL = c == 1 ? (externalL * core.externalL) >> 15 : 0;
-                    const int32_t extR = c == 1 ? (externalR * core.externalR) >> 15 : 0;
-                    const uint16_t r = core.routing;
-                    // Dry: 0x800/0x400 voices, 0x80/0x40 input, 0x8/0x4 external.
-                    int32_t mixL = 0, mixR = 0;
-                    if (r & 0x800u) mixL += sums[c][0][i];
-                    if (r & 0x400u) mixR += sums[c][1][i];
-                    if (r & 0x080u) mixL += inputL;
-                    if (r & 0x040u) mixR += inputR;
-                    if (r & 0x008u) mixL += extL;
-                    if (r & 0x004u) mixR += extR;
-                    // Reverb: 0x200/0x100 voices, 0x20/0x10 input, 0x2/0x1 external.
-                    int32_t revL = 0, revR = 0;
-                    if (r & 0x200u) revL += sums[c][2][i];
-                    if (r & 0x100u) revR += sums[c][3][i];
-                    if (r & 0x020u) revL += inputL;
-                    if (r & 0x010u) revR += inputR;
-                    if (r & 0x002u) revL += extL;
-                    if (r & 0x001u) revR += extR;
-                    int32_t reverbL = 0, reverbR = 0;
-                    reverb(core, clamp16(revL), clamp16(revR), reverbL, reverbR);
-                    mixL += (reverbL * core.reverbL) >> 15;
-                    mixR += (reverbR * core.reverbR) >> 15;
-                    externalL = clamp16((mixL * core.masterL) >> 15);
-                    externalR = clamp16((mixR * core.masterR) >> 15);
-                }
-                destination[i * 2u] = static_cast<int16_t>(externalL);
-                destination[i * 2u + 1u] = static_cast<int16_t>(externalR);
-            }
-            destination += n * 2u;
-            frames -= n;
+            destination[i * 2u] = static_cast<int16_t>(externalL);
+            destination[i * 2u + 1u] = static_cast<int16_t>(externalR);
         }
     }
 
@@ -655,7 +692,7 @@ namespace ps2x::iop::detail
         for (uint64_t done = 0; done < frames;)
         {
             const uint32_t n = static_cast<uint32_t>(std::min<uint64_t>(frames - done, kBlock));
-            render(buffer, n);
+            render(buffer, n, n);
             pushOutput(buffer, n);
             done += n;
         }
@@ -674,7 +711,7 @@ namespace ps2x::iop::detail
                 auto lock = hold();
                 const bool active = (m_streamVoices[0] | m_streamVoices[1]) != 0u;
                 const uint32_t streamFrames = guestClock && active ? streamBudget(n) : n;
-                render(destination + done * 2u, n, streamFrames);
+                render(destination + done * 2u, n, streamFrames, guestClock && active);
                 pushOutput(destination + done * 2u, n);
                 done += n;
                 if (trace)
