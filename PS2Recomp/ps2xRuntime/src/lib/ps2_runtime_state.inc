@@ -190,7 +190,7 @@ bool PS2Runtime::restoreMachineState(const std::vector<uint8_t> &blob,std::strin
 namespace {
     constexpr uint64_t kStateFileMagic=0x31545343544f5355ull;
     constexpr uint32_t kStateFileVersion=1;
-    bool stateCoreIdentity(uint32_t &core,uint64_t &coreBytes,uint32_t &game,std::string &error) {
+    bool stateCoreIdentity(const std::filesystem::path &elfPath, uint32_t &core,uint64_t &coreBytes,uint32_t &game,std::string &error) {
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
         static uint32_t cachedCore=0; static uint64_t cachedSize=0;
         if (!cachedSize) {
@@ -203,7 +203,7 @@ namespace {
             if (ec || !computeFileCrc32(executable,cachedCore)) { error="Cannot identify the current runtime."; cachedSize=0; return false; }
         }
         core=cachedCore; coreBytes=cachedSize;
-        if (!computeFileCrc32(PS2Runtime::getIoPaths().elfPath,game)) { error="Cannot identify the game disc."; return false; }
+        if (!computeFileCrc32(elfPath,game)) { error="Cannot identify the game disc."; return false; }
         return true;
 #else
         error="Save states are currently supported on native Linux."; return false;
@@ -254,7 +254,7 @@ namespace {
         { error="Unsupported or damaged save-state format."; return false; }
         if (savestates::checksum(payload)!=crc) { error="Save-state checksum failed. No game data was changed."; return false; }
         uint32_t currentCore=0,currentGame=0; uint64_t currentSize=0;
-        if (!stateCoreIdentity(currentCore,currentSize,currentGame,error)) return false;
+        if (!stateCoreIdentity(PS2Runtime::getIoPaths().elfPath,currentCore,currentSize,currentGame,error)) return false;
         if (core!=currentCore || coreBytes!=currentSize || game!=currentGame)
         { error="Este estado pertence a outra versão do runtime ou do disco. Use o save normal do jogo."; return false; }
         return true;
@@ -272,20 +272,56 @@ void PS2Runtime::processStateRequest()
             std::error_code ec; const bool removed=std::filesystem::remove(path,ec);
             savestates::complete(ec?"Não foi possível remover o estado.":removed?"Estado removido.":"Este slot já está vazio."); return;
         }
-        // Freeze the only external producer that can modify SG2/IOP state.
-        std::lock_guard<std::mutex> audio(g_stateAudioMutex);
         std::vector<uint8_t> payload;
         if (action==savestates::Action::Save) {
-            if (!captureMachineState(payload,error) || !validateMachineState(payload,error)) { savestates::complete("Não foi possível salvar: "+error); return; }
-            uint32_t core=0,game=0; uint64_t coreBytes=0;
-            if (!stateCoreIdentity(core,coreBytes,game,error)) { savestates::complete(error); return; }
-            std::vector<uint8_t> file;
-            ps2state::Writer w(file,error,ps2state::DefaultLimit+4096);
-            w.pod(kStateFileMagic); w.pod(kStateFileVersion); w.pod(uint32_t{0x12345678}); w.pod(uint32_t(sizeof(R5900Context)));
-            w.pod(core); w.pod(coreBytes); w.pod(game); w.pod(uint64_t(std::time(nullptr))); w.pod(savestates::checksum(payload)); w.vector(payload);
-            if (!w.finish() || !atomicStateFile(path,file,error)) { savestates::complete("Não foi possível salvar: "+error); return; }
-            savestates::complete(!error.empty()?error:slot==0?"Estado rápido salvo — F8 carrega.":"Estado salvo no slot "+std::to_string(slot)+".");
+            using Clock = std::chrono::steady_clock;
+            const auto captureStarted = Clock::now();
+            {
+                // Freeze the only external producer that can modify SG2/IOP state.
+                std::lock_guard<std::mutex> audio(g_stateAudioMutex);
+                if (!captureMachineState(payload,error)) {
+                    savestates::complete("Não foi possível salvar: "+error);
+                    return;
+                }
+            }
+            const auto captured = Clock::now();
+            if (!validateMachineState(payload,error)) {
+                savestates::complete("Não foi possível salvar: "+error);
+                return;
+            }
+            const auto validated = Clock::now();
+            const auto elfPath = getIoPaths().elfPath;
+            const auto timestamp = static_cast<uint64_t>(std::time(nullptr));
+            savestates::startSaveWrite([path, slot, elfPath, timestamp, payload = std::move(payload),
+                                       captureStarted, captured, validated]() {
+                const auto writeStarted = Clock::now();
+                try {
+                    std::string error;
+                    uint32_t core=0,game=0;
+                    uint64_t coreBytes=0;
+                    if (!stateCoreIdentity(elfPath,core,coreBytes,game,error)) {
+                        savestates::complete(error);
+                        return;
+                    }
+                    std::vector<uint8_t> file;
+                    ps2state::Writer w(file,error,ps2state::DefaultLimit+4096);
+                    w.pod(kStateFileMagic); w.pod(kStateFileVersion); w.pod(uint32_t{0x12345678}); w.pod(uint32_t(sizeof(R5900Context)));
+                    w.pod(core); w.pod(coreBytes); w.pod(game); w.pod(timestamp); w.pod(savestates::checksum(payload)); w.vector(payload);
+                    if (!w.finish() || !atomicStateFile(path,file,error)) {
+                        savestates::complete("Não foi possível salvar: "+error);
+                        return;
+                    }
+                    using Milliseconds = std::chrono::duration<double, std::milli>;
+                    std::fprintf(stderr, "[state:save] captureMs=%.2f validateMs=%.2f writeMs=%.2f bytes=%zu\n",
+                                 Milliseconds(captured-captureStarted).count(), Milliseconds(validated-captured).count(),
+                                 Milliseconds(Clock::now()-writeStarted).count(), file.size());
+                    savestates::complete(!error.empty()?error:slot==0?"Estado rápido salvo — F8 carrega.":"Estado salvo no slot "+std::to_string(slot)+".");
+                } catch (const std::exception &exception) {
+                    savestates::complete("Falha na operação de estado: "+std::string(exception.what()));
+                }
+            });
         } else {
+            std::lock_guard<std::mutex> audio(g_stateAudioMutex);
             if (!readStateFile(path,payload,error) || !validateMachineState(payload,error)) { savestates::complete("Não foi possível carregar: "+error); return; }
             // A failed restore must not leave a half-restored running machine.
             std::vector<uint8_t> rollback;

@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 class PS2Runtime;
@@ -19,5 +20,6 @@ namespace savestates
     uint32_t checksum(const std::vector<uint8_t> &bytes);
     // Runtime executor side; not callable from the UI thread.
     bool take(Action &action, int &slot);
+    void startSaveWrite(std::function<void()> write);
     void complete(const std::string &message);
 }

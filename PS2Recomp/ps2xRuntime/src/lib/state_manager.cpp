@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <ctime>
 #include <mutex>
+#include <thread>
+#include <utility>
 namespace savestates
 {
 namespace {
@@ -14,6 +16,7 @@ namespace {
     Action pending = Action::Save;
     int selected = 0;
     std::string message;
+    std::jthread saveWriter;
 }
 std::filesystem::path directory()
 {
@@ -26,6 +29,8 @@ std::filesystem::path directory()
 }
 void bind(PS2Runtime *runtime)
 {
+    // The old executor has stopped. The writer may still need the status mutex.
+    if (saveWriter.joinable()) saveWriter.join();
     std::lock_guard<std::mutex> lock(mutex);
     active = runtime; queued = working = false; message.clear();
 }
@@ -44,6 +49,12 @@ bool take(Action &action, int &slot)
     std::lock_guard<std::mutex> lock(mutex);
     if (!queued) return false;
     action = pending; slot = selected; queued = false; working = true; return true;
+}
+void startSaveWrite(std::function<void()> write)
+{
+    // The executor can take another request only after the previous write completed.
+    if (saveWriter.joinable()) saveWriter.join();
+    saveWriter = std::jthread(std::move(write));
 }
 void complete(const std::string &value)
 { std::lock_guard<std::mutex> lock(mutex); message = value; working = false; std::fprintf(stderr,"[state] %s\n",value.c_str()); }

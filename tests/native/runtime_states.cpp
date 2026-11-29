@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -20,6 +21,7 @@
 #include <fstream>
 #include <memory>
 #include <sys/resource.h>
+#include <thread>
 
 namespace
 {
@@ -117,6 +119,11 @@ namespace
         savestates::request(action,slot);
         check(savestates::busy(),"production state request is queued");
         runtime.processStateRequest();
+        if (action == savestates::Action::Save) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            while (savestates::busy() && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
         check(!savestates::busy(),"coordinator completes the queued operation");
     }
     bool loaded()
@@ -223,7 +230,12 @@ namespace
         check(readBytes(file)==golden,"failed write preserves every byte of the previous slot");
         for (const auto &entry:std::filesystem::directory_iterator(savestates::directory()))
             check(entry.path().extension()!=".tmp","failed atomic write removes its private temporary file");
+        const auto exitSlot = savestates::directory()/"slot-1.sotcstate";
+        std::filesystem::remove(exitSlot);
+        savestates::request(savestates::Action::Save,1);
+        runtime->processStateRequest();
         savestates::bind(nullptr);
+        check(readBytes(exitSlot).size()>PS2_RAM_SIZE,"shutdown waits for an in-flight save to commit");
         std::puts("PASS: coordinator Save/Load, full memory/context, malformed file gates, rollback and failed-write preservation");
     }
 
