@@ -495,6 +495,10 @@ public:
 
 private:
     bool decodeRuntimeState(const std::vector<uint8_t> &blob, bool apply, std::string &error);
+    using MachineStateChunks = std::array<std::vector<uint8_t>, 17>;
+    static bool decodeMachineState(const std::vector<uint8_t> &blob, MachineStateChunks &chunks, std::string &error);
+    bool validateMachineChunks(const MachineStateChunks &chunks, std::string &error);
+    bool applyMachineChunks(const MachineStateChunks &chunks, std::string &error);
     bool captureRuntimeState(std::vector<uint8_t> &out, std::string &error);
     struct GuestHeapBlock
     {

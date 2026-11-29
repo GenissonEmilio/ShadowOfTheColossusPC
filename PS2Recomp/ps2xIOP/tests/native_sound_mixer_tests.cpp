@@ -112,6 +112,46 @@ namespace
                "A backwards clock must rebase without unlimited credit");
     }
 
+    void testStreamHoldEnvelope()
+    {
+        SoundMixer mixer;
+        constexpr int voice = 24 + kMusic;
+        constexpr uint32_t mask = 1u << kMusic;
+        constexpr uint32_t address = 0x1000u;
+        std::array<uint8_t, 16> block;
+        block.fill(0x44u); // Constant nonzero ADPCM signal.
+        block[0] = 0;
+        block[1] = 7; // Start and end a repeating block.
+        mixer.writeRam(address, block.data(), block.size());
+        mixer.setStart(voice, address);
+        mixer.setPitch(voice, 0x1000u);
+        mixer.setVolume(voice, 0x3fffu, 0x3fffu);
+        mixer.setAdsr1(voice, 0x00ffu);
+        mixer.setAdsr2(voice, 0x1fc0u);
+        mixer.setDry(1, mask, mask);
+        mixer.setRouting(1, 0xc00u);
+        mixer.setMasterVolume(1, 0x3fffu, 0x3fffu);
+        mixer.keyOn(1, mask);
+        mixer.setStreamVoices(1, mask, true);
+        mixer.advanceTo(kStart);
+
+        std::array<int16_t, (kLead + 64u) * 2u> stereo{};
+        mixer.readOutput(stereo.data(), kLead + 8u);
+        const auto last = stereo[kLead * 2u - 2u];
+        const auto firstHeld = stereo[kLead * 2u];
+        const auto laterHeld = stereo[(kLead + 7u) * 2u];
+        expect(last > 1000 && firstHeld < last && firstHeld > last * 9 / 10,
+               "Hold must fade from the last stream sample");
+        expect(laterHeld < firstHeld && laterHeld > 0, "Hold must decay across callback blocks");
+        mixer.readOutput(stereo.data(), 64u);
+        expect(stereo[0] < laterHeld && stereo[0] > 0 && stereo[126] == 0,
+               "The remaining hold must fade into silence");
+        mixer.advanceTo(kStart + 64u * kCycles);
+        mixer.readOutput(stereo.data(), 64u);
+        expect(stereo[0] > 0 && stereo[0] < last / 10 && stereo[126] == last,
+               "Stream recovery must fade back to its regular level");
+    }
+
     void testResetAndRestore()
     {
         Fixture fixture;
@@ -178,6 +218,7 @@ int main()
     {
         testLeadAndEffects();
         testBacklogAndClockRewind();
+        testStreamHoldEnvelope();
         testResetAndRestore();
         testRestoreWhileDevicePulls();
     }

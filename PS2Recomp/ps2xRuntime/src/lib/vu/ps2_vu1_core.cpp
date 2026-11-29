@@ -1503,14 +1503,11 @@ void VU1Interpreter::flushPipelines()
 uint64_t VU1Interpreter::calculatePairReadyCycle(const DecodedInstructionPair &decoded) const
 {
     uint64_t ready = m_cycle;
-    const InstructionUsage *usages[2] = {
-        &decoded.upperUsage,
-        &decoded.lowerUsage};
-    for (const InstructionUsage *usage : usages)
+    const auto checkVfReads = [this, &ready](const InstructionUsage &usage)
     {
-        for (uint32_t index = 0; index < usage->vfReadCount; ++index)
+        for (uint32_t index = 0; index < usage.vfReadCount; ++index)
         {
-            const VfAccess &access = usage->vfRead[index];
+            const VfAccess &access = usage.vfRead[index];
             const auto &laneReady = m_vfReady[access.reg];
             const uint32_t lanes = access.lanes & 0xFu;
             if (lanes == 0xFu)
@@ -1520,25 +1517,28 @@ uint64_t VU1Interpreter::calculatePairReadyCycle(const DecodedInstructionPair &d
                 for (uint32_t bits = lanes; bits != 0u; bits &= bits - 1u)
                     ready = std::max(ready, laneReady[3u - __builtin_ctz(bits)]);
         }
-        for (uint32_t bits = usage->viRead & 0xFFFEu; bits != 0u; bits &= bits - 1u)
-            ready = std::max(ready, m_viReady[__builtin_ctz(bits)]);
-        for (uint32_t bits = usage->accRead & 0xFu; bits != 0u; bits &= bits - 1u)
-            ready = std::max(ready, m_accReady[3u - __builtin_ctz(bits)]);
-    }
+    };
+    checkVfReads(decoded.upperUsage);
+    checkVfReads(decoded.lowerUsage);
+    for (uint32_t bits = (decoded.upperUsage.viRead | decoded.lowerUsage.viRead) & 0xFFFEu;
+         bits != 0u; bits &= bits - 1u)
+        ready = std::max(ready, m_viReady[__builtin_ctz(bits)]);
+    for (uint32_t bits = (decoded.upperUsage.accRead | decoded.lowerUsage.accRead) & 0xFu;
+         bits != 0u; bits &= bits - 1u)
+        ready = std::max(ready, m_accReady[3u - __builtin_ctz(bits)]);
 
-    if (decoded.lowerUsage.pipeline == PipelineFdiv && m_fdiv.valid)
+    const auto &lower = decoded.lowerUsage;
+    if ((lower.pipeline == PipelineFdiv || lower.waitQ) && m_fdiv.valid)
         ready = std::max(ready, m_fdiv.readyCycle);
-    if (decoded.lowerUsage.pipeline == PipelineEfu)
+    if (lower.pipeline == PipelineEfu)
         ready = std::max(ready, m_efuResourceReady);
-    if (decoded.lowerUsage.waitQ && m_fdiv.valid)
-        ready = std::max(ready, m_fdiv.readyCycle);
-    if (decoded.lowerUsage.waitP)
+    if (lower.waitP)
     {
         for (const ScalarPipelineEntry &entry : m_efu)
             if (entry.valid)
                 ready = std::max(ready, entry.readyCycle);
     }
-    if (decoded.lowerUsage.pipeline == PipelineXgkick && const_cast<VU1Interpreter *>(this)->xgkickActive())
+    if (lower.pipeline == PipelineXgkick && const_cast<VU1Interpreter *>(this)->xgkickActive())
         ready = std::max(ready, m_cycle + 1u);
     return ready;
 }

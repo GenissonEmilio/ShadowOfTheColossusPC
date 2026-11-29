@@ -128,12 +128,32 @@ namespace
         overTargetBudget = exceedsBudget;
         if (exceedsBudget) count = 0;
         for (int i = 0; i < static_cast<int>(targets.size()); ++i)
-            if (i >= count || targets[i].width != passes[i].width || targets[i].height != passes[i].height)
-                targets[i].release();
+        {
+            auto &target = targets[i];
+            if (i < count && target.width == passes[i].width && target.height == passes[i].height) continue;
+            const int oldWidth = target.width, oldHeight = target.height;
+            const bool allocated = target.frame.id != 0;
+            const double start = allocated ? GetTime() : 0.0;
+            target.release();
+            if (allocated)
+                TraceLog(LOG_INFO, "VIDEO: presentation target %d released (%dx%d, %.2f ms)",
+                         i, oldWidth, oldHeight, (GetTime() - start) * 1000.0);
+        }
         if (exceedsBudget) return false;
 
         for (int i = 0; i < count; ++i)
-            if (!targets[i].prepare(passes[i].width, passes[i].height)) return false;
+        {
+            auto &target = targets[i];
+            const auto &pass = passes[i];
+            const bool sizeChanged = target.width != pass.width || target.height != pass.height;
+            const double start = sizeChanged ? GetTime() : 0.0;
+            const bool prepared = target.prepare(pass.width, pass.height);
+            if (sizeChanged)
+                TraceLog(LOG_INFO, "VIDEO: presentation target %d allocation (%dx%d, %.2f ms, %s)",
+                         i, pass.width, pass.height, (GetTime() - start) * 1000.0,
+                         prepared ? "ready" : "failed");
+            if (!prepared) return false;
+        }
         return true;
     }
 
@@ -187,8 +207,11 @@ void setWindowResolution(int resolution)
     windowHeight = size.height;
     if (!IsWindowFullscreen())
     {
+        const double start = GetTime();
         if (IsWindowMaximized()) RestoreWindow();
         SetWindowSize(windowWidth, windowHeight);
+        TraceLog(LOG_INFO, "VIDEO: window resolution requested (%dx%d, %.2f ms)",
+                 windowWidth, windowHeight, (GetTime() - start) * 1000.0);
     }
 }
 
@@ -196,6 +219,7 @@ void setFullscreen(bool enabled)
 {
     if (enabled == IsWindowFullscreen()) return;
     nextRefreshCheck = 0.0;
+    const double start = GetTime();
     if (enabled)
     {
         restoreFrames = 0;
@@ -218,14 +242,20 @@ void setFullscreen(bool enabled)
         // Reapply the content size once those asynchronous events have arrived.
         restoreFrames = 3;
     }
+    TraceLog(LOG_INFO, "VIDEO: fullscreen %s (window %dx%d, render %dx%d, %.2f ms)",
+             enabled ? "enabled" : "disabled", GetScreenWidth(), GetScreenHeight(),
+             GetRenderWidth(), GetRenderHeight(), (GetTime() - start) * 1000.0);
 }
 
 void updatePresentation(bool vsync, bool cap30, bool frameGeneration)
 {
     if (restoreFrames > 0 && --restoreFrames == 0)
     {
+        const double start = GetTime();
         SetWindowSize(windowWidth, windowHeight);
         SetWindowPosition(static_cast<int>(windowPosition.x), static_cast<int>(windowPosition.y));
+        TraceLog(LOG_INFO, "VIDEO: window size restored (%dx%d, %.2f ms)",
+                 windowWidth, windowHeight, (GetTime() - start) * 1000.0);
     }
     // Set the swap interval on the presentation context, not the renderer's
     // worker context. raylib reapplies it when changing fullscreen mode.

@@ -19,7 +19,9 @@ on:
 
 permissions:
   actions: read
+  attestations: write
   contents: write
+  id-token: write
 
 concurrency:
   group: desktop-release-staging
@@ -62,6 +64,12 @@ jobs:
         env:
           STAGING_TOKEN: ${{ github.token }}
         run: python3 tools/desktop/release/stage_release.py stage
+      - name: Attest the verified desktop packages
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: |
+            ${{ runner.temp }}/desktop-stage/linux/*.tar.gz
+            ${{ runner.temp }}/desktop-stage/windows/*.zip
       - uses: actions/upload-artifact@v4
         with:
           name: staging-report
