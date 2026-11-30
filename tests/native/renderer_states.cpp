@@ -200,6 +200,102 @@ int main(int argc, char **argv) {
     std::vector<uint8_t> heldPixels;
     check(native_renderer::latestFrame(heldPixels, w, h) && w == 96 && h == 96,
           "a diagnostic read sees the displayed frame after restoring a smaller state");
+    frame(0, 0, 0, true, 96, false); // finish the partial frame created by the state restore
+
+    const auto drawScreen = [&](float bottom, float top, uint8_t r, uint8_t g, uint32_t order,
+                                bool feedback = false, bool screenCopy = false) {
+        using V = native_renderer::Vertex;
+        const V vertices[] = {
+            {-1,bottom,0,0,0,1,0,1,r,g,0,128}, {1,bottom,0,0,0,1,1,1,r,g,0,128},
+            {1,top,0,0,0,1,1,0,r,g,0,128}, {-1,bottom,0,0,0,1,0,1,r,g,0,128},
+            {1,top,0,0,0,1,1,0,r,g,0,128}, {-1,top,0,0,0,1,0,0,r,g,0,128}
+        };
+        const uint64_t mesh = ++frameNumber;
+        native_renderer::uploadMesh(mesh, vertices, 6);
+        native_renderer::DrawState draw;
+        draw.screen = true;
+        draw.order = order;
+        draw.previousFrame = feedback;
+        draw.screenCopy = screenCopy;
+        draw.blend = native_renderer::Blend::Opaque;
+        native_renderer::draw(mesh, clip, draw);
+    };
+    const auto drawBars = [&] {
+        drawScreen(0.75f, 1.0f, 0, 0, 28);
+        drawScreen(-1.0f, -0.75f, 0, 0, 28);
+    };
+    const auto finishCinema = [&](uint32_t size) {
+        native_renderer::endFrame(size, size);
+        check(native_renderer::stateBarrier(error), error);
+        std::vector<uint8_t> rgba;
+        uint32_t width = 0, height = 0;
+        check(native_renderer::latestFrame(rgba, width, height) && width == size && height == size &&
+              rgba.size() == size_t(size) * size * 4u, "read back the complete cinematic frame");
+        return rgba;
+    };
+    const auto rowPixel = [](const std::vector<uint8_t> &rgba, uint32_t size, uint32_t y) {
+        return rgba.data() + (y * size + size / 2) * 4;
+    };
+    constexpr uint32_t cinemaSize = 112;
+    native_renderer::beginFrame();
+    drawScreen(-1, 1, 255, 0, 2);
+    drawBars();
+    finishCinema(96);
+
+    native_renderer::beginFrame();
+    drawScreen(-1, 1, 0, 255, 2);
+    drawScreen(-1, 1, 128, 128, 29, true);
+    const auto resized = finishCinema(cinemaSize);
+    check(rowPixel(resized, cinemaSize, 1)[1] == 255 && rowPixel(resized, cinemaSize, cinemaSize / 2)[1] == 255,
+          "a resized cinematic frame ignores missing history, including the old bars");
+
+    native_renderer::beginFrame();
+    drawScreen(-1, 1, 255, 0, 2);
+    drawScreen(-1, 1, 128, 128, 27, true);
+    drawBars();
+    const auto feedback = finishCinema(cinemaSize);
+    const auto black = [&](const std::vector<uint8_t> &rgba, uint32_t row) {
+        const auto *pixel = rowPixel(rgba, cinemaSize, row);
+        return pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0;
+    };
+    check(rowPixel(feedback, cinemaSize, cinemaSize / 2)[1] == 255 &&
+          black(feedback, 1) && black(feedback, cinemaSize - 2),
+          "valid feedback affects the scene while the current letterbox stays black");
+
+    auto &tuning = native_renderer::tuning();
+    tuning.hazeSource = 2; // previous-frame source requested on a fresh framebuffer
+    native_renderer::beginFrame();
+    drawScreen(-1, 1, 0, 255, 2);
+    drawScreen(-1, 1, 128, 128, 19, false, true);
+    const auto copy = finishCinema(80);
+    check(rowPixel(copy, 80, 40)[1] == 255,
+          "a screen copy uses the current scene until its requested history exists");
+    tuning.hazeSource = 0;
+
+    const auto compositeThenBlur = [&](bool redraw) {
+        tuning.midFrameRedraw = redraw ? 1.0f : 0.0f;
+        native_renderer::beginFrame();
+        drawScreen(-1, 1, 0, 255, 2);
+        drawScreen(-1, 1, 255, 0, 8);
+        native_renderer::GlowComposite glow;
+        glow.enabled = true;
+        glow.amountA = 0.5f;
+        native_renderer::setGlowComposite(glow);
+        native_renderer::ScreenBlur blur;
+        blur.order = 23;
+        blur.steps = 1;
+        native_renderer::addScreenBlur(blur);
+        drawBars();
+        return finishCinema(cinemaSize);
+    };
+    const auto composite = compositeThenBlur(false);
+    const auto *center = rowPixel(composite, cinemaSize, cinemaSize / 2);
+    check(center[0] >= 127 && center[0] <= 128 && center[1] >= 127 && center[1] <= 128 &&
+          black(composite, 1) && black(composite, cinemaSize - 2),
+          "cinematic blur retains the earlier glow blend and the later letterbox");
+    check(compositeThenBlur(true) == composite,
+          "redraw uses the composited source when a screen effect precedes blur");
+
     if (shared) {
         Image savedFrame = LoadImageFromTexture(textureView(retained));
         const auto *bytes = static_cast<const uint8_t *>(savedFrame.data);

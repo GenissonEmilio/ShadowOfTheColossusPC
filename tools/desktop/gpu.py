@@ -144,18 +144,29 @@ def prefer_windows_gpu(executable):
     import winreg
 
     # Windows Graphics settings are keyed by the absolute render process path.
-    # Keep entries the user already configured, even if they prefer the iGPU.
+    # Each value can hold several graphics settings. Preserve the existing
+    # fields and leave any explicit GPU preference in place.
     name = str(executable.resolve())
     settings = r"Software\Microsoft\DirectX\UserGpuPreferences"
     try:
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, settings, 0,
                                winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
             try:
-                winreg.QueryValueEx(key, name)
+                value, kind = winreg.QueryValueEx(key, name)
             except FileNotFoundError:
-                winreg.SetValueEx(key, name, 0, winreg.REG_SZ, "GpuPreference=2;")
-                return "requested high performance for game.exe"
-            return "kept existing Windows preference for game.exe"
+                value, kind = "", winreg.REG_SZ
+            if kind != winreg.REG_SZ:
+                return "kept existing Windows graphics settings for game.exe"
+            for field in value.split(";"):
+                setting, _, preference = field.partition("=")
+                if setting.strip().casefold() == "gpupreference":
+                    mode = {"0": "system default", "1": "power saving", "2": "high performance"}
+                    choice = mode.get(preference.strip())
+                    return (f"kept existing Windows preference for game.exe ({choice})" if choice
+                            else "kept existing Windows preference for game.exe")
+            separator = ";" if value and not value.endswith(";") else ""
+            winreg.SetValueEx(key, name, 0, winreg.REG_SZ, f"{value}{separator}GpuPreference=2;")
+            return "requested high performance for game.exe"
     except OSError as error:
         code = getattr(error, "winerror", error.errno)
-        return f"Windows graphics preference unavailable ({code}). Driver preference remains active."
+        return f"Windows graphics preference unavailable for game.exe ({code})"

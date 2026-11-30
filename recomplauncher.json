@@ -22,7 +22,7 @@
       "id": "main",
       "format": "ini",
       "file": [{ "path": "{local}/ShadowOfTheColossusPC/player/celosia_settings.cfg" }],
-      "new": { "fullscreen": "1", "screen": "0", "window_resolution": "0", "vsync": "1", "upscale_fsr": "0", "show_fps": "1", "volume": "10", "language": "0" }
+      "new": { "fullscreen": "1", "screen": "0", "window_resolution": "0", "vsync": "1", "upscale_fsr": "0", "show_fps": "1", "volume": "10", "language": "0", "campaign_language": "1" }
     }
   ],
   "settings": [
@@ -99,12 +99,23 @@
     {
       "id": "language",
       "label": "F1 settings language",
-      "help": "Set the port’s F1 settings language. Campaign text and audio come from the original disc.",
+      "help": "Set the port’s F1 settings language. For dialogue and subtitles, use USA campaign language below or the standalone launcher's Campaign language setting for PAL.",
       "defaults": { "language": "0" },
       "choices": [
         { "label": "Automatic", "set": { "language": "0" } },
         { "label": "Português", "set": { "language": "1" } },
         { "label": "English", "set": { "language": "2" } }
+      ]
+    },
+    {
+      "id": "campaign_language",
+      "label": "USA campaign language",
+      "help": "For the USA disc: choose English or the integrated Brazilian Portuguese translation. Automatic follows the standalone launcher language. Takes effect on the next launch; normal memory-card saves are shared. PAL languages are selected in the standalone launcher or the original game menu.",
+      "defaults": { "campaign_language": "1" },
+      "choices": [
+        { "label": "Automatic (launcher language)", "set": { "campaign_language": "1" } },
+        { "label": "English (original USA disc)", "set": { "campaign_language": "2" } },
+        { "label": "Português (Brasil, USA disc)", "set": { "campaign_language": "3" } }
       ]
     },
     {

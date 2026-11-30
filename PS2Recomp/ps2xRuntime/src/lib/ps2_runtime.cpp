@@ -3045,7 +3045,7 @@ void PS2Runtime::run()
     // Set while the native renderer's GL picture is shown: GL textures are y-up.
     bool hostFrameFlipY = false;
     double fpsWindowStart = GetTime();
-    uint64_t lastFpsChains = ps2_stats::vif1Chains.load(std::memory_order_relaxed);
+    uint64_t lastFpsSubmissions = ps2_stats::vif1Submissions.load(std::memory_order_relaxed);
     int gameFps = 0;
     bool sampledGameFrame = false;
 #ifdef PS2X_DESKTOP_VIDEO
@@ -3108,10 +3108,11 @@ void PS2Runtime::run()
             const double now = GetTime();
             if (now - fpsWindowStart >= 1.0)
             {
-                const uint64_t chains = ps2_stats::vif1Chains.load(std::memory_order_relaxed);
-                sampledGameFrame |= chains > lastFpsChains;
-                gameFps = chains >= lastFpsChains ? static_cast<int>((chains - lastFpsChains) / (now - fpsWindowStart) + 0.5) : 0;
-                lastFpsChains = chains;
+                const uint64_t submissions = ps2_stats::vif1Submissions.load(std::memory_order_relaxed);
+                const uint64_t submitted = submissions - lastFpsSubmissions;
+                sampledGameFrame |= submitted != 0;
+                gameFps = static_cast<int>(submitted / (now - fpsWindowStart) + 0.5);
+                lastFpsSubmissions = submissions;
 #ifdef PS2X_DESKTOP_VIDEO
                 const auto generated = presentation.generated - lastFpsPresentation.generated;
                 const auto displayed = presentation.shown() - lastFpsPresentation.shown();
@@ -3260,7 +3261,7 @@ void PS2Runtime::run()
     uint64_t lastHostFrames = 0;
     double lastStatsTime = 0.0;
     double nextStats = 5.0;
-    uint64_t lastStatChains = 0;
+    uint64_t lastStatSubmissions = ps2_stats::vif1Submissions.load(std::memory_order_relaxed);
 #if !(defined(__vita__) && defined(PS2X_VITA_SDL2_SHIM))
     Texture2D nativeTex{};
     std::vector<uint8_t> nativePixels;
@@ -3704,6 +3705,7 @@ void PS2Runtime::run()
 #endif
             }
             const uint64_t statChains = ps2_stats::vif1Chains.load(std::memory_order_relaxed);
+            const uint64_t statSubmissions = ps2_stats::vif1Submissions.load(std::memory_order_relaxed);
             // GS captures can continue while the native picture is on screen.
             const double gsFps = ps2_stats::presentedFrames.exchange(0) / statsWindow;
 #ifdef PS2X_DESKTOP_VIDEO
@@ -3742,7 +3744,7 @@ void PS2Runtime::run()
             realFrameGaps.clear();
 #endif
             std::cerr << "[stats] t=" << static_cast<int>(statsTime)
-                      << " gameFps=" << (statChains >= lastStatChains ? statChains - lastStatChains : 0u) / statsWindow
+                      << " gameFps=" << (statSubmissions - lastStatSubmissions) / statsWindow
 #ifdef PS2X_DESKTOP_VIDEO
                       << " shownFps=" << (presentation.shown() - lastStatsPresentation.shown()) / statsWindow
                       << " realFps=" << (presentation.real - lastStatsPresentation.real) / statsWindow
@@ -3827,7 +3829,7 @@ void PS2Runtime::run()
                       << " prims(pt,ln,lstrip,tri,tstrip,tfan,sprite)=";
             for (int i = 0; i < 7; ++i)
                 std::cerr << ps2_stats::gsPrims[i].exchange(0) << (i < 6 ? "," : "");
-            lastStatChains = statChains;
+            lastStatSubmissions = statSubmissions;
             lastHostFrames = hostFrames;
 #ifdef PS2X_DESKTOP_VIDEO
             lastStatsPresentation = presentation;

@@ -12,7 +12,7 @@ import sys
 import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from model import Library, SAVE_STATES_AVAILABLE, SERIAL_BY_BOOT, VERSION, assets_directory, atomic_json, program_directory
+from model import Library, SAVE_STATES_AVAILABLE, VERSION, assets_directory, atomic_json, program_directory
 from graphics import GRAPHICS_PROFILES, LEGACY_PROFILES, MENU_LANGUAGES, Graphics, WINDOW_RESOLUTIONS
 from gamepad import Gamepad
 from language import LANGUAGES, PREFERENCES, PROMPTS, activate, preferences, translate as tr
@@ -1505,10 +1505,8 @@ class Launcher:
         selected = choice.get_active_id()
         if not boot or selected not in self.library.campaign_language_options():
             return
-        campaign = {**self.preferences["campaign_languages"], SERIAL_BY_BOOT[boot.name]: selected}
-        values = {**self.preferences, "campaign_languages": campaign}
         try:
-            atomic_json(self.library.directory / PREFERENCES, values)
+            values = self.library.save_campaign_language(selected)
         except OSError as exc:
             self.refresh_campaign_languages()
             self.error(tr("Não foi possível salvar as configurações"), str(exc))

@@ -94,6 +94,11 @@ else()
         set(PLATFORM "Android" CACHE STRING "" FORCE)
     endif()
 
+    if(WIN32)
+        # The static GLFW objects export the driver hints from the game executable.
+        set(GLFW_USE_HYBRID_HPG ON CACHE BOOL "Request the high-performance GPU on hybrid systems")
+    endif()
+
     FetchContent_Declare(
         raylib
         GIT_REPOSITORY "https://github.com/raysan5/raylib.git"
@@ -494,6 +499,12 @@ if(WIN32)
         ../../tests/native/windows_state_file.cpp)
     target_include_directories(sotc-windows-state-file-test PRIVATE src/lib)
     target_link_options(sotc-windows-state-file-test PRIVATE -municode)
+    add_executable(sotc-runtime-state-test EXCLUDE_FROM_ALL
+        ../../tests/native/runtime_states.cpp
+        ../ps2xTest/src/test_function_table.cpp)
+    target_link_libraries(sotc-runtime-state-test PRIVATE ps2_runtime)
+    target_link_options(sotc-runtime-state-test PRIVATE -municode)
+    ps2x_stage_ffmpeg_runtime_dlls(sotc-runtime-state-test)
 endif()
 if(WIN32 OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID))
     find_package(OpenGL REQUIRED)

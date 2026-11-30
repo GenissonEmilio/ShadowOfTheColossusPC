@@ -21,7 +21,8 @@ namespace ps2_stats
     inline std::atomic<uint64_t> vif1Bytes{0};
     inline std::atomic<uint64_t> gsPrims[8]{};
     inline std::atomic<uint64_t> gsPixels{0};
-    inline std::atomic<uint64_t> vif1Chains{0}; // ~game frames, ever (scripted runs' clock)
+    inline std::atomic<uint64_t> vif1Chains{0}; // frame index for scripted runs, restored with save states
+    inline std::atomic<uint64_t> vif1Submissions{0}; // process-lifetime count for FPS
     inline std::atomic<uint64_t> vblanks{0};    // guest VBlanks, ever (the game's own clock)
     inline std::atomic<int> snapshotRequest{-1}; // PS2X_INPUT_SCRIPT SNAP entry waiting for a picture
 
@@ -59,6 +60,7 @@ namespace ps2_stats
     // At a kick: account the frame that the previous kick started.
     inline void frameKicked(uint64_t now, uint64_t vu1IdleNow)
     {
+        vif1Submissions.fetch_add(1, std::memory_order_relaxed);
         const uint64_t kick = tlKickUs.load(std::memory_order_relaxed), finish = tlFinishUs.load(std::memory_order_relaxed);
         if (kick != 0 && finish >= kick && now >= finish)
         {

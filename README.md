@@ -47,6 +47,11 @@ After importing your disc, open **Settings → Campaign language** in the deskto
 
 The PAL edition (SCES-53326) offers English, French, German, Italian, and Spanish, plus the original game menu. **Automatic** uses the launcher language when the edition supports it and falls back to English. Your choice is saved per edition. The original disc files stay intact, language changes reuse the compiled game, and the memory card is shared. Explicit non-English languages keep separate save states.
 
+In RecompLauncher, **USA campaign language** controls English or Brazilian Portuguese
+for the USA disc. **F1 settings language** controls only the port's settings menu.
+The USA campaign choice is shared with the standalone launcher; changes apply on
+the next launch. Use the standalone launcher's campaign selector for PAL languages.
+
 ## Campaign validation
 
 **25% validated on Linux · 4 of 16 colossi.** Valus, Quadratus, Hydrus, and
@@ -107,7 +112,7 @@ reuse the existing build.
 The packages include `recomplauncher.json` so RecompLauncher can set up the
 port from a SCUS-97472 or SCES-53326 ISO. RecompLauncher runs preparation
 in the background. Its settings cover aspect ratio, full screen, window size,
-VSync, FSR 1, FPS display, and volume.
+VSync, FSR 1, FPS display, volume, the F1 settings language, and the USA campaign language.
 
 By default, both launchers use the same data directory, memory cards, settings,
 and recompilation cache. RecompLauncher explicitly selects its profile for

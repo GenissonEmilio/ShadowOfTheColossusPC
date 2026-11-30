@@ -41,7 +41,7 @@ class RecompLauncherTests(unittest.TestCase):
 
     def test_setup_and_play_reuse_completed_game_and_external_settings(self):
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
+            root = Path(folder).resolve()
             library = Library(root / "data with spaces", root / "program")
             rom = root / "Sony PS2.iso"
             rom.touch()
@@ -60,13 +60,14 @@ class RecompLauncherTests(unittest.TestCase):
             atomic_json(work / "complete.json", {"sha256": hashlib.sha256(game.read_bytes()).hexdigest()})
             graphics = Graphics(library)
             graphics.config.parent.mkdir()
-            graphics.config.write_text("render_scale=2.500\nfullscreen = 0\nscreen = 3\nvsync = 0\nvolume = 7\nlanguage = 2\n")
+            graphics.config.write_text("render_scale=2.500\nfullscreen = 0\nscreen = 3\nvsync = 0\nvolume = 7\nlanguage = 2\ncampaign_language = 2\n")
             output = io.StringIO()
             with (patch.dict("os.environ", {"SOTC_BUILD_CLANG": "1"}),
                   patch("recomp_cli.Library.for_launch", return_value=library),
                   patch.object(library, "validated_disc", return_value=identify_disc(boot.parent)),
                   patch.object(Pipeline, "helper", side_effect=AssertionError("cached game must not compile")),
                   patch("model.import_disc", side_effect=AssertionError("existing disc must not import twice")),
+                  patch("gpu.prefer_windows_gpu"), patch("gpu.prefer_discrete_gpu"),
                   patch("model.subprocess.Popen", return_value=Mock(wait=Mock(return_value=0))) as play,
                   contextlib.redirect_stdout(output)):
                 data_args = ["--data-dir", str(library.directory)]
@@ -79,7 +80,7 @@ class RecompLauncherTests(unittest.TestCase):
             self.assertFalse(play.call_args.kwargs["start_new_session"])
             contents = graphics.config.read_text()
             self.assertIn("render_scale=2.500\n", contents)
-            for line in ("fullscreen=0", "screen=3", "vsync=0", "volume=7", "language=2"):
+            for line in ("fullscreen=0", "screen=3", "vsync=0", "volume=7", "language=2", "campaign_language=2"):
                 self.assertIn(line + "\n", contents)
             self.assertEqual(game.read_bytes(), b"previously compiled fixture")
 

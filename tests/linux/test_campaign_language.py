@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/desktop"))
 from language import PREFERENCES
+from graphics import Graphics
 from model import Library, atomic_json
 
 
@@ -60,6 +61,7 @@ class CampaignLanguageTests(unittest.TestCase):
         with (patch.object(self.library, "prepare_game", return_value=executable) as prepare,
               patch("campaign_locale.prepare_portuguese", return_value=localized) as localize,
               patch("gpu.prefer_discrete_gpu"),
+              patch("gpu.prefer_windows_gpu"),
               patch("model.subprocess.Popen") as start):
             self.library.launch()
         prepare.assert_called_once()
@@ -80,6 +82,7 @@ class CampaignLanguageTests(unittest.TestCase):
         with (patch.object(self.library, "prepare_game", return_value=self.root / "game"),
               patch("campaign_locale.prepare_portuguese") as localize,
               patch("gpu.prefer_discrete_gpu"),
+              patch("gpu.prefer_windows_gpu"),
               patch("model.subprocess.Popen") as start):
             self.library.launch()
         localize.assert_not_called()
@@ -87,3 +90,58 @@ class CampaignLanguageTests(unittest.TestCase):
         environment = start.call_args.kwargs["env"]
         self.assertEqual(environment["SOTC_CAMPAIGN_PAL_LANGUAGE"], "de")
         self.assertEqual(Path(environment["PS2X_STATE_DIR"]).parts[-2:], ("SCES-53326", "de"))
+
+    def test_external_english_choice_overrides_previous_portuguese_selection(self):
+        original = self.select_disc("SCUS_974.72")
+        self.asset_patch.parent.mkdir(parents=True)
+        self.asset_patch.touch()
+        self.save_languages({"SCUS-97472": "pt-BR"}, interface="pt")
+        self.assertEqual(self.library.campaign_language(), "pt-BR")
+        graphics = Graphics(self.library)
+        graphics.config.parent.mkdir(parents=True)
+        graphics.config.write_text("campaign_language = 2\nrender_scale=1.5\nlanguage=1\n")
+        with (patch.object(self.library, "prepare_game", return_value=self.root / "game"),
+              patch("campaign_locale.prepare_portuguese") as localize,
+              patch("gpu.prefer_discrete_gpu"), patch("gpu.prefer_windows_gpu"),
+              patch("model.subprocess.Popen") as start):
+            self.library.launch()
+        localize.assert_not_called()
+        self.assertEqual(start.call_args.args[0][-1], str(original))
+        environment = start.call_args.kwargs["env"]
+        self.assertNotEqual(Path(environment["PS2X_STATE_DIR"]).name, "pt-BR")
+        self.assertEqual(Path(environment["PS2X_MEMCARD_DIR"]), self.library.player_directory / "memcards")
+        self.assertEqual(graphics.menu_language(), "1")
+        self.assertEqual(graphics.settings()["render_scale"], "1.5")
+        self.assertIn("campaignLanguage=en", (self.library.directory / "last-game.log").read_text())
+
+    def test_shared_campaign_setting_preserves_pal_and_existing_preferences(self):
+        self.select_disc("SCUS_974.72")
+        self.asset_patch.parent.mkdir(parents=True)
+        self.asset_patch.touch()
+        self.save_languages({"SCUS-97472": "pt-BR", "SCES-53326": "fr"}, interface="en")
+        graphics = Graphics(self.library)
+        # Old 'choose at startup' and malformed values do not erase an explicit JSON selection.
+        for value in ("0", "bad"):
+            graphics._save_settings({"campaign_language": value}, ("campaign_language",))
+            self.assertEqual(self.library.campaign_language(), "pt-BR")
+        graphics.save_campaign_language("auto")
+        self.assertEqual(self.library.campaign_language(), "en")
+        graphics.save_campaign_language("pt-BR")
+        self.assertEqual(self.library.campaign_language(), "pt-BR")
+        self.select_disc("SCES_533.26")
+        self.assertEqual(self.library.campaign_language(), "fr")
+
+    def test_saving_usa_choice_uses_one_atomic_file_and_preserves_pal_preferences(self):
+        self.select_disc("SCUS_974.72")
+        self.save_languages({"SCUS-97472": "pt-BR", "SCES-53326": "fr"}, interface="pt")
+        preferences_file = self.library.directory / PREFERENCES
+        before = preferences_file.read_bytes()
+        self.library.save_campaign_language("en")
+        self.assertEqual(preferences_file.read_bytes(), before)
+        self.assertEqual(Graphics(self.library).settings()["campaign_language"], "2")
+        self.assertEqual(self.library.campaign_language(), "en")
+        self.select_disc("SCES_533.26")
+        self.library.save_campaign_language("es")
+        self.assertEqual(self.library.campaign_language(), "es")
+        self.select_disc("SCUS_974.72")
+        self.assertEqual(self.library.campaign_language(), "en")

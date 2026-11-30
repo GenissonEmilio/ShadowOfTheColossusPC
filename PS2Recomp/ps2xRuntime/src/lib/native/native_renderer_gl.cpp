@@ -852,6 +852,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         Target waterRefraction, waterRefractionHalf; // higher-resolution copies for layer 9 only
 #endif
         Target previous; // the last frame shown (feedbackBlur)
+        bool previousReady = false;
         // Tuning midFrameRedraw: the picture up to a mid-frame effect's layer
         // drawn again into a target of its own (one per effect), and the
         // heat haze's 256 x 256 copy apart from the water's.
@@ -1634,7 +1635,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             makeTarget(background, w, h, true);
             makeTarget(snapshot, w, h, false);
             makeTarget(shadowMask, w, h, false);
-            makeTarget(previous, w, h, false);
+            if (!makeTarget(previous, w, h, false))
+                destroyTarget(previous);
+            previousReady = false;
             if (native_renderer::detail::presentHook())
                 for (Target &t : shownFrame)
                     makeTarget(t, w, h, false);
@@ -1784,7 +1787,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             native_renderer::detail::HistoryState state;
             state.width = width; state.height = height;
             state.bloom = bloomHistory; state.gsBloom = gsBloomHistory;
-            if (!width || !height || native_renderer::detail::historyStateBytes(width, height, bloomHistory, gsBloomHistory) >
+            if (!previousReady || native_renderer::detail::historyStateBytes(width, height, bloomHistory, gsBloomHistory) >
                                      native_renderer::detail::HistoryStateLimit - 64u)
             { error = "Native temporal histories are not ready or exceed the 32 MiB state budget."; return false; }
             // Called only by GlBackend's synchronous RenderThread command.
@@ -1888,6 +1891,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             ensureTargets(state.width, state.height);
             if (glGetError() != GL_NO_ERROR) { error = "Cannot prepare native state dimensions."; return false; }
             std::swap(previous, staged[0]);
+            previousReady = true;
             if (state.bloom) std::swap(bloomTex[2], staged[1]);
             if (state.gsBloom) std::swap(gsBloom[4], staged[2]);
             for (const Target &replaced : staged)
@@ -2443,8 +2447,14 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         }
         // The copy schedule and the effect draws must use the same choices
         // throughout a frame, including when the user changes the menu live.
-        const auto waterFrom = static_cast<int>(native_renderer::tuning().waterSource + 0.5f);
-        const auto hazeFrom = static_cast<int>(native_renderer::tuning().hazeSource + 0.5f);
+        const auto copySource = [&](float option) {
+            const int source = static_cast<int>(option + 0.5f);
+            // A new target has no previous frame. Use the current picture's
+            // regular reduced copy until the history has been written.
+            return source == 2 && !previousReady ? 0 : source;
+        };
+        const int waterFrom = copySource(native_renderer::tuning().waterSource);
+        const int hazeFrom = copySource(native_renderer::tuning().hazeSource);
         bool enhancedWater = false;
 #if !defined(PS2X_NATIVE_VITA)
         const auto detail = static_cast<unsigned>(std::clamp(native_renderer::tuning().effectDetail + 0.5f, 0.0f, 2.0f));
@@ -2572,6 +2582,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 if (mirror != d.state.reflectionSource)
                     continue;
                 if (d.state.reflectionSample && !haveMirror)
+                    continue;
+                if (d.state.previousFrame && !previousReady)
                     continue;
                 if (!backgroundOnly && fogOn && d.state.background)
                     continue;
@@ -3387,12 +3399,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         // second time, only in frames with such an effect.
         const float redrawMode = native_renderer::tuning().midFrameRedraw;
         bool redraw = redrawMode >= 1.5f ? native_renderer::inEmulator() : redrawMode >= 0.5f;
-#if defined(__linux__) && !defined(__ANDROID__)
-        // A plain prefix pass replays meshes, not intervening composites such
-        // as DoF20. With several copy layers it would also feed those stale
-        // prefixes into later ones. Desktop GL can resume the main target
-        // reliably: preserve chronological effects for these frames. Vita's
-        // redraw remains necessary for its target-switching implementation.
+#if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
+        // Multiple captures need the live picture at each consumer layer.
         if (copyOrders.size() > 1u) redraw = false;
 #endif
         if (redraw)
@@ -3402,6 +3410,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             static const bool share = !std::getenv("SOTC_GL_REDRAW_NOSHARE");
             for (Event &ev : events)
             {
+#if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
+                // The prefix replays meshes only. Later effects must read
+                // the picture after preceding composites (DoF, fog, glow,
+                // or a previous screen blur) have been applied.
+                if (&ev != &events.front()) break;
+#endif
                 const bool water = ev.blur == -4 && haveRefraction && ev.order == 9u && waterFrom != 2;
                 const bool haze = ev.blur == -4 &&
                     std::binary_search(screenCopyOrders.begin(), screenCopyOrders.end(), ev.order) && hazeFrom != 2;
@@ -3519,7 +3533,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             std::swap(bloomTex[1], bloomTex[2]);
             bloomHistory = true;
         }
-        copy(colorPlain, previous);
+        if (previous.fbo)
+        {
+            copy(colorPlain, previous);
+            previousReady = true;
+        }
         static const bool alphaTrace = std::getenv("SOTC_ALPHA_DEPTH_TRACE") != nullptr;
         static uint32_t alphaTraceRows = 0;
         if (alphaTrace && arenaFrame % 60u == 0u && alphaTraceRows++ < 120u)
