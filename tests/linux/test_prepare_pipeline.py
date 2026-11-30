@@ -1,5 +1,6 @@
 """Exercise preparation, memory limits and cache selection without a disc or compiler."""
 import concurrent.futures
+from contextlib import nullcontext
 import hashlib
 import json
 from pathlib import Path
@@ -314,6 +315,7 @@ class PreparePipelineTests(unittest.TestCase):
                 game.write_bytes(b"linked")
 
         with (patch("pipeline.WINDOWS", True), patch("pipeline.build_workers", return_value=2),
+              patch("pipeline.build_lock", return_value=nullcontext()),
               patch.object(pipeline, "generate_boot"), patch.object(pipeline, "prepare_stages", side_effect=stages),
               patch.object(pipeline, "verified_guest_linker", wraps=pipeline.verified_guest_linker) as verify):
             self.assertTrue(pipeline.prepare(pipeline.data / "disc").is_file())
