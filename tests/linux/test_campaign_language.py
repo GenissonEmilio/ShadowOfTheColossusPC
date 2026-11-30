@@ -40,6 +40,15 @@ class CampaignLanguageTests(unittest.TestCase):
             self.save_languages({}, interface="pt")
             self.assertEqual(preferences(self.library.directory)["language"], "pt")
 
+    def test_linux_pal_does_not_use_experimental_native_vu1_by_default(self):
+        with patch("model.sys.platform", "linux"), patch.dict(os.environ, {}, clear=True):
+            pal = self.select_disc("SCES_533.26")
+            self.assertEqual(self.library.game_environment(boot=pal)["PS2X_VU1_NATIVE"], "0")
+            with patch.dict(os.environ, {"PS2X_VU1_NATIVE": "verify"}):
+                self.assertEqual(self.library.game_environment(boot=pal)["PS2X_VU1_NATIVE"], "verify")
+            usa = self.select_disc("SCUS_974.72")
+            self.assertNotIn("PS2X_VU1_NATIVE", self.library.game_environment(boot=usa))
+
     def test_options_and_choice_are_specific_to_the_imported_edition(self):
         self.assertEqual(self.library.campaign_language_options(), {})
         self.save_languages({"SCUS-97472": "auto", "SCES-53326": "fr"}, interface="pt")

@@ -378,6 +378,10 @@ class Library:
         if pal:
             environment["PS2X_NATIVE_IOP_BOOT"] = "0"
             environment.setdefault("PS2X_GS_HW", "1")
+            if sys.platform == "linux":
+                # The verified PAL VU1 programs preserve GIF timing. The
+                # experimental native loops skip cycles and can intercept them.
+                environment.setdefault("PS2X_VU1_NATIVE", "0")
         elif boot is not None:
             # Native SG2 streams follow the scene when a slow frame stalls EE progress.
             environment.setdefault("PS2X_AUDIO_STREAM_GUEST_CLOCK", "1")
