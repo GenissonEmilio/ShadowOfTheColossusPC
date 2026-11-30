@@ -18,7 +18,6 @@
 #include <cstring>
 #include <atomic>
 #include <cctype>
-#include <fstream>
 #include <mutex>
 #include <array>
 #include <string_view>
@@ -26,9 +25,7 @@
 #define GLFW_INCLUDE_NONE
 #include "GLFW/glfw3.h"
 #include "runtime/desktop_gamepad.h"
-#if defined(__linux__)
-#include "runtime/linux_gamepad_mappings.h"
-#endif
+#include "runtime/desktop_gamepad_mappings.h"
 #endif
 
 namespace
@@ -121,39 +118,13 @@ namespace
     };
 #endif
 
-    void loadGamepadMappings()
+    void ensureGamepadMappingsLoaded()
     {
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
         if (!IsWindowReady())
             return;
         static std::once_flag loaded;
-        std::call_once(loaded, [] {
-#if defined(__linux__)
-            // Linux-specific community mappings and calibration.
-            // Use GLFW's GUID (without SDL's name CRC) and its evdev axis order.
-            SetGamepadMappings(ps2pad::kLinuxMappings);
-            SetGamepadMappings(
-                "03000000373500004110000011010000,Zikway HID gamepad,"
-                "a:b0,b:b1,x:b3,y:b4,back:b10,guide:b12,start:b11,"
-                "leftstick:b13,rightstick:b14,leftshoulder:b6,rightshoulder:b7,"
-                "dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,"
-                "leftx:a0,lefty:a1,rightx:a2,righty:a3,"
-                "lefttrigger:a5,righttrigger:a4,platform:Linux,");
-#endif
-            // A caller can supply a mapping from a controller configurator without
-            // Steam, or reuse SDL's standard environment setting. User mappings win.
-            if (const char *path = std::getenv("PS2X_GAMEPAD_MAPPINGS")) {
-                std::ifstream input(path, std::ios::binary | std::ios::ate);
-                if (input && input.tellg() >= 0 && input.tellg() <= 1024 * 1024) {
-                    std::string text(static_cast<size_t>(input.tellg()), '\0');
-                    input.seekg(0);
-                    if (input.read(text.data(), static_cast<std::streamsize>(text.size())))
-                        SetGamepadMappings(text.c_str());
-                }
-            }
-            if (const char *text = std::getenv("SDL_GAMECONTROLLERCONFIG"))
-                SetGamepadMappings(text);
-        });
+        std::call_once(loaded, [] { ps2pad::loadGamepadMappings(); });
 #endif
     }
 }
@@ -172,7 +143,7 @@ namespace {
 
 void ps2pad::pollGamepads()
 {
-    loadGamepadMappings();
+    ensureGamepadMappingsLoaded();
     decltype(gamepads) snapshot;
     for (int i = 0; i < gamepadSlots; ++i) {
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))

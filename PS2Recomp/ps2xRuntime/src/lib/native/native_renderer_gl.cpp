@@ -53,6 +53,7 @@ extern "C" unsigned int _newlib_heap_size_user;      // ps2_vita_runtime.cpp
 
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
 #define PS2X_NATIVE_GL_SHARED 1
+#include "../desktop_frame_pacing.h"
 #endif
 
 #include "ThreadNaming.h"
@@ -852,6 +853,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         Target waterRefraction, waterRefractionHalf; // higher-resolution copies for layer 9 only
 #endif
         Target previous; // the last frame shown (feedbackBlur)
+        bool previousReady = false;
         // Tuning midFrameRedraw: the picture up to a mid-frame effect's layer
         // drawn again into a target of its own (one per effect), and the
         // heat haze's 256 x 256 copy apart from the water's.
@@ -1174,6 +1176,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             Target target;
             GLsync ready = nullptr;  // producer finished writing
             GLsync sampled = nullptr; // presenter finished reading
+            uint64_t revision = 0;
+            uint64_t publishedAt = 0;
             bool leased = false;
         };
         // The presenter can keep the current and previous frames for
@@ -1182,7 +1186,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         int sharedLatest = -1;
         std::condition_variable sharedFramePublished;
         uint64_t pixelRevision = 0;
+        uint64_t bufferedAfter = 0;
         bool sharePresentation = false;
+        const bool bufferPresentation = [] {
+            const char *value = std::getenv("SOTC_NATIVE_SHARED_BUFFER");
+            return value && std::strcmp(value, "1") == 0;
+        }();
 #endif
 #if defined(__ANDROID__)
         uint64_t readbackUs = 0;
@@ -1634,7 +1643,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             makeTarget(background, w, h, true);
             makeTarget(snapshot, w, h, false);
             makeTarget(shadowMask, w, h, false);
-            makeTarget(previous, w, h, false);
+            if (!makeTarget(previous, w, h, false))
+                destroyTarget(previous);
+            previousReady = false;
             if (native_renderer::detail::presentHook())
                 for (Target &t : shownFrame)
                     makeTarget(t, w, h, false);
@@ -1695,9 +1706,13 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 for (size_t i = 0; i < sharedSlots.size(); ++i)
                     if (static_cast<int>(i) != sharedLatest && !sharedSlots[i].leased)
                     {
-                        index = static_cast<int>(i);
-                        break;
+                        if (index < 0 || sharedSlots[i].revision < sharedSlots[index].revision)
+                            index = static_cast<int>(i);
+                        if (!bufferPresentation)
+                            break;
                     }
+                if (index >= 0)
+                    sharedSlots[index].revision = 0; // unavailable before its resources change
             }
             if (index < 0)
                 return false;
@@ -1741,7 +1756,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 sharedLatest = index;
                 output.width = w;
                 output.height = h;
-                ++output.revision;
+                slot.revision = ++output.revision;
+                if (bufferPresentation)
+                    slot.publishedAt = native_renderer::nowUs();
             }
             sharedFramePublished.notify_one();
             return true;
@@ -1784,7 +1801,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             native_renderer::detail::HistoryState state;
             state.width = width; state.height = height;
             state.bloom = bloomHistory; state.gsBloom = gsBloomHistory;
-            if (!width || !height || native_renderer::detail::historyStateBytes(width, height, bloomHistory, gsBloomHistory) >
+            if (!previousReady || native_renderer::detail::historyStateBytes(width, height, bloomHistory, gsBloomHistory) >
                                      native_renderer::detail::HistoryStateLimit - 64u)
             { error = "Native temporal histories are not ready or exceed the 32 MiB state budget."; return false; }
             // Called only by GlBackend's synchronous RenderThread command.
@@ -1888,6 +1905,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             ensureTargets(state.width, state.height);
             if (glGetError() != GL_NO_ERROR) { error = "Cannot prepare native state dimensions."; return false; }
             std::swap(previous, staged[0]);
+            previousReady = true;
             if (state.bloom) std::swap(bloomTex[2], staged[1]);
             if (state.gsBloom) std::swap(gsBloom[4], staged[2]);
             for (const Target &replaced : staged)
@@ -1901,6 +1919,13 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             }
             bloomHistory = state.bloom; gsBloomHistory = state.gsBloom;
             boundFbo = boundProgram = ~0u; cache = {};
+#ifdef PS2X_NATIVE_GL_SHARED
+            if (bufferPresentation)
+            {
+                const std::lock_guard lock(output.mutex);
+                bufferedAfter = output.revision;
+            }
+#endif
             return true;
 #else
             (void)state; error = "Temporal history snapshots require desktop OpenGL on Windows or Linux."; return false;
@@ -2443,8 +2468,14 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         }
         // The copy schedule and the effect draws must use the same choices
         // throughout a frame, including when the user changes the menu live.
-        const auto waterFrom = static_cast<int>(native_renderer::tuning().waterSource + 0.5f);
-        const auto hazeFrom = static_cast<int>(native_renderer::tuning().hazeSource + 0.5f);
+        const auto copySource = [&](float option) {
+            const int source = static_cast<int>(option + 0.5f);
+            // A new target has no previous frame. Use the current picture's
+            // regular reduced copy until the history has been written.
+            return source == 2 && !previousReady ? 0 : source;
+        };
+        const int waterFrom = copySource(native_renderer::tuning().waterSource);
+        const int hazeFrom = copySource(native_renderer::tuning().hazeSource);
         bool enhancedWater = false;
 #if !defined(PS2X_NATIVE_VITA)
         const auto detail = static_cast<unsigned>(std::clamp(native_renderer::tuning().effectDetail + 0.5f, 0.0f, 2.0f));
@@ -2572,6 +2603,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 if (mirror != d.state.reflectionSource)
                     continue;
                 if (d.state.reflectionSample && !haveMirror)
+                    continue;
+                if (d.state.previousFrame && !previousReady)
                     continue;
                 if (!backgroundOnly && fogOn && d.state.background)
                     continue;
@@ -3387,12 +3420,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         // second time, only in frames with such an effect.
         const float redrawMode = native_renderer::tuning().midFrameRedraw;
         bool redraw = redrawMode >= 1.5f ? native_renderer::inEmulator() : redrawMode >= 0.5f;
-#if defined(__linux__) && !defined(__ANDROID__)
-        // A plain prefix pass replays meshes, not intervening composites such
-        // as DoF20. With several copy layers it would also feed those stale
-        // prefixes into later ones. Desktop GL can resume the main target
-        // reliably: preserve chronological effects for these frames. Vita's
-        // redraw remains necessary for its target-switching implementation.
+#if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
+        // Multiple captures need the live picture at each consumer layer.
         if (copyOrders.size() > 1u) redraw = false;
 #endif
         if (redraw)
@@ -3402,6 +3431,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             static const bool share = !std::getenv("SOTC_GL_REDRAW_NOSHARE");
             for (Event &ev : events)
             {
+#if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
+                // The prefix replays meshes only. Later effects must read
+                // the picture after preceding composites (DoF, fog, glow,
+                // or a previous screen blur) have been applied.
+                if (&ev != &events.front()) break;
+#endif
                 const bool water = ev.blur == -4 && haveRefraction && ev.order == 9u && waterFrom != 2;
                 const bool haze = ev.blur == -4 &&
                     std::binary_search(screenCopyOrders.begin(), screenCopyOrders.end(), ev.order) && hazeFrom != 2;
@@ -3519,7 +3554,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             std::swap(bloomTex[1], bloomTex[2]);
             bloomHistory = true;
         }
-        copy(colorPlain, previous);
+        if (previous.fbo)
+        {
+            copy(colorPlain, previous);
+            previousReady = true;
+        }
         static const bool alphaTrace = std::getenv("SOTC_ALPHA_DEPTH_TRACE") != nullptr;
         static uint32_t alphaTraceRows = 0;
         if (alphaTrace && arenaFrame % 60u == 0u && alphaTraceRows++ < 120u)
@@ -3936,7 +3975,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 frame = {};
                 // Both loops can run at 60 Hz with slightly different phases.
                 // Give an imminent frame time to arrive before repeating one.
-                if (allowWait && waitForFreshFrame && r->sharedLatest >= 0 && r->output.revision == revision)
+                if (allowWait && !r->bufferPresentation && waitForFreshFrame && r->sharedLatest >= 0 && r->output.revision == revision)
                 {
                     const auto start = native_renderer::nowUs();
                     const bool arrived = r->sharedFramePublished.wait_for(lock, std::chrono::milliseconds(2), [&] {
@@ -3948,15 +3987,31 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 }
                 if (r->sharedLatest < 0)
                     return r->output.readLocked(rgba, frame.width, frame.height, &revision);
-                auto &slot = r->sharedSlots[r->sharedLatest];
-                frame.texture = slot.target.texture;
-                frame.width = slot.target.width;
-                frame.height = slot.target.height;
-                if (revision == r->output.revision && slot.leased)
+                auto *slot = &r->sharedSlots[r->sharedLatest];
+                if (r->bufferPresentation && waitForFreshFrame && revision != 0 &&
+                    slot->revision - 1 > std::max(revision, r->bufferedAfter))
+                {
+                    // Preserve one fresh frame when two arrived between host
+                    // swaps. Keeping that cushion absorbs the next late frame
+                    // without waiting or building a multi-frame queue.
+                    const uint64_t now = native_renderer::nowUs();
+                    for (auto &candidate : r->sharedSlots)
+                        if (!candidate.leased && desktop_video::canBufferFrame(candidate.revision, slot->revision, revision,
+                                                                               r->bufferedAfter, now - candidate.publishedAt) &&
+                            candidate.target.width == slot->target.width && candidate.target.height == slot->target.height)
+                        {
+                            slot = &candidate;
+                            break;
+                        }
+                }
+                frame.texture = slot->target.texture;
+                frame.width = slot->target.width;
+                frame.height = slot->target.height;
+                if (revision == slot->revision && slot->leased)
                     return FrameRead::Unchanged;
-                slot.leased = true;
-                ready = std::exchange(slot.ready, nullptr);
-                revision = r->output.revision;
+                slot->leased = true;
+                ready = std::exchange(slot->ready, nullptr);
+                revision = slot->revision;
             }
             if (ready)
             {

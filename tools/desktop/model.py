@@ -14,7 +14,7 @@ from import_disc import PROFILES, import_disc, validate_disc
 from language import PREFERENCES, preferences, translate as tr
 from pipeline import CompilationError, PAL_BOOT, Pipeline, PROCESS_FLAGS, WINDOWS, compiler_tool, executable_name
 
-VERSION = "1.2.17"
+VERSION = "1.2.18"
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 APPLICATION_ID = "io.github.GenissonEmilio.ShadowOfTheColossusPC"
 PORTABLE_MARKER_NAME = "portable.ini"
@@ -310,15 +310,35 @@ class Library:
             return None
         serial = SERIAL_BY_BOOT[self.disc.name]
         selected = selected_preferences["campaign_languages"].get(serial)
-        if selected is None and serial == "SCUS-97472":
+        if serial == "SCUS-97472":
             from graphics import Graphics
-            legacy = Graphics(self).settings().get("campaign_language")
-            selected = {"1": "auto", "2": "en", "3": "pt-BR"}.get(legacy)
+            # The F1 menu and RecompLauncher write this shared field. Honor their
+            # latest choice even when a launcher JSON preference already exists.
+            shared_choice = Graphics(self).campaign_language()
+            if shared_choice is not None:
+                selected = shared_choice
         return selected if isinstance(selected, str) and selected in options else next(iter(options))
 
-    def campaign_language(self):
-        options = self.campaign_language_options()
+    def save_campaign_language(self, selected):
+        boot = self.disc
+        if not boot or selected not in self.campaign_language_options():
+            raise ValueError("Unsupported campaign language for this disc")
         selected_preferences = preferences(self.directory)
+        serial = SERIAL_BY_BOOT[boot.name]
+        if serial == "SCUS-97472":
+            from graphics import Graphics
+            Graphics(self).save_campaign_language(selected)
+        else:
+            selected_preferences["campaign_languages"] = {
+                **selected_preferences["campaign_languages"], serial: selected}
+            atomic_json(self.directory / PREFERENCES, selected_preferences)
+        return selected_preferences
+
+    def campaign_language(self, selected_preferences=None, options=None):
+        if options is None:
+            options = self.campaign_language_options()
+        if selected_preferences is None:
+            selected_preferences = preferences(self.directory)
         selected = self.campaign_language_choice(options, selected_preferences)
         if selected != "auto":
             return selected
@@ -368,6 +388,14 @@ class Library:
         mapping = self.directory / "controllers/gamecontrollerdb.txt"
         if mapping.is_file():
             environment["PS2X_GAMEPAD_MAPPINGS"] = str(mapping)
+        if WINDOWS and not environment.get("PS2X_GAMEPAD_DATABASE"):
+            # GLFW's built-in database predates some Windows controllers, such
+            # as DualSense Edge. Use the same shipped database as the launcher.
+            for mapping in (assets_directory() / "gamecontrollerdb.txt",
+                            self.program / "PS2Recomp/ps2xRuntime/third_party/gamecontrollerdb/gamecontrollerdb.txt"):
+                if mapping.is_file():
+                    environment["PS2X_GAMEPAD_DATABASE"] = str(mapping)
+                    break
         # The native backend supplies the same defaults when no profile exists.
         from controls import Controls
         environment["PS2X_DESKTOP_INPUT"] = str(Controls(self).path)
@@ -436,7 +464,10 @@ class Library:
         graphics.normalize_external_settings()
         graphics.save_display(*graphics.display())
         environment = self.game_environment(test)
-        campaign_language = self.campaign_language()
+        selected_preferences = preferences(self.directory)
+        campaign_options = self.campaign_language_options()
+        campaign_choice = self.campaign_language_choice(campaign_options, selected_preferences)
+        campaign_language = self.campaign_language(selected_preferences, campaign_options)
         if campaign_language == "pt-BR":
             from campaign_locale import prepare_portuguese
             boot = self.portuguese_boot() or prepare_portuguese(
@@ -464,7 +495,8 @@ class Library:
         with (self.directory / "last-game.log").open("w", encoding="utf-8", errors="backslashreplace") as output:
             print(f"[launcher] version={VERSION} disc={SERIAL_BY_BOOT[boot.name]} "
                   f"prompts={environment['SOTC_BUTTON_PROMPTS']} f1Language={graphics.menu_language()} "
-                  f"campaignLanguage={campaign_language}",
+                  f"campaignLanguage={campaign_language} launcherLanguage={selected_preferences['language']} "
+                  f"campaignChoice={campaign_choice}",
                   file=output, flush=True)
             if gpu_status:
                 print(f"[gpu] {gpu_status}", file=output, flush=True)

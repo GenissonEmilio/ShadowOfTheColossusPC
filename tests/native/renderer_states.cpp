@@ -3,12 +3,19 @@
 #define GLFW_INCLUDE_NONE
 #include "GLFW/glfw3.h"
 #include "raylib.h"
+#include "rlgl.h"
+#include "runtime/desktop_video.h"
+#include "runtime/host_menu.h"
 #include "runtime/native_renderer.h"
 #include "runtime/native_tuning.h"
+#include "desktop_frame_pacing.h"
 #include "native/native_history_state.h"
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <string_view>
 #include <utility>
@@ -21,6 +28,79 @@ namespace {
         if (!ok) { std::fprintf(stderr, "FAIL: %s\n", message); std::fflush(nullptr); std::_Exit(1); }
     }
     void check(bool ok, const std::string &message) { check(ok, message.c_str()); }
+
+    void checkPresentationFilters()
+    {
+        using desktop_video::FrameSource;
+        using desktop_video::PresentedFrame;
+        constexpr int width = 32, height = 16;
+        Image source = GenImageColor(width, height, RED);
+        const Texture2D texture = LoadTextureFromImage(source);
+        UnloadImage(source);
+        check(texture.id != 0, "presentation filter input texture");
+        const auto upload = [&](Color color) {
+            std::array<Color, width * height> pixels;
+            pixels.fill(color);
+            UpdateTexture(texture, pixels.data());
+        };
+        const auto present = [&](PresentedFrame frame, bool fsr, hostmenu::ScreenMode mode = hostmenu::kScreenFit) {
+            BeginDrawing();
+            ClearBackground(BLACK);
+            desktop_video::draw(texture, width, height, false, mode, frame, fsr, true);
+            rlDrawRenderBatchActive();
+            Image shown = LoadImageFromScreen();
+            check(shown.data, "read filtered window pixels");
+            const Color center = GetImageColor(shown, shown.width / 2, shown.height / 2);
+            UnloadImage(shown);
+            EndDrawing();
+            return center;
+        };
+        check(desktop_video::fxaaAvailable(), "initialize presentation FXAA");
+        check(present({FrameSource::Native, 1}, false).r > 200, "filter the first native picture");
+        // A held frame keeps its revision; a new upload can reuse a texture
+        // name. Use different sentinels to tell reuse from rerendering.
+        upload(GREEN);
+        check(present({FrameSource::Native, 1}, false).r > 200, "reuse a held offscreen FXAA result");
+        check(present({FrameSource::Native, 2}, false).g > 200, "a new revision reruns FXAA");
+        upload(BLUE);
+        check(present({FrameSource::Generated, 2}, false).b > 200, "a different frame source reruns FXAA");
+        upload(RED);
+        check(present({FrameSource::Generated, 2}, true).r > 200, "changing FSR reruns the built-in filters");
+        upload(GREEN);
+        check(present({FrameSource::Generated, 2}, true, hostmenu::kScreenWidescreen).g > 200,
+              "a new viewport invalidates the previous FSR output");
+
+        const auto shaderPath = std::filesystem::temp_directory_path() /
+            ("sotc-presentation-time-" + std::to_string(native_renderer::nowUs()) + ".frag");
+        {
+            std::ofstream shader(shaderPath);
+            shader << R"GLSL(#version 330
+in vec2 fragTexCoord;
+uniform sampler2D texture0;
+uniform float time;
+uniform int fsrSharpened;
+out vec4 finalColor;
+void main()
+{
+    vec2 rg = texture(texture0, fragTexCoord).rg;
+    finalColor = vec4(rg, float(fsrSharpened) * 0.5 + fract(time) * 0.5, 1.0);
+})GLSL";
+            check(static_cast<bool>(shader), "write temporal shader fixture");
+        }
+        std::string error;
+        const auto shaderName = shaderPath.string();
+        const bool loaded = desktop_video::loadShader(shaderName.c_str(), error);
+        std::filesystem::remove(shaderPath);
+        check(loaded, error);
+        const auto first = present({FrameSource::Native, 3}, true);
+        upload(RED);
+        WaitTime(0.05);
+        const auto repeated = present({FrameSource::Native, 3}, true);
+        check(first.g > 200 && repeated.g > 200 && first.b >= 127 && repeated.b >= 127 && first.b != repeated.b,
+              "a held FSR picture keeps its filtered RGB while the imported shader time advances");
+        UnloadTexture(texture);
+        desktop_video::shutdown();
+    }
 }
 int main(int argc, char **argv) {
     bool oldBloom = false, tryShared = false, failedShared = false;
@@ -44,6 +124,7 @@ int main(int argc, char **argv) {
 #if defined(_WIN32)
     check(_putenv_s("SOTC_NATIVE_GL", "1") == 0, "set native OpenGL");
     check(_putenv_s("SOTC_BLOOM_OLD", oldBloom ? "1" : "") == 0, "set bloom path");
+    check(_putenv_s("SOTC_PRESENT_CACHE", "1") == 0, "enable the presentation filter cache for this fixture");
 #else
     setenv("SOTC_NATIVE_GL", "1", 1);
     if (oldBloom) setenv("SOTC_BLOOM_OLD", "1", 1); else unsetenv("SOTC_BLOOM_OLD");
@@ -200,6 +281,102 @@ int main(int argc, char **argv) {
     std::vector<uint8_t> heldPixels;
     check(native_renderer::latestFrame(heldPixels, w, h) && w == 96 && h == 96,
           "a diagnostic read sees the displayed frame after restoring a smaller state");
+    frame(0, 0, 0, true, 96, false); // finish the partial frame created by the state restore
+
+    const auto drawScreen = [&](float bottom, float top, uint8_t r, uint8_t g, uint32_t order,
+                                bool feedback = false, bool screenCopy = false) {
+        using V = native_renderer::Vertex;
+        const V vertices[] = {
+            {-1,bottom,0,0,0,1,0,1,r,g,0,128}, {1,bottom,0,0,0,1,1,1,r,g,0,128},
+            {1,top,0,0,0,1,1,0,r,g,0,128}, {-1,bottom,0,0,0,1,0,1,r,g,0,128},
+            {1,top,0,0,0,1,1,0,r,g,0,128}, {-1,top,0,0,0,1,0,0,r,g,0,128}
+        };
+        const uint64_t mesh = ++frameNumber;
+        native_renderer::uploadMesh(mesh, vertices, 6);
+        native_renderer::DrawState draw;
+        draw.screen = true;
+        draw.order = order;
+        draw.previousFrame = feedback;
+        draw.screenCopy = screenCopy;
+        draw.blend = native_renderer::Blend::Opaque;
+        native_renderer::draw(mesh, clip, draw);
+    };
+    const auto drawBars = [&] {
+        drawScreen(0.75f, 1.0f, 0, 0, 28);
+        drawScreen(-1.0f, -0.75f, 0, 0, 28);
+    };
+    const auto finishCinema = [&](uint32_t size) {
+        native_renderer::endFrame(size, size);
+        check(native_renderer::stateBarrier(error), error);
+        std::vector<uint8_t> rgba;
+        uint32_t width = 0, height = 0;
+        check(native_renderer::latestFrame(rgba, width, height) && width == size && height == size &&
+              rgba.size() == size_t(size) * size * 4u, "read back the complete cinematic frame");
+        return rgba;
+    };
+    const auto rowPixel = [](const std::vector<uint8_t> &rgba, uint32_t size, uint32_t y) {
+        return rgba.data() + (y * size + size / 2) * 4;
+    };
+    constexpr uint32_t cinemaSize = 112;
+    native_renderer::beginFrame();
+    drawScreen(-1, 1, 255, 0, 2);
+    drawBars();
+    finishCinema(96);
+
+    native_renderer::beginFrame();
+    drawScreen(-1, 1, 0, 255, 2);
+    drawScreen(-1, 1, 128, 128, 29, true);
+    const auto resized = finishCinema(cinemaSize);
+    check(rowPixel(resized, cinemaSize, 1)[1] == 255 && rowPixel(resized, cinemaSize, cinemaSize / 2)[1] == 255,
+          "a resized cinematic frame ignores missing history, including the old bars");
+
+    native_renderer::beginFrame();
+    drawScreen(-1, 1, 255, 0, 2);
+    drawScreen(-1, 1, 128, 128, 27, true);
+    drawBars();
+    const auto feedback = finishCinema(cinemaSize);
+    const auto black = [&](const std::vector<uint8_t> &rgba, uint32_t row) {
+        const auto *pixel = rowPixel(rgba, cinemaSize, row);
+        return pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0;
+    };
+    check(rowPixel(feedback, cinemaSize, cinemaSize / 2)[1] == 255 &&
+          black(feedback, 1) && black(feedback, cinemaSize - 2),
+          "valid feedback affects the scene while the current letterbox stays black");
+
+    auto &tuning = native_renderer::tuning();
+    tuning.hazeSource = 2; // previous-frame source requested on a fresh framebuffer
+    native_renderer::beginFrame();
+    drawScreen(-1, 1, 0, 255, 2);
+    drawScreen(-1, 1, 128, 128, 19, false, true);
+    const auto copy = finishCinema(80);
+    check(rowPixel(copy, 80, 40)[1] == 255,
+          "a screen copy uses the current scene until its requested history exists");
+    tuning.hazeSource = 0;
+
+    const auto compositeThenBlur = [&](bool redraw) {
+        tuning.midFrameRedraw = redraw ? 1.0f : 0.0f;
+        native_renderer::beginFrame();
+        drawScreen(-1, 1, 0, 255, 2);
+        drawScreen(-1, 1, 255, 0, 8);
+        native_renderer::GlowComposite glow;
+        glow.enabled = true;
+        glow.amountA = 0.5f;
+        native_renderer::setGlowComposite(glow);
+        native_renderer::ScreenBlur blur;
+        blur.order = 23;
+        blur.steps = 1;
+        native_renderer::addScreenBlur(blur);
+        drawBars();
+        return finishCinema(cinemaSize);
+    };
+    const auto composite = compositeThenBlur(false);
+    const auto *center = rowPixel(composite, cinemaSize, cinemaSize / 2);
+    check(center[0] >= 127 && center[0] <= 128 && center[1] >= 127 && center[1] <= 128 &&
+          black(composite, 1) && black(composite, cinemaSize - 2),
+          "cinematic blur retains the earlier glow blend and the later letterbox");
+    check(compositeThenBlur(true) == composite,
+          "redraw uses the composited source when a screen effect precedes blur");
+
     if (shared) {
         Image savedFrame = LoadImageFromTexture(textureView(retained));
         const auto *bytes = static_cast<const uint8_t *>(savedFrame.data);
@@ -214,6 +391,7 @@ int main(int argc, char **argv) {
     native_renderer::shutdownGl();
     glfwDestroyWindow(worker);
     if (unshared) glfwDestroyWindow(unshared);
+    checkPresentationFilters();
     CloseWindow();
     std::printf("PASS: %u native GPU state checks, %s bloom, %s presentation\n",
                 checks, oldBloom ? "legacy" : "GS", shared ? "shared" : failedShared ? "CPU fallback" : "CPU");

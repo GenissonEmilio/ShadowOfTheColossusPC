@@ -159,13 +159,36 @@ class GraphicsTests(unittest.TestCase):
         handle = registry.CreateKeyEx.return_value.__enter__.return_value
         game = self.folder / "builds" / "gamecore" / "game.exe"
         with patch.dict(sys.modules, {"winreg": registry}):
-            registry.QueryValueEx.return_value = ("GpuPreference=1;", registry.REG_SZ)
-            self.assertIn("kept existing", prefer_windows_gpu(game))
+            for mode, description in ((0, "system default"), (1, "power saving"), (2, "high performance")):
+                with self.subTest(mode=mode):
+                    registry.QueryValueEx.return_value = (f"AutoHDREnable=0;GpuPreference={mode};", registry.REG_SZ)
+                    self.assertEqual(prefer_windows_gpu(game),
+                                     f"kept existing Windows preference for game.exe ({description})")
+            registry.QueryValueEx.return_value = ("gpupreference=3;", registry.REG_SZ)
+            self.assertEqual(prefer_windows_gpu(game), "kept existing Windows preference for game.exe")
+            registry.QueryValueEx.return_value = (b"opaque settings", registry.REG_BINARY)
+            self.assertEqual(prefer_windows_gpu(game), "kept existing Windows graphics settings for game.exe")
             registry.SetValueEx.assert_not_called()
             registry.QueryValueEx.side_effect = FileNotFoundError
             self.assertIn("high performance", prefer_windows_gpu(game))
         registry.SetValueEx.assert_called_once_with(handle, str(game.resolve()), 0,
                                                      registry.REG_SZ, "GpuPreference=2;")
+
+    def test_windows_gpu_preference_preserves_unrelated_graphics_settings(self):
+        from unittest.mock import MagicMock
+
+        registry = MagicMock()
+        handle = registry.CreateKeyEx.return_value.__enter__.return_value
+        game = self.folder / "builds" / "gamecore" / "game.exe"
+        with patch.dict(sys.modules, {"winreg": registry}):
+            for value in ("SwapEffectUpgradeEnable=0;AutoHDREnable=0", "SwapEffectUpgradeEnable=0;AutoHDREnable=0;"):
+                with self.subTest(value=value):
+                    registry.SetValueEx.reset_mock()
+                    registry.QueryValueEx.return_value = (value, registry.REG_SZ)
+                    self.assertEqual(prefer_windows_gpu(game), "requested high performance for game.exe")
+                    registry.SetValueEx.assert_called_once_with(
+                        handle, str(game.resolve()), 0, registry.REG_SZ,
+                        "SwapEffectUpgradeEnable=0;AutoHDREnable=0;GpuPreference=2;")
 
     def test_windows_gpu_preference_failure_allows_game_start(self):
         from unittest.mock import MagicMock
@@ -174,6 +197,31 @@ class GraphicsTests(unittest.TestCase):
         registry.CreateKeyEx.side_effect = PermissionError(13, "Access denied")
         with patch.dict(sys.modules, {"winreg": registry}):
             self.assertIn("unavailable", prefer_windows_gpu(self.folder / "game.exe"))
+
+    def test_windows_gpu_preference_is_written_before_the_game_starts(self):
+        from unittest.mock import MagicMock
+
+        disc = self.folder / "SCUS_974.72"
+        disc.touch()
+        self.library.state["disc"] = str(disc)
+        game = self.folder / "builds" / "gamecore" / "game.exe"
+        registry = MagicMock()
+        handle = registry.CreateKeyEx.return_value.__enter__.return_value
+        registry.QueryValueEx.return_value = ("AutoHDREnable=0;", registry.REG_SZ)
+
+        def start(args, **kwargs):
+            registry.SetValueEx.assert_called_once_with(
+                handle, str(game.resolve()), 0, registry.REG_SZ, "AutoHDREnable=0;GpuPreference=2;")
+            self.assertEqual(args, [str(game), str(disc)])
+            self.assertIn("[gpu] requested high performance for game.exe",
+                          (self.library.directory / "last-game.log").read_text(encoding="utf-8"))
+
+        with (patch("model.WINDOWS", True), patch.dict(sys.modules, {"winreg": registry}),
+              patch.object(self.library, "campaign_language", return_value="en"),
+              patch.object(self.library, "prepare_game", return_value=game),
+              patch("model.subprocess.Popen", side_effect=start) as launch):
+            self.library.launch()
+        launch.assert_called_once()
 
     def test_nvidia_fallback_requires_secondary_render_device(self):
         drm = self.folder / "drm"

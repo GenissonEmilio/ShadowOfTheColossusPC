@@ -26,7 +26,8 @@ QUALITY_KEYS = {
 # Matches the Automatic, Portuguese and English values used by the F1 menu.
 MENU_LANGUAGES = {"0": "Automático", "1": "Português", "2": "English"}
 RECOMP_SETTINGS_KEYS = ("fullscreen", "screen", "window_resolution", "vsync", "upscale_fsr",
-                        "show_fps", "volume", "language")
+                        "show_fps", "volume", "language", "campaign_language")
+USA_CAMPAIGN_LANGUAGES = {"1": "auto", "2": "en", "3": "pt-BR"}
 
 
 class Graphics:
@@ -71,6 +72,14 @@ class Graphics:
     def save_menu_language(self, language):
         if language in MENU_LANGUAGES:
             self._save_settings({"language": language}, ("language",))
+
+    def campaign_language(self):
+        return USA_CAMPAIGN_LANGUAGES.get(self.settings().get("campaign_language"))
+
+    def save_campaign_language(self, language):
+        choice = next((key for key, value in USA_CAMPAIGN_LANGUAGES.items() if value == language), None)
+        if choice is not None:
+            self._save_settings({"campaign_language": choice}, ("campaign_language",))
 
     def quality_profile(self):
         values = self.settings()

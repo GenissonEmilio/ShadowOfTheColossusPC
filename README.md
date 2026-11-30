@@ -47,6 +47,11 @@ After importing your disc, open **Settings → Campaign language** in the deskto
 
 The PAL edition (SCES-53326) offers English, French, German, Italian, and Spanish, plus the original game menu. **Automatic** uses the launcher language when the edition supports it and falls back to English. Your choice is saved per edition. The original disc files stay intact, language changes reuse the compiled game, and the memory card is shared. Explicit non-English languages keep separate save states.
 
+In RecompLauncher, **USA campaign language** controls English or Brazilian Portuguese
+for the USA disc. **F1 settings language** controls only the port's settings menu.
+The USA campaign choice is shared with the standalone launcher; changes apply on
+the next launch. Use the standalone launcher's campaign selector for PAL languages.
+
 ## Campaign validation
 
 **25% validated on Linux · 4 of 16 colossi.** Valus, Quadratus, Hydrus, and
@@ -107,7 +112,7 @@ reuse the existing build.
 The packages include `recomplauncher.json` so RecompLauncher can set up the
 port from a SCUS-97472 or SCES-53326 ISO. RecompLauncher runs preparation
 in the background. Its settings cover aspect ratio, full screen, window size,
-VSync, FSR 1, FPS display, and volume.
+VSync, FSR 1, FPS display, volume, the F1 settings language, and the USA campaign language.
 
 By default, both launchers use the same data directory, memory cards, settings,
 and recompilation cache. RecompLauncher explicitly selects its profile for
@@ -345,15 +350,21 @@ The runtime also bundles 743 Linux entries from the community
 [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB), with
 GUIDs adapted for GLFW. The game and the F1 menu respond to the recognized
 controller currently sending input, regardless of USB position. Reconnecting a
-controller works without restarting the game. For an unmapped device, open
-**Controls → Configure my controller…**, select the device, release the sticks,
-and follow the 20 steps. The profile persists across launches and also works
+controller works without restarting the game. **Controls → Configure my controller…**
+opens a live button/stick preview for a recognized device, using its automatic
+mapping without writing over custom profiles. The setup tool follows the launcher
+language (English, Portuguese or Spanish; Japanese currently falls back to English).
+Manual remapping remains available for unknown devices or an explicit custom
+layout: select the device, release the sticks, and follow the 20 steps.
+The profile persists across launches and also works
 in the F1 menu. Xbox/XInput, PlayStation, and generic controllers work when
 Linux exposes them as joysticks. Mappings are independent of the device’s
 marketing name or physical layout. Enter skips unavailable inputs, Backspace
 repeats the previous step, and Esc cancels and keeps the existing profile.
 Each device has its own profile. Developers can also specify mapping files
-through `PS2X_GAMEPAD_MAPPINGS` or use `SDL_GAMECONTROLLERCONFIG`.
+through `PS2X_GAMEPAD_MAPPINGS` or use `SDL_GAMECONTROLLERCONFIG`. Windows loads
+the bundled controller database before custom overrides; an explicit database
+can be provided with `PS2X_GAMEPAD_DATABASE`.
 
 ## Fidelity fixes under validation
 

@@ -111,11 +111,14 @@ bool PS2Runtime::decodeMachineState(const std::vector<uint8_t> &blob,MachineStat
     return r.finish();
 }
 bool PS2Runtime::captureMachineState(std::vector<uint8_t> &out,std::string &error) {
+    MachineStateChunks chunks;
+    return captureMachineChunks(chunks, error) && encodeMachineState(chunks, out, error);
+}
+bool PS2Runtime::captureMachineChunks(MachineStateChunks &chunks, std::string &error) {
     if (!m_stateCaptureHook || !m_stateValidateHook || !m_stateRestoreHook) { error="Save states require the native Shadow runtime."; return false; }
     if (!m_audioBackend.stateCaptureSupported(error) || !native_renderer::stateBarrier(error)) return false;
     m_memory.syncVu1();
     if (!m_gs.prepareStateCapture(error)) return false;
-    MachineStateChunks chunks;
     { auto &b=chunks[0]; auto &e=error; if (!(captureRuntimeState(b,e))) { error="Runtime: "+error; return false; } }
     { auto &b=chunks[1]; auto &e=error; if (!(m_eeScheduler->captureState(b,e))) { error="EE: "+error; return false; } }
     { auto &b=chunks[2]; auto &e=error; if (!(m_memory.captureState(b,e))) { error="Memory: "+error; return false; } }
@@ -133,6 +136,9 @@ bool PS2Runtime::captureMachineState(std::vector<uint8_t> &out,std::string &erro
     { auto &b=chunks[14]; auto &e=error; if (!(ps2_syscalls::captureFioState(b,e))) { error="Fio: "+error; return false; } }
     { auto &b=chunks[15]; auto &e=error; if (!(ps2_syscalls::captureKernelHostState(b,e))) { error="KernelHost: "+error; return false; } }
     { auto &b=chunks[16]; auto &e=error; if (!(m_stateCaptureHook(*this,b,e))) { error="Native: "+error; return false; } }
+    return true;
+}
+bool PS2Runtime::encodeMachineState(const MachineStateChunks &chunks, std::vector<uint8_t> &out, std::string &error) {
     ps2state::Writer w(out,error); w.pod(uint32_t{0x31504353}); w.pod(uint32_t(chunks.size()));
     for (const auto &b:chunks) w.vector(b);
     return w.finish();
@@ -275,27 +281,29 @@ void PS2Runtime::processStateRequest()
             savestates::complete(ec?"Não foi possível remover o estado.":removed?"Estado removido.":"Este slot já está vazio."); return;
         }
         if (action==savestates::Action::Save) {
-            std::vector<uint8_t> payload;
+            MachineStateChunks chunks;
             using Clock = std::chrono::steady_clock;
             const auto captureStarted = Clock::now();
             {
                 // Freeze the only external producer that can modify SG2/IOP state.
                 std::lock_guard<std::mutex> audio(g_stateAudioMutex);
-                if (!captureMachineState(payload,error)) {
+                if (!captureMachineChunks(chunks,error)) {
                     savestates::complete("Não foi possível salvar: "+error);
                     return;
                 }
             }
             const auto captured = Clock::now();
-            if (!validateMachineState(payload,error)) {
+            if (!validateMachineChunks(chunks,error)) {
                 savestates::complete("Não foi possível salvar: "+error);
                 return;
             }
             const auto validated = Clock::now();
             const auto elfPath = getIoPaths().elfPath;
             const auto timestamp = static_cast<uint64_t>(std::time(nullptr));
-            savestates::startSaveWrite([path, slot, elfPath, timestamp, payload = std::move(payload),
-                                       captureStarted, captured, validated]() {
+            // Only the validated snapshot crosses to the writer. The worker
+            // assembles the archive without accessing live subsystem state.
+            savestates::startSaveWrite([path, slot, elfPath, timestamp, chunks = std::move(chunks),
+                                       captureStarted, captured, validated]() mutable {
                 const auto writeStarted = Clock::now();
                 try {
                     std::string error;
@@ -305,6 +313,12 @@ void PS2Runtime::processStateRequest()
                         savestates::complete(error);
                         return;
                     }
+                    std::vector<uint8_t> payload;
+                    if (!encodeMachineState(chunks,payload,error)) {
+                        savestates::complete("Não foi possível salvar: "+error);
+                        return;
+                    }
+                    chunks = {};
                     std::vector<uint8_t> file;
                     ps2state::Writer w(file,error,ps2state::DefaultLimit+4096);
                     w.pod(kStateFileMagic); w.pod(kStateFileVersion); w.pod(uint32_t{0x12345678}); w.pod(uint32_t(sizeof(R5900Context)));

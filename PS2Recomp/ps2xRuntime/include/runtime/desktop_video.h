@@ -9,6 +9,7 @@
 // Presentation only: the game picture is filtered before the menu/HUD is drawn.
 namespace desktop_video
 {
+    struct PresentedFrame;
     struct WindowResolution { int width; int height; };
     inline constexpr std::array<WindowResolution, 9> kWindowResolutions{{
         {0, 0}, {640, 480}, {800, 600}, {1024, 720}, {1280, 720},
@@ -26,6 +27,8 @@ namespace desktop_video
     bool fxaaAvailable();
     void draw(Texture2D texture, int width, int height, bool flipY, int mode,
               bool upscaleFsr = false, bool fxaa = false);
+    void draw(Texture2D texture, int width, int height, bool flipY, int mode,
+              const PresentedFrame &frame, bool upscaleFsr = false, bool fxaa = false);
     void shutdown();
 }
 #endif

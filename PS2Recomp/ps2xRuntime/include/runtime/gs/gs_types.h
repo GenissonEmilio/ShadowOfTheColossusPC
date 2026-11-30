@@ -316,6 +316,8 @@ struct GSPresentationRequest
     // Capture only if the displayed memory or display setup changed since
     // the previous capture (a new game frame).
     bool skipIfUnchanged = false;
+    // A host poll can reuse its previous image while the async worker is busy.
+    bool waitForCapture = true;
 };
 
 struct PresentationFrame

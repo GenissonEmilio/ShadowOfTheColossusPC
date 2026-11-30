@@ -11,6 +11,10 @@ int main()
 {
     SetConfigFlags(FLAG_WINDOW_HIDDEN);
     InitWindow(320, 200, "Shadow controller integration");
+    if (!IsWindowReady()) return 1;
+    ps2pad::pollGamepads();
+    std::puts("PAD_READY");
+    std::fflush(stdout);
     std::atomic<bool> stop{false};
     std::atomic<unsigned> observed{0};
     // Match the runtime's threading: the guest consumes packets on a worker,

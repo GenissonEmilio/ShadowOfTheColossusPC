@@ -6,7 +6,9 @@
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
+#include "runtime/gs/gs_async_backend.h"
 #include "runtime/native_renderer.h"
+#include "runtime/ps2_stats.h"
 #include "runtime/save_state_archive.h"
 #include "runtime/state_manager.h"
 #include "ps2x/iop/iop_subsystem.h"
@@ -19,14 +21,24 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <memory>
-#include <sys/resource.h>
 #include <thread>
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/resource.h>
+#endif
 
 namespace
 {
     unsigned checks = 0;
     uint32_t nativeValue = 0;
+    bool corruptNativeCapture = false;
     bool failNativeRestoreOnce = false;
     unsigned nativeRestores = 0;
     constexpr uint32_t kMarker = 0x1A0000u;
@@ -44,16 +56,108 @@ namespace
         }
     }
 
+    void setEnvironment(const char *name, const char *value)
+    {
+#if defined(_WIN32)
+        const int result = _putenv_s(name, value ? value : "");
+#else
+        const int result = value ? setenv(name, value, 1) : unsetenv(name);
+#endif
+        check(result == 0, "set fixture environment");
+    }
+
+    class HeldCaptureBackend final : public GSRasterBackend
+    {
+    public:
+        HeldCaptureBackend(std::promise<void> &captureStarted, std::future<void> releaseCapture)
+            : m_captureStarted(captureStarted), m_releaseCapture(std::move(releaseCapture)) {}
+
+        PresentationFrame Present(const GSPresentationRequest &request) override
+        {
+            if (!m_notified)
+            {
+                m_notified = true;
+                m_captureStarted.set_value();
+            }
+            m_releaseCapture.wait();
+            PresentationFrame frame;
+            frame.pixels = {0x10, 0x20, 0x30, 0xff};
+            frame.width = frame.height = 1;
+            frame.vsyncTick = request.vsyncTick;
+            return frame;
+        }
+
+        void Initialize(uint8_t *, uint32_t) override {}
+        void Reset() override {}
+        void Submit(const GSPrimitiveBatch &) override {}
+        void LoadClut(const GSTex0Reg &, const GSTexClutReg &) override {}
+        void BeginTransfer(const GSTransferCommand &) override {}
+        void UploadImage(const uint8_t *, uint32_t) override {}
+        void Flush() override {}
+        void TextureFlush() override {}
+        void Sync(GSSyncReason) override {}
+        bool ClearFramebuffer(const GSContext &, uint32_t) override { return false; }
+        uint32_t ConsumeLocalToHostBytes(uint8_t *, uint32_t) override { return 0; }
+        uint32_t ReadVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) const override { return 0; }
+        void WriteVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) override {}
+        void SnapshotVram(std::vector<uint8_t> &) const override {}
+        GSTransferSnapshot GetTransferSnapshot() const override { return {}; }
+
+    private:
+        std::promise<void> &m_captureStarted;
+        std::future<void> m_releaseCapture;
+        bool m_notified = false;
+    };
+
+    void pollWhileGsCaptureIsHeld()
+    {
+        using namespace std::chrono_literals;
+        std::promise<void> captureStarted, releaseCapture;
+        auto captureStartedFuture = captureStarted.get_future();
+        auto backend = std::make_unique<GSAsyncBackend>(
+            std::make_unique<HeldCaptureBackend>(captureStarted, releaseCapture.get_future()));
+        auto &async = *backend;
+        GSRegisters registers{};
+        GS gs;
+        gs.setRasterBackend(std::move(backend));
+        gs.init(nullptr, 0, &registers);
+        registers.vsyncTick.store(42, std::memory_order_relaxed);
+        gs.queuePresentation();
+        check(captureStartedFuture.wait_for(3s) == std::future_status::ready, "GS worker started the capture");
+
+        auto hostPoll = std::async(std::launch::async, [&gs] { return gs.latchHostPresentationFrame(42, false); });
+        const bool returned = hostPoll.wait_for(1s) == std::future_status::ready;
+        releaseCapture.set_value();
+        check(returned, "host returns while the first GS capture is still blocked");
+        check(!hostPoll.get(), "host has no partial frame to display");
+
+        async.Sync(GSSyncReason::DebugReadback);
+        check(gs.latchHostPresentationFrame(42, false), "host retries the same tick when capture is ready");
+        check(gs.hostPresentationTick() == 42, "presented capture keeps the guest vsync tick");
+        uint32_t width = 0, height = 0;
+        std::vector<uint8_t> pixels;
+        check(gs.copyLatchedHostPresentationFrame(pixels, width, height) && width == 1 && height == 1 &&
+                  pixels == std::vector<uint8_t>{0x10, 0x20, 0x30, 0xff},
+              "completed capture reaches the window without changing its pixels");
+
+        gs.init(nullptr, 0, &registers);
+        check(gs.latchHostPresentationFrame(43), "blocking callers can still take a synchronous capture without a queued frame");
+        check(gs.hostPresentationTick() == 43, "synchronous capture keeps the requested tick");
+    }
+
     bool captureNative(PS2Runtime &, std::vector<uint8_t> &out, std::string &error)
     {
         ps2state::Writer writer(out,error);
-        return writer.pod(uint32_t{0x31585446}) && writer.pod(nativeValue) && writer.finish();
+        const uint32_t magic = corruptNativeCapture ? 0u : 0x31585446u;
+        return writer.pod(magic) && writer.pod(nativeValue) &&
+               writer.pod(ps2_stats::vif1Chains.load(std::memory_order_relaxed)) && writer.finish();
     }
     bool validateNative(PS2Runtime &, const std::vector<uint8_t> &data, std::string &error)
     {
         ps2state::Reader reader(data,error);
         uint32_t magic=0,value=0;
-        if (!reader.pod(magic) || !reader.pod(value) || !reader.finish() || magic!=0x31585446)
+        uint64_t frame=0;
+        if (!reader.pod(magic) || !reader.pod(value) || !reader.pod(frame) || !reader.finish() || magic!=0x31585446)
             return reader.fail("invalid synthetic native owner");
         return true;
     }
@@ -69,7 +173,10 @@ namespace
         }
         ps2state::Reader reader(data,error);
         uint32_t magic=0;
-        return reader.pod(magic) && reader.pod(nativeValue) && reader.finish();
+        uint64_t frame=0;
+        if (!reader.pod(magic) || !reader.pod(nativeValue) || !reader.pod(frame) || !reader.finish()) return false;
+        ps2_stats::vif1Chains.store(frame, std::memory_order_relaxed);
+        return true;
     }
 
     std::vector<uint8_t> readBytes(const std::filesystem::path &path)
@@ -178,11 +285,19 @@ namespace
     {
         auto runtime=machine();
         writeSavedMachine(*runtime);
+        ps2_stats::vif1Chains.store(32132, std::memory_order_relaxed);
         operation(*runtime,savestates::Action::Save);
         check(saved(),"Save reports success only after a complete file is written");
         const auto file=savestates::directory()/"quick.sotcstate";
         golden=readBytes(file);
         check(golden.size()>PS2_RAM_SIZE,"real memory and subsystem chunks are present");
+
+        corruptNativeCapture=true;
+        operation(*runtime,savestates::Action::Save);
+        corruptNativeCapture=false;
+        check(!saved(),"Save rejects an invalid captured subsystem before writing");
+        check(readBytes(file)==golden,"invalid capture preserves every byte of the previous slot");
+
         runtime->memory().write32(kMarker,99);
         runtime->memory().write32(0x70000010,0);
         runtime->eeScheduler().thread(1)->context.pc=0x300080u;
@@ -190,9 +305,18 @@ namespace
         runtime->eeScheduler().pollSemaphore(1);
         runtime->vu0().state().q=9;
         nativeValue=7;
+        ps2_stats::vif1Chains.store(284, std::memory_order_relaxed);
+        const uint64_t previousSubmissions = ps2_stats::vif1Submissions.load(std::memory_order_relaxed);
         operation(*runtime,savestates::Action::Load);
         check(loaded(),"Load succeeds through the coordinator");
         checkSavedMachine(*runtime);
+        check(ps2_stats::vif1Chains.load(std::memory_order_relaxed) == 32132,
+              "Load restores the frame index used by replay and game hooks");
+        check(ps2_stats::vif1Submissions.load(std::memory_order_relaxed) == previousSubmissions,
+              "Loading a later frame index leaves the FPS counter unchanged");
+        ps2_stats::frameKicked(ps2_stats::nowUs(), 0);
+        check(ps2_stats::vif1Submissions.load(std::memory_order_relaxed) == previousSubmissions + 1,
+              "The first new VIF1 submission after load contributes one frame");
 
         auto bad=golden; bad.resize(bad.size()-17);
         failedLoadPreservesMachine(*runtime,file,bad,"truncated full state is rejected");
@@ -214,9 +338,14 @@ namespace
         check(runtime->memory().read32(kMarker)==0x13572468u && runtime->eeScheduler().thread(1)->context.pc==0x3000A0u &&
               nativeValue==0x24681357u && !runtime->isStopRequested(),"rollback restores RAM/context/native owner and keeps runtime usable");
 
-        // RLIMIT_FSIZE/SIGXFSZ are process-local. Force the real temporary-file
-        // write to fail, even when this fixture is executed as root, without
-        // replacing atomicStateFile or depending on filesystem permissions.
+#if defined(_WIN32)
+        const HANDLE lock = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        check(lock != INVALID_HANDLE_VALUE, "lock existing save against replacement");
+        operation(*runtime,savestates::Action::Save);
+        check(CloseHandle(lock), "release save fixture lock");
+#else
+        // RLIMIT_FSIZE/SIGXFSZ force the temporary-file write to fail even as root.
         struct rlimit previous;
         check(::getrlimit(RLIMIT_FSIZE,&previous)==0,"read per-process write limit");
         const auto previousSignal=std::signal(SIGXFSZ,SIG_IGN);
@@ -226,7 +355,8 @@ namespace
         operation(*runtime,savestates::Action::Save);
         check(::setrlimit(RLIMIT_FSIZE,&previous)==0,"restore per-process write limit");
         std::signal(SIGXFSZ,previousSignal);
-        check(!saved(),"failed temporary write is not reported as saved");
+#endif
+        check(!saved(),"failed atomic write is not reported as saved");
         check(readBytes(file)==golden,"failed write preserves every byte of the previous slot");
         for (const auto &entry:std::filesystem::directory_iterator(savestates::directory()))
             check(entry.path().extension()!=".tmp","failed atomic write removes its private temporary file");
@@ -276,17 +406,36 @@ namespace
     }
 }
 
+#if defined(_WIN32)
+int wmain(int argc, wchar_t **argv)
+#else
 int main(int argc,char **argv)
+#endif
 {
     check(argc==2,"provide an isolated fixture folder");
     const auto folder=std::filesystem::absolute(argv[1]);
     std::filesystem::create_directories(folder/"disc");
     std::filesystem::create_directories(folder/"cards");
     std::filesystem::create_directories(folder/"states");
-    setenv("SOTC_NATIVE","1",1); setenv("PS2X_NATIVE_IOP_BOOT","1",1); setenv("PS2X_NATIVE_SG2","1",1);
-    setenv("PS2X_MTVU","0",1); setenv("PS2X_GIF_THREAD","0",1); setenv("PS2X_GS_HW","0",1); setenv("PS2X_GS_NODRAW","1",1);
-    setenv("PS2X_MEMCARD_DIR",(folder/"cards").c_str(),1); setenv("PS2X_STATE_DIR",(folder/"states").c_str(),1);
-    unsetenv("PS2X_INPUT_SCRIPT"); unsetenv("SOTC_DIFFTEST");
+    setEnvironment("SOTC_NATIVE", "1");
+    setEnvironment("PS2X_NATIVE_IOP_BOOT", "1");
+    setEnvironment("PS2X_NATIVE_SG2", "1");
+    setEnvironment("PS2X_MTVU", "0");
+    setEnvironment("PS2X_GIF_THREAD", "0");
+    setEnvironment("PS2X_GS_HW", "0");
+    setEnvironment("PS2X_GS_NODRAW", "1");
+    setEnvironment("PS2X_INPUT_SCRIPT", nullptr);
+    setEnvironment("SOTC_DIFFTEST", nullptr);
+#if defined(_WIN32)
+    check(_wputenv_s(L"PS2X_MEMCARD_DIR", (folder/"cards").c_str()) == 0, "set fixture card directory");
+    check(_wputenv_s(L"PS2X_STATE_DIR", (folder/"states").c_str()) == 0, "set fixture state directory");
+#else
+    setEnvironment("PS2X_MEMCARD_DIR", (folder/"cards").c_str());
+    setEnvironment("PS2X_STATE_DIR", (folder/"states").c_str());
+#endif
+    const char *cardDirectory = std::getenv("PS2X_MEMCARD_DIR");
+    check(cardDirectory && std::filesystem::path(cardDirectory) == folder/"cards", "isolated card directory is active");
+    check(savestates::directory() == folder/"states", "isolated state directory is active");
     std::vector<uint8_t> identity(256,0x5a);
     std::memcpy(identity.data(),"synthetic-state-fixture-only",27);
     writeBytes(folder/"disc"/"fixture.elf",identity);
@@ -294,8 +443,10 @@ int main(int argc,char **argv)
     PS2Runtime::IoPaths paths;
     paths.elfPath=folder/"disc"/"fixture.elf"; paths.elfDirectory=paths.hostRoot=paths.cdRoot=folder/"disc"; paths.mcRoot=folder/"cards";
     PS2Runtime::setIoPaths(paths);
+    pollWhileGsCaptureIsHeld();
     std::vector<uint8_t> golden;
     roundTripAndFiles(folder,golden);
     newOwnerAndGates(folder,golden);
     std::printf("PASS: %u full-runtime/file checks; synthetic VM, no ROM, window, GPU context or personal files\n",checks);
+    return 0;
 }

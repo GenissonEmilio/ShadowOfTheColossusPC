@@ -8,8 +8,11 @@
 #include "rlgl.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
+#include <optional>
 
 namespace desktop_video
 {
@@ -65,7 +68,32 @@ namespace
     {
         const BuiltinShader *program;
         int width, height;
+
+        bool operator==(const Pass &) const = default;
     };
+
+    struct FilterInput
+    {
+        PresentedFrame frame;
+        unsigned int texture;
+        int textureWidth, textureHeight;
+        int sourceWidth, sourceHeight;
+        int outputWidth, outputHeight;
+        std::array<Pass, 3> passes;
+        int offscreenPasses;
+        bool integerMagnification;
+
+        bool operator==(const FilterInput &) const = default;
+    };
+
+    struct FilterOutput
+    {
+        FilterInput input;
+        Texture2D texture;
+        Rectangle source;
+        int fsrSharpened;
+    };
+    std::optional<FilterOutput> lastFilteredFrame;
 
     struct Target
     {
@@ -368,6 +396,12 @@ bool loadShader(const char *path, std::string &error)
 
 void draw(Texture2D texture, int width, int height, bool flipY, int mode, bool upscaleFsr, bool fxaa)
 {
+    draw(texture, width, height, flipY, mode, PresentedFrame{}, upscaleFsr, fxaa);
+}
+
+void draw(Texture2D texture, int width, int height, bool flipY, int mode,
+          const PresentedFrame &frame, bool upscaleFsr, bool fxaa)
+{
     const Rectangle target = destination(GetScreenWidth(), GetScreenHeight(), width, height, mode);
     const float scaleX = static_cast<float>(GetRenderWidth()) / std::max(1, GetScreenWidth());
     const float scaleY = static_cast<float>(GetRenderHeight()) / std::max(1, GetScreenHeight());
@@ -411,38 +445,66 @@ void draw(Texture2D texture, int width, int height, bool flipY, int mode, bool u
     const bool direct = passCount > 0 && !shader.id && width == outputWidth && height == outputHeight &&
         pixelAligned(target.x * scaleX) && pixelAligned(target.y * scaleY) &&
         pixelAligned(outputSize[0]) && pixelAligned(outputSize[1]);
-    int targetCount = passCount - (direct ? 1 : 0);
+    const int offscreenPasses = passCount - (direct ? 1 : 0);
     // Reuse the EASU buffer for FXAA when a user shader also needs the output.
-    const bool reuseFirst = targetCount == 3 && passes[0].width == passes[2].width && passes[0].height == passes[2].height;
-    if (reuseFirst) --targetCount;
+    const bool reuseFirst = offscreenPasses == 3 && passes[0].width == passes[2].width && passes[0].height == passes[2].height;
+    const int targetCount = offscreenPasses - (reuseFirst ? 1 : 0);
+    const bool integerMagnification = mode == hostmenu::kScreenInteger && outputWidth >= width && outputHeight >= height;
+    static const bool cacheFilters = [] {
+        const char *value = std::getenv("SOTC_PRESENT_CACHE");
+#if defined(_WIN32)
+        return value && std::strcmp(value, "1") == 0;
+#else
+        return !value || value[0] != '0';
+#endif
+    }();
+    // GS uploads can overwrite a texture in place. Native and generated
+    // pictures have a revision that identifies the pixels of a held picture.
+    const bool cacheable = cacheFilters && offscreenPasses != 0 && frame.revision != 0 &&
+        (frame.source == FrameSource::Native || frame.source == FrameSource::Generated);
+    const FilterInput input{frame, texture.id, texture.width, texture.height,
+                            static_cast<int>(source.width), static_cast<int>(source.height),
+                            outputWidth, outputHeight, passes, offscreenPasses, integerMagnification};
 
     int fsrSharpened = 0;
     if (prepareTargets(passes, targetCount))
     {
-        const bool integerMagnification = mode == hostmenu::kScreenInteger &&
-            outputWidth >= width && outputHeight >= height;
-        for (int i = 0; i < passCount; ++i)
+        if (cacheable && lastFilteredFrame && input == lastFilteredFrame->input)
         {
-            const Pass &pass = passes[i];
-            if (direct && i == passCount - 1)
+            texture = lastFilteredFrame->texture;
+            source = lastFilteredFrame->source;
+            fsrSharpened = lastFilteredFrame->fsrSharpened;
+        }
+        else
+        {
+            for (int i = 0; i < offscreenPasses; ++i)
             {
-                drawPass(pass, texture, source, target);
-                return;
+                const Pass &pass = passes[i];
+                auto &buffer = targets[reuseFirst && i == 2 ? 0 : i];
+                const Rectangle passTarget{0, 0, static_cast<float>(pass.width), static_cast<float>(pass.height)};
+                buffer.setFilter(integerMagnification ? TEXTURE_FILTER_POINT : TEXTURE_FILTER_BILINEAR);
+                BeginTextureMode(buffer.frame);
+                rlDisableColorBlend();
+                drawPass(pass, texture, source, passTarget);
+                if (pass.program == &rcas) fsrSharpened = 1;
+                EndTextureMode();
+                rlEnableColorBlend();
+                texture = buffer.frame.texture;
+                source = {0, 0, passTarget.width, -passTarget.height};
             }
-
-            auto &buffer = targets[reuseFirst && i == 2 ? 0 : i];
-            const Rectangle passTarget{0, 0, static_cast<float>(pass.width), static_cast<float>(pass.height)};
-            buffer.setFilter(integerMagnification ? TEXTURE_FILTER_POINT : TEXTURE_FILTER_BILINEAR);
-            BeginTextureMode(buffer.frame);
-            rlDisableColorBlend();
-            drawPass(pass, texture, source, passTarget);
-            if (pass.program == &rcas) fsrSharpened = 1;
-            EndTextureMode();
-            rlEnableColorBlend();
-            texture = buffer.frame.texture;
-            source = {0, 0, passTarget.width, -passTarget.height};
+            if (cacheable)
+                lastFilteredFrame = FilterOutput{input, texture, source, fsrSharpened};
+            else
+                lastFilteredFrame.reset();
+        }
+        if (direct)
+        {
+            drawPass(passes[passCount - 1], texture, source, target);
+            return;
         }
     }
+    else
+        lastFilteredFrame.reset();
     if (shader.id)
     {
         const float sourceSize[]{source.width, std::abs(source.height)};
@@ -470,6 +532,7 @@ void shutdown()
     motionField.release();
     midpointFrame.release();
     for (auto &target : targets) target.release();
+    lastFilteredFrame.reset();
     overTargetBudget = false;
     windowResolution = 0;
     restoreFrames = frameLimit = 0;

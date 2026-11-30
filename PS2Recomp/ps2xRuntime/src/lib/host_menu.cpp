@@ -1015,6 +1015,28 @@ void update()
         g_help = true;
 }
 
+namespace
+{
+    void drawFittedRowText(const char *value, int x, int y, int room, int size, Color color)
+    {
+        int font = size;
+        while (font > 10 && MeasureText(value, font) > room) --font;
+        std::string clipped = value;
+        if (MeasureText(value, font) > room)
+        {
+            while (!clipped.empty() && MeasureText((clipped + "...").c_str(), font) > room)
+            {
+                size_t end = clipped.size() - 1;
+                while (end > 0 && (static_cast<unsigned char>(clipped[end]) & 0xc0) == 0x80) --end;
+                clipped.resize(end);
+            }
+            if (MeasureText("...", font) > room) return;
+            clipped += "...";
+        }
+        DrawText(clipped.c_str(), x, y + (size - font) / 2, font, color);
+    }
+}
+
 void draw(int screenWidth, int screenHeight)
 {
     if (!g_open)
@@ -1112,9 +1134,12 @@ void draw(int screenWidth, int screenHeight)
             g_rowRects.push_back({Rectangle{float(boxX + pad/2), float(y - size/4), float(boxW - pad), float(size*3/2)}, i});
             if (i == g_item)
                 DrawRectangle(boxX + pad / 2, y - size / 4, boxW - pad, size * 3 / 2, highlight);
-            DrawText(renderer ? rendererLabel(i) : T(tab.items[i].label), boxX + pad, y, size, i == g_item ? text : dim);
+            const int valueX = boxX + boxW * 11 / 20;
+            drawFittedRowText(renderer ? rendererLabel(i) : T(tab.items[i].label), boxX + pad, y,
+                              valueX - boxX - pad - size / 2, size, i == g_item ? text : dim);
             const std::string value = renderer ? rendererValue(i) : valueText(tab.items[i].id);
-            DrawText(value.c_str(), boxX + boxW * 11 / 20, y, size, i == g_item ? accent : dim);
+            drawFittedRowText(value.c_str(), valueX, y, boxX + boxW - pad - small - valueX,
+                              size, i == g_item ? accent : dim);
         }
         if (first > 0)
             DrawText("^", boxX + boxW - pad, listY, small, dim);

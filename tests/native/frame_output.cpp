@@ -50,6 +50,15 @@ int main()
     static_assert(presentationLimit(120, true, false, true) == 132);
     static_assert(presentationLimit(120, true, true, true) == 30);
     static_assert(presentationLimit(60, false, false, true) == 60);
+    static_assert(!desktop_video::presentationStalled(99999u));
+    static_assert(desktop_video::presentationStalled(100000u));
+    using desktop_video::canBufferFrame;
+    static_assert(canBufferFrame(12, 13, 11, 0, 25000));
+    static_assert(!canBufferFrame(12, 13, 0, 0, 25000)); // no previously shown frame
+    static_assert(!canBufferFrame(12, 13, 12, 0, 25000)); // already shown
+    static_assert(!canBufferFrame(12, 13, 11, 12, 25000)); // precedes restored state
+    static_assert(!canBufferFrame(12, 14, 11, 0, 25000)); // more than one frame behind
+    static_assert(!canBufferFrame(12, 13, 11, 0, 25001)); // old frame after a pause
     using desktop_video::midpointHold;
     static_assert(midpointHold(2, 1.0 / 60.0, true) == 1); // 60 on 120 Hz
     static_assert(midpointHold(2, 1.0 / 50.0, true) == 1); // 50 on 100 Hz

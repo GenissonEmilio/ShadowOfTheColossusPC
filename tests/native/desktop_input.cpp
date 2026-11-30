@@ -26,6 +26,7 @@ namespace fixture {
         "Generic pad", "Generic pad", "Sony DualShock 4", "Sony DualShock 3",
     };
     int exitKey = KEY_ESCAPE;
+    unsigned mappingUpdates = 0;
     const auto host = std::this_thread::get_id();
     void onHost() { assert(std::this_thread::get_id() == host); }
     void clear() { std::memset(keys, 0, sizeof(keys)); std::memset(mouse, 0, sizeof(mouse)); delta = {}; }
@@ -42,7 +43,11 @@ bool IsKeyDown(int key) { fixture::onHost(); return fixture::keys[key]; }
 bool IsMouseButtonDown(int button) { fixture::onHost(); return fixture::mouse[button]; }
 bool IsWindowFocused() { fixture::onHost(); return fixture::focused; }
 bool IsWindowReady() { fixture::onHost(); return true; }
-int SetGamepadMappings(const char *) { return 0; }
+int glfwUpdateGamepadMappings(const char *) {
+    fixture::onHost();
+    ++fixture::mappingUpdates;
+    return GLFW_TRUE;
+}
 int glfwGetGamepadState(int slot, GLFWgamepadstate *state)
 {
     fixture::onHost();
@@ -153,6 +158,8 @@ int main(int argc, char **argv)
     desktop_input::initialize();
     assert(exitKey == KEY_NULL); // Escape no longer closes the window.
     neutral();
+    const auto initialMappingUpdates = mappingUpdates;
+    assert(initialMappingUpdates > 0);
     assert(cursor);
     assert(prompt() == PromptStyle::PlayStation);
     uint8_t data[32];
@@ -287,5 +294,6 @@ int main(int argc, char **argv)
     keys[KEY_B] = true; poll();
     std::this_thread::sleep_for(std::chrono::milliseconds(260));
     assert(packet(data) == 0 && data[4] == 128);
-    std::puts("PASS: desktop packets, remaps, desktop/pad activity, manual prompts and atlas identity");
+    assert(mappingUpdates == initialMappingUpdates); // No database reload on every host poll.
+    std::puts("PASS: desktop packets, remaps, desktop/pad activity, one-time mappings, manual prompts and atlas identity");
 }
