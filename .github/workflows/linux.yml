@@ -136,6 +136,33 @@ jobs:
               -u "$(id -u):$(id -g)" -e HOME=/tmp -e LP_NUM_THREADS=2 -v "$PWD:/src:z" \
               sotc-linux-builder bash "tools/linux/${check}.sh"
           done
+      - name: Restore a state written by the published Linux v1 core (no ROM)
+        run: |
+          prior="$RUNNER_TEMP/sotc-state-producer-v1.2.18-linux.tar.gz"
+          curl --fail --location --retry 3 \
+            https://github.com/GenissonEmilio/ShadowOfTheColossusPC/releases/download/v1.2.18/ShadowOfTheColossusPC-1.2.18-linux-x86_64.tar.gz \
+            --output "$prior"
+          echo "b8b6abd075f5df64b566a7f06c97516dfcac35003d3289faa912e4ed7601b596  $prior" | sha256sum --check --strict
+          mkdir -p artifacts/legacy-kit
+          tar -xzf "$prior" -C artifacts/legacy-kit --strip-components=1 ShadowOfTheColossusPC/compiler
+          docker run --rm --init --cpus=2 --memory=1600m --memory-swap=1600m --network=none \
+            -u "$(id -u):$(id -g)" -e HOME=/tmp -e SOTC_STATE_TEST_OUT=artifacts/legacy-linux-v1.2.18 -v "$PWD:/src:z" \
+            sotc-linux-builder bash tools/linux/test_runtime_states.sh artifacts/legacy-kit/compiler --produce-legacy-fixture
+          docker run --rm --init --cpus=2 --memory=1600m --memory-swap=1600m --network=none \
+            -u "$(id -u):$(id -g)" -e HOME=/tmp -e SOTC_STATE_TEST_OUT=artifacts/legacy-linux-current -v "$PWD:/src:z" \
+            sotc-linux-builder bash tools/linux/test_runtime_states.sh artifacts/compiler \
+            artifacts/legacy-linux-v1.2.18/files/states/quick.sotcstate
+          gzip -n -c artifacts/legacy-linux-v1.2.18/files/states/quick.sotcstate > artifacts/v1.2.18-linux-runtime-state.sotcstate.gz
+          sha256sum artifacts/v1.2.18-linux-runtime-state.sotcstate.gz \
+            artifacts/legacy-linux-v1.2.18/files/states/quick.sotcstate > artifacts/legacy-linux-state.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Historical Linux v1 synthetic state
+          path: |
+            artifacts/v1.2.18-linux-runtime-state.sotcstate.gz
+            artifacts/legacy-linux-state.sha256
+          if-no-files-found: error
+          retention-days: 7
       - name: Keyboard and mouse profile editor (frozen GTK, no ROM)
         run: |
           docker run --rm --init --cpus=2 --memory=1000m --memory-swap=1000m --network=none \

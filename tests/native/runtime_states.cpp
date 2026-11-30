@@ -280,6 +280,15 @@ namespace
         check(runtime.eeScheduler().setAlarm(60000u,kAlarmPc,0u,0u,0u)>0,"schedule a deferred guest callback");
         nativeValue=0x55667788u;
     }
+
+    void saveFixture(PS2Runtime &runtime)
+    {
+        writeSavedMachine(runtime);
+        ps2_stats::vif1Chains.store(kSavedFrame,std::memory_order_relaxed);
+        operation(runtime,savestates::Action::Save);
+        check(saved(),"Save reports success only after a complete file is written");
+    }
+
     void checkSavedMachine(PS2Runtime &runtime)
     {
         check(runtime.memory().read32(kMarker)==kSavedMarker,"RAM marker returns to the saved timeline");
@@ -311,10 +320,7 @@ namespace
     void roundTripAndFiles(const std::filesystem::path &folder,std::vector<uint8_t> &golden)
     {
         auto runtime=machine();
-        writeSavedMachine(*runtime);
-        ps2_stats::vif1Chains.store(kSavedFrame, std::memory_order_relaxed);
-        operation(*runtime,savestates::Action::Save);
-        check(saved(),"Save reports success only after a complete file is written");
+        saveFixture(*runtime);
         const auto file=savestates::directory()/"quick.sotcstate";
         golden=readBytes(file);
         check(golden.size()>PS2_RAM_SIZE,"real memory and subsystem chunks are present");
@@ -452,13 +458,28 @@ namespace
         std::puts("PASS: legacy state crosses host build identities, resumes in the current guest dispatcher and preserves files");
     }
 
+    void checkVersionOne(const std::vector<uint8_t> &archive)
+    {
+        uint32_t archiveVersion=0;
+        check(archive.size()>PS2_RAM_SIZE,"historical fixture contains a complete machine archive");
+        std::memcpy(&archiveVersion,archive.data()+8,sizeof(archiveVersion));
+        check(std::memcmp(archive.data(),"USOTCST1",8)==0 && archiveVersion==1u,
+              "the historical fixture must be written by a v1 runtime");
+    }
+
+    void produceLegacyFixture()
+    {
+        auto runtime=machine();
+        saveFixture(*runtime);
+        savestates::bind(nullptr);
+        checkVersionOne(readBytes(savestates::directory()/"quick.sotcstate"));
+        std::puts("PASS: captured a complete synthetic archive with the v1 writer");
+    }
+
     void loadHistoricalArchive(const std::filesystem::path &folder,const std::filesystem::path &fixture)
     {
         const auto historical=readBytes(fixture);
-        uint32_t archiveVersion=0;
-        check(historical.size()>PS2_RAM_SIZE,"historical fixture contains a complete machine archive");
-        std::memcpy(&archiveVersion,historical.data()+8,sizeof(archiveVersion));
-        check(archiveVersion==1u,"historical fixture retains the original v1 envelope and component payload");
+        checkVersionOne(historical);
 
         constexpr int slot=2;
         const auto file=savestates::directory()/"slot-2.sotcstate";
@@ -520,8 +541,10 @@ int wmain(int argc, wchar_t **argv)
 int main(int argc,char **argv)
 #endif
 {
-    check(argc==2 || argc==3,"provide an isolated fixture folder and optionally an expanded historical archive");
-    const auto folder=std::filesystem::absolute(argv[1]);
+    check(argc==2 || argc==3,"provide a fixture folder and optionally an expanded archive, or --produce-legacy-fixture <new-folder>");
+    const bool produceLegacy=argc==3 && std::filesystem::path(argv[1])=="--produce-legacy-fixture";
+    const auto folder=std::filesystem::absolute(argv[produceLegacy ? 2 : 1]);
+    if (produceLegacy) check(std::filesystem::create_directory(folder),"legacy fixture requires a fresh output directory");
     std::filesystem::create_directories(folder/"disc");
     std::filesystem::create_directories(folder/"cards");
     std::filesystem::create_directories(folder/"states");
@@ -551,6 +574,10 @@ int main(int argc,char **argv)
     PS2Runtime::IoPaths paths;
     paths.elfPath=folder/"disc"/"fixture.elf"; paths.elfDirectory=paths.hostRoot=paths.cdRoot=folder/"disc"; paths.mcRoot=folder/"cards";
     PS2Runtime::setIoPaths(paths);
+    if (produceLegacy) {
+        produceLegacyFixture();
+        return 0;
+    }
     pollWhileGsCaptureIsHeld();
     std::vector<uint8_t> golden;
     roundTripAndFiles(folder,golden);

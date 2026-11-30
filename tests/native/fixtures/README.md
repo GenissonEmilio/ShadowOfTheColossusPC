@@ -28,3 +28,20 @@ as its single argument. Compress the resulting `states/quick.sotcstate`
 without changing its bytes. The generated archive includes the captured
 timestamp and fixture executable identity. Keep the checked-in archive fixed
 when changing current serializers so the test can detect legacy load failures.
+
+## Linux capture with the published kit
+
+Use the compiler directory from the verified v1.2.18 Linux release inside the
+Linux builder. The command below links the fixture against that kit's headers
+and libraries and runs only the capture. It requires a fresh output directory
+under `artifacts/legacy-linux-v1.2.18`.
+
+```sh
+SOTC_STATE_TEST_OUT=artifacts/legacy-linux-v1.2.18 \
+  bash tools/linux/test_runtime_states.sh artifacts/legacy-kit/compiler --produce-legacy-fixture
+gzip -n -c artifacts/legacy-linux-v1.2.18/files/states/quick.sotcstate > v1.2.18-linux-runtime-state.sotcstate.gz
+```
+
+To test the captured bytes with the current runtime, decompress the archive
+and pass its path as the second argument to `tools/linux/test_runtime_states.sh`
+after the current kit directory.
