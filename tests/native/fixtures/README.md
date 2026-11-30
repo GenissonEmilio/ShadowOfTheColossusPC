@@ -1,4 +1,4 @@
-# Historical save-state fixture
+# Historical save-state fixtures
 
 `v1.2.18-windows-runtime-state.sotcstate.gz` preserves a complete v1 quicksave
 from the Windows GCC release validation for v1.2.18. The producer is the
@@ -29,7 +29,26 @@ without changing its bytes. The generated archive includes the captured
 timestamp and fixture executable identity. Keep the checked-in archive fixed
 when changing current serializers so the test can detect legacy load failures.
 
-## Linux capture with the published kit
+## Linux
+
+`v1.2.18-linux-runtime-state.sotcstate.gz` was produced by the published
+v1.2.18 Linux runtime libraries, using their matching exported headers and the
+synthetic producer mode documented below. The complete archive restored and
+submitted a new VIF1 frame in the current runtime in
+[CI run 46445857709](https://github.com/GenissonEmilio/ShadowOfTheColossusPC/actions/runs/46445857709).
+The release archive SHA-256 was verified as
+`b8b6abd075f5df64b566a7f06c97516dfcac35003d3289faa912e4ed7601b596`.
+The producer was 4,974,736 bytes with CRC32 `7201d9c3`; payload CRC32 is
+`630433d4`. This fixture contains the Linux libc random state and no host paths,
+personal saves or game assets. Keep its bytes fixed as the Linux compatibility
+reference rather than regenerating it with the current serializer.
+
+| File | SHA-256 |
+| --- | --- |
+| Gzip | `52cd6c1660fe65acc0013434442633772ae7d5133acd5b4f1eea9e3a01dcd88b` |
+| Expanded archive | `0578a9881009043ced02554e0f812e90efd248681c4d572d930ff127ab2cb625` |
+
+### Capture with the published kit
 
 Use the compiler directory from the verified v1.2.18 Linux release inside the
 Linux builder. The command below links the fixture against that kit's headers
