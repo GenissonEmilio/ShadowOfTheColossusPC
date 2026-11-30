@@ -5,7 +5,9 @@
 - A apresentação reutiliza os resultados de filtros FXAA/FSR quando o jogo
   repete a mesma imagem. O indicador de FPS, o menu F1 e os shaders personalizados com animação
   continuam sendo atualizados. Trocas de imagem, resolução, orientação e opções
-  invalidam o resultado anterior.
+  invalidam o resultado anterior. No Windows, esse cache fica **experimental e
+  desligado por padrão**; `SOTC_PRESENT_CACHE=1` permite testá-lo. No Linux fica
+  ativo, com `SOTC_PRESENT_CACHE=0` para comparação.
 - O fallback GS assíncrono deixa a janela continuar processando entrada e F1
   enquanto aguarda a primeira captura do worker, em vez de forçar uma espera
   síncrona na thread da janela.
@@ -44,11 +46,20 @@ driver e artefatos de algumas cenas ainda precisam de confirmação nas máquina
 e cenas dos jogadores. Não são considerados encerrados apenas por passar nos
 testes sintéticos. Não foi adicionado um backend Vulkan.
 
+A comparação Windows em janela oculta encontrou pausas na etapa final de
+apresentação nas duas versões, com grande variação por ordem de execução. O
+teste do cache não sustentou um ganho estável, por isso ele não será ativado
+automaticamente no Windows. `SOTC_PRESENT_STALL_TRACE=1` registra chamadas
+concluídas de apresentação que demoram pelo menos 100 ms para ajudar no diagnóstico.
+
 ## English
 
 - Presentation reuses existing FXAA/FSR offscreen results when the same game
   image is repeated. The FPS overlay, F1 menu and animated custom shaders keep updating.
   New images, dimensions, orientation and filter settings invalidate the cache.
+  On Windows this cache is **experimental and off by default**; set
+  `SOTC_PRESENT_CACHE=1` to test it. Linux enables it, with
+  `SOTC_PRESENT_CACHE=0` available for comparison.
 - The asynchronous GS fallback no longer forces the window to wait for its
   first worker capture before processing input and F1.
 - OpenGL effects wait for valid temporal history after target creation or
@@ -83,3 +94,9 @@ targets desktop.
 The RX 560X/Intel HD 3000 slowdowns, driver-specific freezes and some campaign
 visual artifacts still need confirmation on the reporters' hardware/scenes.
 Synthetic checks alone do not close those reports. No Vulkan backend is added.
+
+Hidden-window Windows A/B runs showed stalls in the final presentation stage
+in both versions, with substantial run-order variation. The cache comparison
+did not establish a stable gain, so it is not enabled automatically on Windows.
+`SOTC_PRESENT_STALL_TRACE=1` records completed presentation calls taking at
+least 100 ms to help investigate these stalls.

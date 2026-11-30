@@ -124,6 +124,7 @@ int main(int argc, char **argv) {
 #if defined(_WIN32)
     check(_putenv_s("SOTC_NATIVE_GL", "1") == 0, "set native OpenGL");
     check(_putenv_s("SOTC_BLOOM_OLD", oldBloom ? "1" : "") == 0, "set bloom path");
+    check(_putenv_s("SOTC_PRESENT_CACHE", "1") == 0, "enable the presentation filter cache for this fixture");
 #else
     setenv("SOTC_NATIVE_GL", "1", 1);
     if (oldBloom) setenv("SOTC_BLOOM_OLD", "1", 1); else unsetenv("SOTC_BLOOM_OLD");

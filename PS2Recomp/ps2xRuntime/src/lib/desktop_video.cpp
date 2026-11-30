@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <optional>
@@ -451,7 +452,11 @@ void draw(Texture2D texture, int width, int height, bool flipY, int mode,
     const bool integerMagnification = mode == hostmenu::kScreenInteger && outputWidth >= width && outputHeight >= height;
     static const bool cacheFilters = [] {
         const char *value = std::getenv("SOTC_PRESENT_CACHE");
+#if defined(_WIN32)
+        return value && std::strcmp(value, "1") == 0;
+#else
         return !value || value[0] != '0';
+#endif
     }();
     // GS uploads can overwrite a texture in place. Native and generated
     // pictures have a revision that identifies the pixels of a held picture.

@@ -4,8 +4,9 @@
 
 The remote default branch and latest release were both `3a71dc9` / v1.2.17
 when checked on November 30. Work is isolated on `codex/player-reports-20261130`.
-The Android branch and phone are outside this investigation. No release or merge
-is included. Windows graphics tests use hidden windows; the save fixture opens
+The Android branch and phone are outside this investigation. The initial audit
+below preceded release preparation; the follow-up records subsequent checks.
+Windows graphics tests use hidden windows; the save fixture opens
 no window and uses synthetic VM state and private files.
 
 Sources: [general problems #1](https://github.com/GenissonEmilio/ShadowOfTheColossusPC/issues/1),
@@ -102,3 +103,40 @@ The Windows default is therefore unchanged. A controlled comparison of
 
 No end-to-end campaign run, PAL performance result, full freeze reproduction,
 or FPS increase on the reporters' machines is claimed by this validation.
+
+## Follow-up before v1.2.18
+
+The complete GCC 16.2.0-7 / FFmpeg 9.1-1 Windows runtime, generated USA game,
+video and controller tools compile and link. Runtime/GS checks now total 127.
+The new first-capture test verifies window polling can return while a worker is
+blocked, without changing synchronous capture behavior. Controller setup #60
+now opens an automatic live preview for mapped devices, preserves custom
+profiles and follows English/Portuguese/Spanish launcher language, with English
+as the Japanese fallback. Unicode profile replacement and mapping precedence
+pass the Windows fixture. Desktop input also checks one-time database loading.
+
+The filter-cache graphics fixture passes 4,216 checks in each shared
+wait/no-wait mode, 113 CPU/GS-bloom checks, 113 legacy-bloom checks and 114
+rejected-shared-context fallback checks. These include invalidation and animated
+user-shader behavior, not just comparison against the implementation.
+
+Hidden Windows game runs used RTX 2060, 1280×720 (960×720 fitted picture),
+FSR/FXAA, a 30 FPS cap and no frame generation. The first 145-second pair gave
+an opening median of 28.68 real FPS on v1.2.17 and 20.41 on the candidate.
+A 45-second pair in the reverse order gave 26.03 on the candidate and 16.43
+on v1.2.17. Both versions exhibit long host stalls. These wall-clock windows
+also cover different guest-frame ranges, so the medians do not establish a
+causal regression or improvement.
+
+Within the same candidate binary, cache-off/on and reverse-order comparisons
+did not establish a stable benefit. With stall tracing enabled, completed
+blocks of at least 100 ms occurred in `flush-swap-poll`, not `filters`, `read`
+or `release`. That final stage includes multiple calls; it does not identify
+which call or driver mechanism is responsible. GPU samples in one reverse
+pair showed 50–54 °C and low power states, not thermal saturation.
+
+Consequently the cache is opt-in on Windows (`SOTC_PRESENT_CACHE=1`), while
+Linux retains its default with an explicit `0` override. The extra shared-frame
+buffer remains opt-in everywhere it is available. No percentage of campaign
+FPS improvement is advertised. Player-specific stalls and visual reports
+remain open pending same-scene retesting.
