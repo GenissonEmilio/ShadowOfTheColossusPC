@@ -13,7 +13,7 @@ from compiler_key import compiler_key
 from stage_source import stage_source
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'desktop'))
-from compile_inputs import guest_compile_inputs
+from compile_inputs import guest_compile_inputs, guest_generator_metadata
 
 ROOT=Path(__file__).resolve().parents[2]
 BUILD=ROOT / 'build/cmake'
@@ -137,5 +137,6 @@ for doc in Path('/usr/share/doc').iterdir():
 (OUT / 'manifest.json').write_text(json.dumps({
     'build_id': compiler_key(OUT), 'link_inputs': link_inputs,
     'guest_compile_inputs': guest_compile_inputs(OUT),
+    'guest_generator': guest_generator_metadata(OUT / 'bin/ps2_recomp'),
 }, indent=2)+'\n')
 print('Compiler staged:',OUT,flush=True)

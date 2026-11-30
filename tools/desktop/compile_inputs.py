@@ -18,11 +18,19 @@ TOOLCHAIN_HEADERS = (
     "sysroot/usr/local/include",
 )
 COMPILE_DRIVERS = {"g++", "clang++", "as", "g++.exe", "clang++.exe", "as.exe"}
+GUEST_HEADER_LAYOUT = "quoted-local-v1"
 
 
 def file_sha256(path):
+    digest = hashlib.sha256()
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        for chunk in iter(lambda: stream.read(256 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def guest_generator_metadata(executable):
+    return {"header_layout": GUEST_HEADER_LAYOUT, "sha256": file_sha256(executable)}
 
 
 def guest_compile_inputs(bundle):
@@ -38,7 +46,6 @@ def guest_compile_inputs(bundle):
     shared = {path for path in (toolchain / "lib").glob("*") if ".so" in path.name}
     paths = source_paths | header_paths | gcc_paths | drivers | shared
 
-    # New kits also emit the standard generated headers as local includes.
     digest = hashlib.sha256(b"sotc-guest-compile-inputs-v1-local-headers\0")
     for path in sorted(paths, key=lambda p: p.relative_to(bundle).as_posix()):
         if path.is_file():

@@ -9,8 +9,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/desktop"))
-from pipeline import (GENERATED_HEADER_PREFIX_BYTES, MIB, PAL_BOOT, Pipeline, PrecompiledHeader,
-                      build_workers, cgroup_memory_headroom, executable_name, managed_directory)
+from pipeline import (GENERATED_HEADER_PREFIX_BYTES, MIB, PAL_BOOT, WINDOWS_CORE_RECORD, Pipeline, PrecompiledHeader,
+                      build_workers, cgroup_memory_headroom, count_windows_cores, executable_name, managed_directory)
 
 
 class PreparePipelineTests(unittest.TestCase):
@@ -160,6 +160,25 @@ class PreparePipelineTests(unittest.TestCase):
             with patch("pipeline.WINDOWS", False):
                 self.assertEqual(build_workers({}, clang=True), 4)
             cores.assert_not_called()
+
+    def test_windows_clang_auto_counts_only_cores_allowed_by_affinity(self):
+        record = WINDOWS_CORE_RECORD
+        topology = b"".join(record.pack(0, record.size, 1, 3 << (2 * core), 1) for core in range(12))
+        topology += record.pack(0, record.size, 1, 3, 0)
+        process_mask = 0xff
+        physical_cores = count_windows_cores(topology, 1, process_mask)
+        self.assertEqual(physical_cores, 4)
+        with (patch("pipeline.WINDOWS", True),
+              patch("pipeline.os.process_cpu_count", return_value=8, create=True),
+              patch("pipeline.available_memory", return_value=4096 * MIB),
+              patch("pipeline.windows_physical_cores", return_value=physical_cores)):
+            self.assertEqual(build_workers({}, clang=True), 4)
+
+        bad_records = (topology[:-1], topology + topology[:record.size],
+                       record.pack(0, record.size, 2, 3, 1), record.pack(0, 0, 1, 3, 1),
+                       topology[record.size:])
+        for invalid in bad_records:
+            self.assertIsNone(count_windows_cores(invalid, 1, process_mask))
 
     def test_cgroup_limits_follow_mount_roots_and_process_ancestors(self):
         root = self.pipeline.data

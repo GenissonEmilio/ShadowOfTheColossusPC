@@ -18,7 +18,7 @@ UCRT_PACKAGE = "mingw-w64-ucrt-x86_64-"
 COMPILER_PACKAGES = ("gcc", "crt", "headers", "binutils", "winpthreads", "windows-default-manifest")
 sys.path[:0] = [str(ROOT / "tools" / part) for part in ("desktop", "linux")]
 from compiler_manifest import enable_utf8
-from compile_inputs import guest_compile_inputs
+from compile_inputs import guest_compile_inputs, guest_generator_metadata
 from model import VERSION
 from stage_source import stage_source
 
@@ -248,6 +248,7 @@ def stage_compiler(build, prefix, root):
     (compiler / "manifest.json").write_text(json.dumps({
         "build_id": fingerprint.hexdigest()[:24], "link_inputs": link_inputs,
         "guest_compile_inputs": compile_inputs,
+        "guest_generator": guest_generator_metadata(compiler / "bin/ps2_recomp.exe"),
     }) + "\n", encoding="utf-8")
 
 

@@ -1,6 +1,6 @@
 """Local static recompilation pipeline. Generated game code stays in user data."""
 from __future__ import annotations
-from compile_inputs import INCLUDE_ROOTS, file_sha256, guest_compile_inputs
+from compile_inputs import GUEST_HEADER_LAYOUT, INCLUDE_ROOTS, file_sha256, guest_compile_inputs
 from language import translate as tr
 import concurrent.futures
 from contextlib import contextmanager
@@ -206,43 +206,79 @@ def memory_workers(available):
     return 2 if available is None else max(1, (available - 512 * MIB) // (768 * MIB))
 
 
+# Relation, size, PROCESSOR_RELATIONSHIP and one x64 GROUP_AFFINITY.
+WINDOWS_CORE_RECORD = struct.Struct("<II22xHQH6x")
+
+
+def count_windows_cores(records, group, process_mask):
+    offset = 0
+    covered = 0
+    cores = 0
+    while offset < len(records):
+        remaining = len(records) - offset
+        if remaining < WINDOWS_CORE_RECORD.size:
+            return None
+        relation, size, group_count, mask, core_group = WINDOWS_CORE_RECORD.unpack_from(records, offset)
+        if relation != 0 or group_count != 1 or not mask or not WINDOWS_CORE_RECORD.size <= size <= remaining:
+            return None
+        if core_group == group:
+            allowed = mask & process_mask
+            if allowed & covered:
+                return None
+            covered |= allowed
+            cores += bool(allowed)
+        offset += size
+    return cores if cores and covered == process_mask else None
+
+
 def windows_physical_cores():
     import ctypes
     from ctypes import wintypes
 
+    if ctypes.sizeof(ctypes.c_size_t) != 8:
+        return None
     try:
-        query = ctypes.WinDLL("kernel32", use_last_error=True).GetLogicalProcessorInformationEx
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        current_process = kernel.GetCurrentProcess
+        group_affinity = kernel.GetProcessGroupAffinity
+        affinity_mask = kernel.GetProcessAffinityMask
+        query = kernel.GetLogicalProcessorInformationEx
     except (AttributeError, OSError):
         return None
+    current_process.argtypes = ()
+    current_process.restype = wintypes.HANDLE
+    word_pointer = ctypes.POINTER(wintypes.USHORT)
+    group_affinity.argtypes = (wintypes.HANDLE, word_pointer, word_pointer)
+    group_affinity.restype = wintypes.BOOL
+    mask_pointer = ctypes.POINTER(ctypes.c_size_t)
+    affinity_mask.argtypes = (wintypes.HANDLE, mask_pointer, mask_pointer)
+    affinity_mask.restype = wintypes.BOOL
     query.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD))
     query.restype = wintypes.BOOL
+
+    process = current_process()
+    groups = wintypes.USHORT(1)
+    group = wintypes.USHORT()
+    if not group_affinity(process, ctypes.byref(groups), ctypes.byref(group)) or groups.value != 1:
+        return None
+    process_mask, system_mask = ctypes.c_size_t(), ctypes.c_size_t()
+    if (not affinity_mask(process, ctypes.byref(process_mask), ctypes.byref(system_mask))
+            or not process_mask.value or process_mask.value & ~system_mask.value):
+        return None
+
     relation_processor_core = 0
     error_insufficient_buffer = 122
-    header = struct.Struct("<II")
-    # The core record contains the processor relationship and a GROUP_AFFINITY.
-    minimum_record = header.size + 24 + ctypes.sizeof(ctypes.c_size_t) + 8
     length = wintypes.DWORD()
     if (query(relation_processor_core, None, ctypes.byref(length))
             or ctypes.get_last_error() != error_insufficient_buffer
-            or not minimum_record <= length.value <= MIB):
+            or not WINDOWS_CORE_RECORD.size <= length.value <= MIB):
         return None
 
     buffer = ctypes.create_string_buffer(length.value)
     if not query(relation_processor_core, buffer, ctypes.byref(length)) or length.value > len(buffer):
         return None
 
-    offset = 0
-    cores = 0
-    while offset < length.value:
-        remaining = length.value - offset
-        if remaining < header.size:
-            return None
-        relation, size = header.unpack_from(buffer, offset)
-        if relation != relation_processor_core or not minimum_record <= size <= remaining:
-            return None
-        offset += size
-        cores += 1
-    return cores or None
+    return count_windows_cores(buffer[:length.value], group.value, process_mask.value)
 
 
 def build_workers(environment, *, clang=False):
@@ -392,6 +428,7 @@ class Pipeline:
         self.clang = self.bundle / "toolchain/bin" / executable_name("clang++")
         self.use_clang = self.clang.is_file() and self.env.get("SOTC_BUILD_CLANG") != "0"
         self.compiler = "clang" if self.use_clang else "gcc"
+        self.quoted_generated_headers = False
         # Keep the published Clang kit's existing layout. GCC builds must never
         # read or overwrite a Clang executable or its intermediate files.
         if not self.use_clang:
@@ -443,6 +480,15 @@ class Pipeline:
         self.log_timing("compile-inputs", started, matches_package=current == declared)
         return current
 
+    def verify_guest_generator(self):
+        metadata = self.manifest.get("guest_generator")
+        if not isinstance(metadata, dict) or metadata.get("header_layout") != GUEST_HEADER_LAYOUT:
+            return False
+        try:
+            return file_sha256(self.tool("ps2_recomp")) == metadata.get("sha256")
+        except OSError:
+            return False
+
     def object_directory(self, name):
         return managed_directory(self.data, "guest-objects-v1", self.boot_config, self.compiler, name)
 
@@ -480,7 +526,7 @@ class Pipeline:
         if not cpp:
             raise ValueError(tr("O recompilador não produziu código."))
         tc = self.bundle / "toolchain"
-        local_headers = shared and has_local_generated_headers(generated)
+        local_headers = shared and self.quoted_generated_headers and has_local_generated_headers(generated)
         includes = [self.source / path for path in INCLUDE_ROOTS]
         if not local_headers:
             includes.insert(0, generated)
@@ -589,16 +635,23 @@ class Pipeline:
                     try:
                         self.run([*flags, *prefix_flags, *target], cwd=compile_directory, env=environment)
                     except subprocess.CalledProcessError:
-                        if not prefix_flags:
+                        if not shared and not prefix_flags:
                             raise
-                        precompiled.disable()
+                        if prefix_flags:
+                            precompiled.disable()
                         fallback = time.monotonic()
-                        self.run([*flags, *target], cwd=compile_directory, env=environment)
-                        prefix_flags = ()
-                        self.log_timing("precompiled-header-fallback", fallback, stage=directory.name)
+                        # Preserve compilation for time-dependent source without
+                        # publishing a reusable object from the relaxed command.
+                        retry_flags = [flag for flag in flags if flag != "-Werror=date-time"] if shared else flags
+                        self.run([*retry_flags, *target], cwd=compile_directory, env=environment)
+                        fallback_phase = "precompiled-header-fallback" if prefix_flags else "compile-uncached-fallback"
+                        self.log_timing(fallback_phase, fallback, stage=directory.name)
+                        reusable = False
+                    else:
+                        reusable = not matching_prefix or bool(prefix_flags)
                     if shared:
                         target_obj.replace(obj)
-                        if not matching_prefix or prefix_flags:
+                        if reusable:
                             write_cache_text(stamp, expected + "\n" + file_sha256(obj))
                     else:
                         stamp.write_text(expected)
@@ -762,11 +815,12 @@ class Pipeline:
             started = time.monotonic()
             compile_inputs = self.shared_compile_inputs()
             shared = {"compile_inputs": compile_inputs} if compile_inputs is not None else {}
+            self.quoted_generated_headers = bool(shared) and self.verify_guest_generator()
             if shared:
                 managed_directory(self.data, *self.work.relative_to(self.data).parts)
             if self.env.get("SOTC_BUILD_PCH") == "0":
                 self.prepare_stages(disc, None, **shared)
-            elif shared:
+            elif self.quoted_generated_headers:
                 with self.shared_precompiled_headers() as (captures, final_header):
                     self.prepare_stages(disc, captures, final_header, **shared)
             else:

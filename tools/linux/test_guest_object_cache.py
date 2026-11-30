@@ -11,8 +11,39 @@ import tempfile
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "desktop"))
-from compile_inputs import guest_compile_inputs
-from pipeline import GENERATED_HEADER_PREFIX, STAGE_COUNT, WINDOWS, Pipeline
+from compile_inputs import guest_compile_inputs, guest_generator_metadata
+from pipeline import GENERATED_HEADER_PREFIX, STAGE_COUNT, WINDOWS, Pipeline, executable_name
+
+
+def check_packaged_digest(program, scratch):
+    manifest = json.loads((program / "compiler/manifest.json").read_text(encoding="utf-8"))
+    if "guest_compile_inputs" not in manifest:
+        return  # Launcher-only packages can still carry a legacy kit.
+
+    source = scratch / "packaged-input-probe"
+    tools = source / "tools"
+    tools.mkdir(parents=True)
+    data = scratch / "input-probe-profile"
+    marker = scratch / "verified-inputs"
+    (tools / "gen_config.py").write_text('''
+import os
+from pathlib import Path
+import sys
+from pipeline import Pipeline
+
+program, data, marker = map(Path, sys.argv[1:4])
+pipeline = Pipeline(program, data, os.environ)
+digest = pipeline.shared_compile_inputs()
+if not digest or digest != pipeline.manifest["guest_compile_inputs"]:
+    raise ValueError("Packaged launcher could not verify the compiler inputs")
+marker.write_text(digest, encoding="ascii")
+''', encoding="utf-8")
+    launcher = program / executable_name("ShadowOfTheColossusPC")
+    command = [launcher, "--pipeline-helper", source, "gen_config", program, data, marker]
+    if WINDOWS:
+        command += ["--data-dir", data, "--screenshot", scratch / "unused.png"]
+    subprocess.run(command, cwd=scratch, check=True, timeout=60)
+    assert marker.read_text(encoding="ascii") == manifest["guest_compile_inputs"]
 
 
 def check_cache(program, scratch, runtime_header, libraries):
@@ -20,6 +51,7 @@ def check_cache(program, scratch, runtime_header, libraries):
     toolchain = program / "compiler/toolchain"
     manifest = {
         "guest_compile_inputs": guest_compile_inputs(program / "compiler"),
+        "guest_generator": guest_generator_metadata(program / "compiler/bin" / executable_name("ps2_recomp")),
         "link_inputs": [(libraries / name).relative_to(program / "compiler").as_posix()
                         for name in ("empty.a", "runtime.o")],
     }
@@ -38,10 +70,15 @@ def check_cache(program, scratch, runtime_header, libraries):
                        env=compile_env, cwd=scratch, check=True)
 
     def prepare(build_id, *, opt=True, clang=True, pch=True, cpp=0, shadow=False,
-                fallback=False, date_macro=False, all_stages=False, expected_builds):
+                angle=False, fallback=False, date_macro=False, all_stages=False, expected_builds):
         # Generate a distinct kit identity without touching the relocated kit's
         # manifest. The cache code independently fingerprints its files on disk.
-        with patch("pipeline.json.loads", return_value={**manifest, "build_id": build_id}):
+        kit_manifest = {**manifest, "build_id": build_id}
+        if angle:
+            # The manifest still advertises quoted headers, as if only the
+            # recompiler had been replaced by a legacy build.
+            kit_manifest["guest_generator"] = {**manifest["guest_generator"], "sha256": "0" * 64}
+        with patch("pipeline.json.loads", return_value=kit_manifest):
             pipeline = Pipeline(program, profile, dict(env, SOTC_BUILD_CLANG=str(int(clang)),
                                                        SOTC_BUILD_PCH=str(int(pch))))
         stage = pipeline.work / "gamecore"
@@ -59,7 +96,7 @@ def check_cache(program, scratch, runtime_header, libraries):
                 if shadow:
                     (output / "sotc-guest-cache-ci.hpp").write_text(
                         "inline int header_value() { return 7; }\n", encoding="utf-8")
-                (output / "fixture.cpp").write_text(GENERATED_HEADER_PREFIX + '''
+                guest = GENERATED_HEADER_PREFIX + '''
 #include <cstdio>
 #include <sotc-guest-cache-ci.hpp>
 #include "ps2_recompiled_functions.h"
@@ -74,8 +111,13 @@ int main() {
     const int value = runtime_value() + CPP_MARKER + generated_function + generated_stub;
     std::printf("%d %d %d\\n%s\\n", value, header_value(), optimized, __FILE__);
 }
-'''.replace("CPP_MARKER", str(cpp)) + ('\nconst char *build_date = __DATE__;\n' if date_macro else ""),
-                    encoding="utf-8")
+'''.replace("CPP_MARKER", str(cpp))
+                if angle:
+                    for header in ("ps2_recompiled_functions.h", "ps2_recompiled_stubs.h"):
+                        guest = guest.replace(f'#include "{header}"', f"#include <{header}>")
+                if date_macro:
+                    guest += "\nconst char *build_date = __DATE__;\n"
+                (output / "fixture.cpp").write_text(guest, encoding="utf-8")
                 return
             commands.append(command)
             if fallback and "-c" in command and "-include-pch" in command:
@@ -104,7 +146,7 @@ int main() {
         assert len(links) == (STAGE_COUNT if all_stages else 1), commands
         if all_stages:
             assert len(headers) == 2 and "-O0" in headers[0] and "-O2" in headers[1], headers
-        if shadow and pch:
+        if (shadow or angle) and pch and expected_builds:
             assert len(headers) == 1 and Path(headers[0][-1]).parent.name == "output", headers
         assert game.parent == stage
         assert json.loads((pipeline.work / "complete.json").read_text())["build_id"] == build_id
@@ -134,14 +176,13 @@ int main() {
                    expected_builds=1) == ["21 7 0", first[1]]
     assert prepare("fixture-fallback", fallback=True, expected_builds=2) == ["20 2 1", first[1]]
     assert prepare("fixture-pch-retry", expected_builds=1) == ["20 2 1", first[1]]
+    assert prepare("fixture-angle", angle=True, expected_builds=1) == ["20 2 1", first[1]]
+    assert prepare("fixture-angle-warm", angle=True, expected_builds=0) == ["20 2 1", first[1]]
 
-    try:
-        prepare("fixture-date", pch=False, date_macro=True, expected_builds=1)
-    except subprocess.CalledProcessError:
+    for build_id in ("fixture-date", "fixture-date-again"):
+        assert prepare(build_id, pch=False, date_macro=True, expected_builds=2) == ["20 2 1", first[1]]
         assert "date-time" in (profile / "last-prepare.log").read_text(encoding="utf-8")
-        assert not (profile / "builds/fixture-date/complete.json").exists()
-    else:
-        raise AssertionError("A time-dependent object was accepted for cross-kit reuse")
+        assert not cached.with_suffix(".key").exists(), "A time-dependent object was stamped for reuse"
 
     gcc = prepare("fixture-gcc", opt=False, clang=False, pch=False, expected_builds=1)
     assert gcc[0] == "20 2 0", gcc
@@ -156,6 +197,7 @@ def main():
     runtime_header = (program / "compiler/source/PS2Recomp/ps2xRuntime/include/sotc-guest-cache-ci.hpp")
     with (tempfile.TemporaryDirectory(prefix="sotc-cache-edição-") as temporary,
           tempfile.TemporaryDirectory(prefix=".sotc-cache-ci-", dir=program / "compiler/lib") as libraries):
+        check_packaged_digest(program, Path(temporary))
         try:
             with runtime_header.open("x", encoding="utf-8") as stream:
                 stream.write("inline int header_value() { return 1; }\n")
