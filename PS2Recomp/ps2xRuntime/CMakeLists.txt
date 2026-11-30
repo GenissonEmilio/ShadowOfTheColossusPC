@@ -513,6 +513,11 @@ if(WIN32)
         ../ps2xTest/src/test_function_table.cpp)
     target_link_libraries(sotc-vif1-unpack-test PRIVATE ps2_runtime)
     ps2x_stage_ffmpeg_runtime_dlls(sotc-vif1-unpack-test)
+    add_executable(sotc-vu1-normalize-test EXCLUDE_FROM_ALL
+        ../../tests/native/vu1_packed_normalize.cpp
+        ../ps2xTest/src/test_function_table.cpp)
+    target_link_libraries(sotc-vu1-normalize-test PRIVATE ps2_runtime)
+    ps2x_stage_ffmpeg_runtime_dlls(sotc-vu1-normalize-test)
     add_executable(sotc-controller-profile-test EXCLUDE_FROM_ALL
         ../../tests/native/controller_profile.cpp)
     # The fixture replaces the mapping update call; it needs GLFW's public

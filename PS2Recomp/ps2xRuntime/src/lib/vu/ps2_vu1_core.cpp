@@ -629,10 +629,32 @@ void VU1Interpreter::refreshFlagLiveness(const uint8_t *vuCode, uint32_t codeSiz
     m_flagScanValid = true;
 }
 
+namespace
+{
+    bool tryPackedFmacWrite(float *dst, float *result, uint8_t dest)
+    {
+        if (dest != 0xFu)
+            return false;
+        static const bool enabled = [] {
+            const char *value = std::getenv("PS2X_VU1_PACKED_NORMALIZE");
+            return value && std::strcmp(value, "1") == 0;
+        }();
+        if (!enabled)
+            return false;
+
+        const auto normalized = vu1detail::normalizeOperands4(result);
+        std::memcpy(result, normalized.data(), 4u * sizeof(float));
+        std::memcpy(dst, normalized.data(), 4u * sizeof(float));
+        return true;
+    }
+}
+
 void VU1Interpreter::applyFmacDest(float *dst, float *result, uint8_t dest)
 {
     if (!m_macStatusFlagsLive)
     {
+        if (tryPackedFmacWrite(dst, result, dest))
+            return;
         normalizeResultsOnly(result, dest);
         applyDest(dst, result, dest);
         return;
@@ -655,6 +677,8 @@ void VU1Interpreter::applyFmacDestAcc(float *result, uint8_t dest)
 {
     if (!m_macStatusFlagsLive)
     {
+        if (tryPackedFmacWrite(m_state.acc, result, dest))
+            return;
         normalizeResultsOnly(result, dest);
         applyDestAcc(result, dest);
         return;

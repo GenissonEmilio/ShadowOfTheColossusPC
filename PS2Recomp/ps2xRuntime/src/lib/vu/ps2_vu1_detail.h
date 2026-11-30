@@ -1,7 +1,33 @@
 #ifndef PS2_VU1_DETAIL_H
 #define PS2_VU1_DETAIL_H
 
+#include <array>
 #include <cstdint>
+#if defined(USE_SSE2NEON) || defined(__aarch64__) || defined(__arm64__)
+#include "sse2neon.h"
+#else
+#include <immintrin.h>
+#endif
+
+namespace vu1detail
+{
+    // The operand and flag-free result normalization use the same bit rules.
+    // Subnormals become signed zero and Inf/NaN become signed FLT_MAX.
+    inline std::array<float, 4> normalizeOperands4(const float *in)
+    {
+        const __m128i bits = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in));
+        const __m128i sign = _mm_and_si128(bits, _mm_set1_epi32(static_cast<int>(0x80000000u)));
+        const __m128i exponent = _mm_and_si128(_mm_srli_epi32(bits, 23), _mm_set1_epi32(0xFF));
+        const __m128i isZeroExp = _mm_cmpeq_epi32(exponent, _mm_setzero_si128());
+        const __m128i isMaxExp = _mm_cmpeq_epi32(exponent, _mm_set1_epi32(0xFF));
+        const __m128i finite = _mm_or_si128(_mm_andnot_si128(isZeroExp, bits), _mm_and_si128(isZeroExp, sign));
+        const __m128i clamped = _mm_or_si128(sign, _mm_set1_epi32(0x7F7FFFFF));
+        const __m128i result = _mm_or_si128(_mm_andnot_si128(isMaxExp, finite), _mm_and_si128(isMaxExp, clamped));
+        std::array<float, 4> out;
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(out.data()), result);
+        return out;
+    }
+}
 
 // Instruction field extraction helpers
 static inline uint8_t DEST(uint32_t i) { return (uint8_t)((i >> 21) & 0xF); }
