@@ -69,49 +69,68 @@ namespace
     void checkRawResults(VU1Interpreter &vu)
     {
         // Arithmetic can clamp these values before writeback. Feed raw bits
-        // through the same flag-free writeback after liveness was established.
+        // through the writeback after a real program established liveness.
+        check(!vu.m_stickyFlagsLive, "Raw writeback fixture requires nonsticky flags");
+        constexpr Bits initialDest{0x40E00000u, 0xBF800000u, 0x40C00000u, 0x40400000u};
         constexpr std::array inputs{
             Bits{0u, 0x80000000u, 0x00000001u, 0x807FFFFFu},
             Bits{0x7F800000u, 0xFF800000u, 0x7FC12345u, 0xFF800001u},
-            Bits{0x00800000u, 0x80800000u, 0x3F800000u, 0xFF7FFFFFu},
+            Bits{0x00800000u, 0x80800000u, 0x3F800000u, 0xBF800000u},
+            Bits{0x7F7FFFFFu, 0xFF7FFFFFu, 0x7F7FFFFEu, 0xFF7FFFFEu},
         };
-        const auto compare = [&vu](const Bits &bits, bool allMasks = false)
+        const auto compare = [&](const Bits &bits, bool allMasks = false)
         {
             const auto raw = std::bit_cast<Lanes>(bits);
-            Bits expected{};
-            for (size_t lane = 0; lane < raw.size(); ++lane)
-            {
-                uint32_t ignored = 0u;
-                expected[lane] = std::bit_cast<uint32_t>(vu.normalizeResult(raw[lane], ignored));
-            }
-            auto result = raw;
-            Lanes dest{};
-            vu.applyFmacDest(dest.data(), result.data(), kAllLanes);
-            check(matchesBits(dest.data(), expected) && matchesBits(result.data(), expected),
-                  "VF writeback or its temporary differs from scalar normalization");
-            result = raw;
-            vu.applyFmacDestAcc(result.data(), kAllLanes);
-            check(matchesBits(vu.state().acc, expected) && matchesBits(result.data(), expected),
-                  "ACC writeback or its temporary differs from scalar normalization");
-
             for (uint8_t mask = allMasks ? 0u : kAllLanes; mask <= kAllLanes; ++mask)
             {
-                Bits flagExpected = bits;
-                std::array<uint8_t, 4> expectedFlags{}, actualFlags{};
+                Bits expectedResult = bits;
+                Bits expectedDest = initialDest;
+                uint32_t expectedMac = 0u, currentStatus = 0u;
                 for (size_t lane = 0; lane < raw.size(); ++lane)
                 {
-                    if ((mask & (8u >> lane)) == 0u)
+                    const uint32_t laneBit = 8u >> lane;
+                    if ((mask & laneBit) == 0u)
                         continue;
                     uint32_t flags = 0u;
-                    flagExpected[lane] = std::bit_cast<uint32_t>(vu.normalizeResult(raw[lane], flags));
-                    if ((flagExpected[lane] & 0x7FFFFFFFu) == 0x7F7FFFFFu)
+                    expectedResult[lane] = std::bit_cast<uint32_t>(vu.normalizeResult(raw[lane], flags));
+                    expectedDest[lane] = expectedResult[lane];
+                    if ((expectedResult[lane] & 0x7FFFFFFFu) == 0x7F7FFFFFu)
                         flags |= 8u;
-                    expectedFlags[lane] = static_cast<uint8_t>(flags);
+                    for (uint32_t flag = 0u; flag < 4u; ++flag)
+                        if (flags & (1u << flag))
+                            expectedMac |= laneBit << (4u * flag);
+                    currentStatus |= flags;
                 }
-                result = raw;
-                vu.cheapFmacFlags(result.data(), mask, actualFlags.data());
-                check(matchesBits(result.data(), flagExpected) && actualFlags == expectedFlags,
-                      "Live Z/S/U/O or masked result differs from scalar normalization");
+
+                auto &state = vu.state();
+                for (bool acc : {false, true})
+                {
+                    float *dest = acc ? state.acc : state.vf[3];
+                    setBits(dest, initialDest);
+                    auto result = raw;
+                    const uint64_t issueCycle = state.cycles;
+                    const uint32_t oldMac = state.mac, oldStatus = state.status;
+                    if (acc)
+                        vu.applyFmacDestAcc(result.data(), mask);
+                    else
+                        vu.applyFmacDest(dest, result.data(), mask);
+                    check(matchesBits(dest, expectedDest) && matchesBits(result.data(), expectedResult),
+                          "VF or ACC writeback and temporary must match the scalar result");
+                    check(state.mac == oldMac && state.status == oldStatus && state.cycles == issueCycle,
+                          "FMAC writeback must leave flags pending and preserve the issue cycle");
+
+                    if (vu.m_macStatusFlagsLive)
+                    {
+                        vu.advanceTo(issueCycle + 3u);
+                        check(state.mac == oldMac && state.status == oldStatus,
+                              "Raw-result FMAC flags committed early");
+                        vu.advanceOneCycle();
+                        const uint32_t mac = mask ? expectedMac : oldMac;
+                        const uint32_t status = mask ? (oldStatus & 0xFF0u) | currentStatus | (currentStatus << 6u) : oldStatus;
+                        check(state.mac == mac && state.status == status && state.cycles == issueCycle + 4u,
+                              "Raw-result FMAC flags must match scalar MAC and STATUS at cycle four");
+                    }
+                }
             }
         };
         for (const auto &bits : inputs)
@@ -202,13 +221,14 @@ namespace
         uint8_t *code = memory.getVU1Code();
         uint8_t *data = memory.getVU1Data();
         vu.execute(code, PS2_VU1_CODE_SIZE, data, PS2_VU1_DATA_SIZE, gs, &memory, 0, 0, 0, 3);
-        check(vu.m_macStatusFlagsLive && state.mac == 0 && state.vi[6] == 1,
+        check(vu.m_macStatusFlagsLive && !vu.m_stickyFlagsLive && state.mac == 0 && state.vi[6] == 1,
               "Flag liveness and pre-commit flag visibility changed");
         digestVu(hash, vu, memory);
         vu.resume(code, PS2_VU1_CODE_SIZE, data, PS2_VU1_DATA_SIZE, gs, &memory, 0, 0, 2);
         check(state.mac == 0x28u && state.status == 0xC3u && state.vi[4] == 0x28,
               "Full-mask FMAC must still update live MAC and STATUS flags at cycle four");
         digestVu(hash, vu, memory);
+        checkRawResults(vu);
     }
 
     void checkFlagConflictProgram(uint64_t &hash, bool acc)
