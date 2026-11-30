@@ -250,14 +250,24 @@ int main(int argc, char **argv) {
         UnloadImage(sampled);
         UnloadRenderTexture(target);
     }
-    frame(180, 50, 20);
+    const auto savedPixels = frame(180, 50, 20);
     std::string error; std::vector<uint8_t> saved, expectedHistory, actualHistory;
     check(native_renderer::captureState(saved, error), error);
     check(native_renderer::validateState(saved, error), error);
     native_renderer::detail::HistoryState decoded;
     check(native_renderer::detail::decodeHistoryState(saved, decoded, error), error);
     check(oldBloom ? decoded.bloom : decoded.gsBloom, "the exercised bloom history is active");
-    check(!decoded.previous.empty(), "previous-frame feedback is captured");
+    check(decoded.previous.size() == savedPixels.size() && savedPixels.size() >= 4 && savedPixels[3] < 255,
+          "the history fixture captures a scene with nonopaque alpha");
+    for (size_t y = 0; y < decoded.height; ++y) {
+        for (size_t x = 0; x < decoded.width; ++x) {
+            const size_t history = (y * decoded.width + x) * 4;
+            const size_t shown = ((decoded.height - y - 1) * decoded.width + x) * 4;
+            check(std::equal(decoded.previous.data() + history, decoded.previous.data() + history + 3,
+                             savedPixels.data() + shown) && decoded.previous[history + 3] == 255,
+                  "previous-frame history preserves scene RGB and uses opaque alpha");
+        }
+    }
     const auto expected = frame(25, 200, 40);
     check(native_renderer::captureState(expectedHistory, error), error);
     frame(10, 20, 230); frame(10, 20, 200);
@@ -267,6 +277,13 @@ int main(int argc, char **argv) {
     std::vector<uint8_t> intact;
     check(native_renderer::captureState(intact, error) && intact == actualHistory, "invalid GPU state leaves histories intact");
     check(native_renderer::resetStateFrame(error), error);
+    decoded.previous[3] = 63;
+    std::vector<uint8_t> customAlpha;
+    ps2state::Writer writer(customAlpha, error, native_renderer::detail::HistoryStateLimit);
+    check(native_renderer::detail::historyStateCodec(writer, decoded), error);
+    check(native_renderer::restoreState(customAlpha, error), error);
+    check(native_renderer::captureState(actualHistory, error) && actualHistory == customAlpha,
+          "restored history retains its serialized alpha before a new frame");
     check(native_renderer::restoreState(saved, error), error);
     check(native_renderer::captureState(actualHistory, error) && actualHistory == saved, "RGBA8 GPU readback matches every restored temporal buffer");
     frame(25, 200, 40, true); // hidden partial guest frame; must not touch histories
