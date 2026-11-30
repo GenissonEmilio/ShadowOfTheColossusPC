@@ -135,7 +135,8 @@ int main() {
             pipeline.stage(stage, step=STAGE_COUNT if opt else STAGE_COUNT - 1, precompiled=final_header,
                            compile_inputs=compile_inputs)
 
-        with patch.object(pipeline, "run", side_effect=run), patch.object(pipeline, "prepare_stages", side_effect=stages):
+        with (patch.object(pipeline, "run", side_effect=run), patch.object(pipeline, "generate_boot"),
+              patch.object(pipeline, "prepare_stages", side_effect=stages)):
             game = pipeline.prepare(scratch)
         compiled = [command for command in commands if "-c" in command]
         assert len(compiled) == expected_builds, pipeline.log.read_text(encoding="utf-8")

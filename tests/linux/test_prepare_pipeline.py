@@ -1,10 +1,12 @@
 """Exercise preparation, memory limits and cache selection without a disc or compiler."""
+import concurrent.futures
 import hashlib
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -80,6 +82,158 @@ class PreparePipelineTests(unittest.TestCase):
             self.assertIsNone(self.pipeline.shared_compile_inputs())
             digest.assert_not_called()
 
+    def check_boot_verification(self, *, readable):
+        pipeline = self.pipeline
+        declared, actual = "a" * 64, "b" * 64
+        pipeline.manifest["guest_compile_inputs"] = declared
+        pipeline.env["SOTC_BUILD_PCH"] = "0"
+        config = pipeline.source / "game/scus.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text('input = "fixture"\n')
+        self.stage("boot")  # Previous output must be removed before generation.
+        checking, generated, finished = threading.Event(), threading.Event(), threading.Event()
+        stages = []
+
+        def verify(bundle):
+            checking.set()
+            self.assertTrue(generated.wait(3), "verification should overlap boot generation")
+            finished.set()
+            if not readable:
+                raise OSError("unreadable SDK file")
+            return actual
+
+        def generate(args, cwd=None, env=None):
+            output = cwd / "output"
+            output.mkdir()
+            (output / "guest.cpp").write_bytes(b"// fixture\n")
+            if cwd.name == "boot":
+                self.assertTrue(checking.wait(3))
+                self.assertFalse((pipeline.data / "guest-objects-v1").exists())
+                generated.set()
+
+        def compile_output(folder, *, step, precompiled, capture, compile_directory=None, compile_inputs=None):
+            self.assertTrue(finished.is_set())
+            self.assertEqual(compile_inputs, actual if readable else None)
+            self.assertEqual(compile_directory is not None, readable)
+            self.assertTrue(((compile_directory or folder) / "output/guest.cpp").is_file())
+            stages.append(folder.name)
+            game = folder / executable_name("game")
+            game.write_bytes(b"fixture")
+            return game
+
+        with (patch("pipeline.guest_compile_inputs", side_effect=verify) as digest,
+              patch.object(pipeline, "helper"), patch.object(pipeline, "run", side_effect=generate) as generator,
+              patch.object(pipeline, "compile", side_effect=compile_output),
+              patch.object(pipeline, "capture", return_value=pipeline.work / "capture.bin")):
+            self.assertTrue(pipeline.prepare(pipeline.data / "disc").is_file())
+            digest.assert_called_once_with(pipeline.bundle)
+            self.assertEqual(generator.call_count, 4)
+        self.assertEqual(stages, ["boot", "kernel", "manager", "gamecore"])
+        self.assertEqual((pipeline.data / "guest-objects-v1").exists(), readable)
+
+    def test_boot_generation_overlaps_verification_and_cache_uses_actual_digest(self):
+        self.check_boot_verification(readable=True)
+
+    def test_unreadable_sdk_compiles_fresh_boot_locally_without_regeneration(self):
+        self.check_boot_verification(readable=False)
+
+    def test_failed_boot_joins_verification_worker(self):
+        pipeline = self.pipeline
+        pipeline.manifest["guest_compile_inputs"] = "a" * 64
+        checking, release = threading.Event(), threading.Event()
+        worker = []
+
+        def verify(bundle):
+            worker.append(threading.current_thread())
+            checking.set()
+            self.assertTrue(release.wait(3))
+            return "b" * 64
+
+        def broken_boot(*args, **kwargs):
+            self.assertTrue(checking.wait(3))
+            release.set()
+            raise RuntimeError("boot failed")
+
+        with (patch("pipeline.guest_compile_inputs", side_effect=verify),
+              patch.object(pipeline, "generate_boot", side_effect=broken_boot),
+              patch.object(pipeline, "prepare_stages") as stages):
+            with self.assertRaisesRegex(RuntimeError, "boot failed"):
+                pipeline.prepare(pipeline.data / "disc")
+            stages.assert_not_called()
+        self.assertFalse(worker[0].is_alive())
+        self.assertFalse((pipeline.work / "complete.json").exists())
+
+    def test_verifier_log_waits_for_boot_stdout_and_preserves_hash_duration_on_failure(self):
+        pipeline = self.pipeline
+        pipeline.manifest["guest_compile_inputs"] = "a" * 64
+        child_open, worker_done = threading.Event(), threading.Event()
+        verify = pipeline.shared_compile_inputs
+        now = [0.0]
+
+        def digest(bundle):
+            self.assertTrue(child_open.wait(3))
+            now[0] = 2.0
+            return "b" * 64
+
+        def worker(**kwargs):
+            result = verify(**kwargs)
+            worker_done.set()
+            return result
+
+        def broken_boot(*args, **kwargs):
+            with pipeline.log.open("a", encoding="utf-8") as stdout:
+                stdout.write("child-before\n")
+                stdout.flush()
+                child_open.set()
+                self.assertTrue(worker_done.wait(3))
+                self.assertNotIn("compile-inputs", pipeline.log.read_text(encoding="utf-8"))
+                now[0] = 20.0
+                stdout.write("child-after\n")
+            raise RuntimeError("boot failed")
+
+        with (patch("pipeline.time.monotonic", side_effect=lambda: now[0]),
+              patch("pipeline.guest_compile_inputs", side_effect=digest),
+              patch.object(pipeline, "shared_compile_inputs", side_effect=worker),
+              patch.object(pipeline, "generate_boot", side_effect=broken_boot)):
+            with self.assertRaisesRegex(RuntimeError, "boot failed"):
+                pipeline.prepare(pipeline.data / "disc")
+        self.assertEqual(pipeline.log.read_text(encoding="utf-8").splitlines()[-3:],
+                         ["child-before", "child-after", "[prepare] compile-inputs matches_package=False elapsed=2.00s"])
+
+    def test_unexpected_verification_error_aborts_before_compilation(self):
+        pipeline = self.pipeline
+        pipeline.manifest["guest_compile_inputs"] = "a" * 64
+        with (patch("pipeline.guest_compile_inputs", side_effect=RuntimeError("unexpected error")),
+              patch.object(pipeline, "generate_boot"), patch.object(pipeline, "prepare_stages") as stages):
+            with self.assertRaisesRegex(RuntimeError, "unexpected error"):
+                pipeline.prepare(pipeline.data / "disc")
+            stages.assert_not_called()
+        self.assertFalse((pipeline.data / "guest-objects-v1").exists())
+
+    def test_larger_batches_start_first_with_original_sources_and_link_order(self):
+        folder = self.stage("boot")
+        names = ["a", "b", "c", "d", "e", "f", "g", "h"]
+        for name, size in zip(names, (1, 1, 2, 8, 7, 7, 9, 1)):
+            (folder / "output" / (name + ".cpp")).write_bytes(b" " * size)
+        self.pipeline.env["SOTC_BUILD_BATCH_SIZE"] = "2"
+        submitted = []
+        submit = concurrent.futures.ThreadPoolExecutor.submit
+
+        def record(pool, function, item):
+            index, files = item
+            submitted.append((index, [source.stem for source in files]))
+            return submit(pool, function, item)
+
+        with (patch("pipeline.build_workers", return_value=2),
+              patch.object(concurrent.futures.ThreadPoolExecutor, "submit", record)):
+            self.pipeline.compile(folder)
+        self.assertEqual(submitted, [(2, ["e", "f"]), (1, ["c", "d"]), (3, ["g", "h"]), (0, ["a", "b"])])
+        response = folder / "link.rsp"
+        arguments = ([line.strip('"') for line in response.read_text().splitlines()] if response.is_file()
+                     else [str(argument) for argument in self.link_command])
+        self.assertEqual([Path(arg).name for arg in arguments if arg.endswith(".o")],
+                         [f"batch-{index:04}.o" for index in range(4)])
+
     def test_shared_work_directory_rejects_redirected_parents(self):
         cache = self.pipeline.data / "guest-objects-v1"
         cache.mkdir()
@@ -110,6 +264,80 @@ class PreparePipelineTests(unittest.TestCase):
         self.assertIn("-O2", commands[0])
         self.assertNotIn("-include-pch", commands[1])
         self.assertEqual(Path(self.link_command[0]).name, executable_name("g++"))
+
+    def test_linker_requires_packaged_windows_clang_and_matching_lld_bytes(self):
+        pipeline = self.pipeline
+        installed = pipeline.bundle / "toolchain/bin/ld.lld.exe"
+        installed.parent.mkdir(parents=True)
+        content = b"packaged linker fixture"
+        metadata = {"driver": "clang-lld", "sha256": hashlib.sha256(content).hexdigest()}
+        pipeline.manifest["guest_linker"] = metadata
+        pipeline.use_clang = True
+        with patch("pipeline.WINDOWS", True):
+            self.assertEqual(pipeline.verified_guest_linker(), "gnu")
+            installed.write_bytes(content)
+            self.assertEqual(pipeline.verified_guest_linker(), "clang-lld")
+            for name in ("CPATH", "library_path"):
+                with patch.dict(pipeline.env, {name: ""}):
+                    self.assertEqual(pipeline.verified_guest_linker(), "gnu")
+            with patch.object(pipeline, "use_clang", False):
+                self.assertEqual(pipeline.verified_guest_linker(), "gnu")
+            for invalid in (None, {}, {**metadata, "driver": "unknown"}, {**metadata, "sha256": 123}):
+                with patch.dict(pipeline.manifest, {"guest_linker": invalid}):
+                    self.assertEqual(pipeline.verified_guest_linker(), "gnu")
+            installed.write_bytes(b"replaced linker")
+            self.assertEqual(pipeline.verified_guest_linker(), "gnu")
+        installed.write_bytes(content)
+        with patch("pipeline.WINDOWS", False):
+            self.assertEqual(pipeline.verified_guest_linker(), "gnu")
+
+    def test_verified_lld_links_with_pinned_driver_and_original_gnu_inputs(self):
+        pipeline = self.pipeline
+        tc = pipeline.bundle / "toolchain"
+        (tc / "bin").mkdir(parents=True)
+        (tc / "include/c++/16/x86_64-w64-mingw32").mkdir(parents=True)
+        clang = tc / "bin/clang++.exe"
+        clang.touch()
+        lld = tc / "bin/ld.lld.exe"
+        lld.write_bytes(b"linker fixture")
+        pipeline.clang, pipeline.use_clang = clang, True
+        pipeline.manifest["guest_linker"] = {"driver": "clang-lld", "sha256": hashlib.sha256(lld.read_bytes()).hexdigest()}
+        pipeline.env["SOTC_BUILD_PCH"] = "0"
+        boot = self.stage("boot")
+        links = []
+
+        def stages(*args):
+            for name in ("kernel", "gamecore"):
+                stage = self.stage(name)
+                game = pipeline.compile(stage)
+                links.append(self.link_command)
+                game.write_bytes(b"linked")
+
+        with (patch("pipeline.WINDOWS", True), patch("pipeline.build_workers", return_value=2),
+              patch.object(pipeline, "generate_boot"), patch.object(pipeline, "prepare_stages", side_effect=stages),
+              patch.object(pipeline, "verified_guest_linker", wraps=pipeline.verified_guest_linker) as verify):
+            self.assertTrue(pipeline.prepare(pipeline.data / "disc").is_file())
+            verify.assert_called_once()
+            pipeline.compile(boot)
+            self.assertEqual(verify.call_count, 2)
+            actual = self.link_command
+            response_bytes = (boot / "link.rsp").read_bytes()
+            installed = "--ld-path=" + lld.absolute().as_posix()
+            options = ["--no-default-config", "--target=x86_64-w64-windows-gnu", "-stdlib=libstdc++",
+                       "--rtlib=libgcc", "--unwindlib=libgcc", "-fuse-ld=lld", installed, "-Wl,--threads=2"]
+            for command in [*links, actual]:
+                self.assertEqual(Path(command[0]), clang)
+                for option in options:
+                    self.assertIn(option, command)
+            self.assertTrue(all("-fuse-ld=lld" not in command for command in self.commands))
+            lld.write_bytes(b"modified")
+            pipeline.compile(boot)
+            self.assertEqual(Path(self.link_command[0]), tc / "bin/g++.exe")
+            self.assertEqual([arg for arg in actual[1:] if arg not in options], self.link_command[1:])
+            self.assertEqual((boot / "link.rsp").read_bytes(), response_bytes)
+        log = pipeline.log.read_text(encoding="utf-8")
+        self.assertIn("[prepare] link stage=boot linker=clang-lld ", log)
+        self.assertIn("[prepare] link stage=boot linker=gnu ", log)
 
     def test_worker_budget_and_override(self):
         with patch("pipeline.os.process_cpu_count", return_value=8, create=True):
@@ -251,7 +479,7 @@ class PreparePipelineTests(unittest.TestCase):
         def build_gcc(*args):
             gcc_game.write_bytes(b"game built with GCC")
 
-        with patch.object(gcc, "prepare_stages", side_effect=build_gcc) as build:
+        with patch.object(gcc, "generate_boot"), patch.object(gcc, "prepare_stages", side_effect=build_gcc) as build:
             self.assertEqual(gcc.prepare(data / "disc"), gcc_game)
             self.assertEqual(gcc.prepare(data / "disc"), gcc_game)
             build.assert_called_once()
@@ -260,7 +488,7 @@ class PreparePipelineTests(unittest.TestCase):
         replaced = json.loads(gcc_marker.read_text())
         replaced["compiler"] = "clang"
         gcc_marker.write_text(json.dumps(replaced))
-        with patch.object(gcc, "prepare_stages", side_effect=build_gcc) as rebuild:
+        with patch.object(gcc, "generate_boot"), patch.object(gcc, "prepare_stages", side_effect=build_gcc) as rebuild:
             self.assertEqual(gcc.prepare(data / "disc"), gcc_game)
             rebuild.assert_called_once()
 

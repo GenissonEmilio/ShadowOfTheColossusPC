@@ -2,25 +2,12 @@
 """Shadow of the Colossus PC desktop launcher."""
 from __future__ import annotations
 
-import argparse
-import ctypes
-import json
-import os
-import subprocess
 from pathlib import Path
 import sys
-import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from model import Library, SAVE_STATES_AVAILABLE, VERSION, assets_directory, atomic_json, program_directory
-from graphics import GRAPHICS_PROFILES, LEGACY_PROFILES, MENU_LANGUAGES, Graphics, WINDOW_RESOLUTIONS
-from gamepad import Gamepad
-from language import LANGUAGES, PREFERENCES, PROMPTS, activate, preferences, translate as tr
-from launcher_audio import LauncherAudio
-from pipeline import CompilationError, PreparationProgress
-from texture_mods import TextureMods
-from updates import RateLimitedError, check_for_update, confirm_startup, restart_with_update, stage_update
 
+# Compiler helpers do not need the launcher's controllers, media or updater.
 if len(sys.argv) > 1 and sys.argv[1] == "--pipeline-helper":
     from pipeline import helper
     helper(sys.argv[2], sys.argv[3], sys.argv[4:])
@@ -29,6 +16,22 @@ if len(sys.argv) > 1 and sys.argv[1] == "--pipeline-helper":
 if __name__ == "__main__" and sys.argv[1:2] in (["--prepare"], ["--play"]):
     from recomp_cli import run
     raise SystemExit(run(sys.argv[1:]))
+
+import argparse
+import ctypes
+import json
+import os
+import subprocess
+import threading
+
+from model import Library, SAVE_STATES_AVAILABLE, VERSION, assets_directory, atomic_json, program_directory
+from graphics import GRAPHICS_PROFILES, LEGACY_PROFILES, MENU_LANGUAGES, Graphics, WINDOW_RESOLUTIONS
+from gamepad import Gamepad
+from language import LANGUAGES, PREFERENCES, PROMPTS, activate, preferences, translate as tr
+from launcher_audio import LauncherAudio
+from pipeline import CompilationError, PreparationProgress
+from texture_mods import TextureMods
+from updates import RateLimitedError, check_for_update, confirm_startup, restart_with_update, stage_update
 
 if sys.platform.startswith("linux"):
     if getattr(sys, "frozen", False):

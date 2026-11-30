@@ -194,6 +194,9 @@ struct InstallFixture {
     except Exception:
         print(pipeline.log.read_text(),file=sys.stderr)
         raise
+    if os.name == "nt" and pipeline.manifest.get("guest_linker") and pipeline.env.get("SOTC_BUILD_CLANG") != "0":
+        log = pipeline.log.read_text(encoding="utf-8", errors="replace")
+        assert "[prepare] link stage=synthetic linker=clang-lld " in log, log
     output=subprocess.check_output([str(result),'--version'],env=library.game_environment(),text=True)
     platform = "Windows" if os.name == "nt" else "Linux"
     assert f"ShadowOfTheColossusPC {platform} runtime" in output, output

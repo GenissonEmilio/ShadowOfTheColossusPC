@@ -39,7 +39,7 @@ jobs:
           update: true
           install: git
           pacboy: >-
-            gcc:p clang:p cmake:p ninja:p pkgconf:p ffmpeg:p zlib:p
+            gcc:p clang:p lld:p cmake:p ninja:p pkgconf:p ffmpeg:p zlib:p
             python:p python-gobject:p python-cairo:p gtk3:p SDL2:p libarchive:p
       - name: Select the previous stable compiler kit
         env:
@@ -151,6 +151,17 @@ jobs:
           $env:PATH = "$bin;$env:SystemRoot\System32;$env:SystemRoot"
           $env:PYTHONHOME = Join-Path $program 'compiler/toolchain'
           $env:PYTHONDONTWRITEBYTECODE = '1'
+          $manifest = Get-Content -Raw -LiteralPath "$program/compiler/manifest.json" | ConvertFrom-Json
+          $linker = $manifest.guest_linker
+          if (!$env:COMPILER_VERSION -and !$linker) { throw 'New compiler kit is missing its linker metadata' }
+          if ($linker) {
+            $lld = Join-Path $bin 'ld.lld.exe'
+            if ($linker.driver -ne 'clang-lld' -or (Get-FileHash -LiteralPath $lld).Hash -ne $linker.sha256) {
+              throw 'Invalid packaged linker metadata'
+            }
+            & $lld --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           & "$bin/python.exe" -X utf8 tools/linux/test_compiler.py --program $program
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$bin/python.exe" -X utf8 tests/windows/test_unicode_prepare.py --program $program
@@ -158,6 +169,8 @@ jobs:
           & "$bin/python.exe" -X utf8 tools/linux/test_guest_object_cache.py --program $program
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$bin/python.exe" -X utf8 -m unittest discover -s tests/windows -p 'test_compiler_manifest.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$bin/python.exe" -X utf8 -m unittest discover -s tests/windows -p 'test_package_linker.py' -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$bin/python.exe" -X utf8 tools/desktop/release/test_recomplauncher.py --program $program
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

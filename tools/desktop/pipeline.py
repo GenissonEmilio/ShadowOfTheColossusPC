@@ -5,6 +5,7 @@ from language import translate as tr
 import concurrent.futures
 from contextlib import contextmanager
 import errno
+import fnmatch
 import hashlib
 import json
 import math
@@ -40,6 +41,8 @@ COMPILER_ENV_OVERRIDES = frozenset({
     "LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "SOURCE_DATE_EPOCH",
     "DEPENDENCIES_OUTPUT", "SUNPRO_DEPENDENCIES",
 })
+LINKER_ENV_OVERRIDES = COMPILER_ENV_OVERRIDES | {"LD", "LDFLAGS", "LIB", "LIBPATH", "LIBRARY_PATH",
+                                                 "GNUTARGET", "LDEMULATION"}
 
 
 class CompilationError(ValueError):
@@ -428,6 +431,7 @@ class Pipeline:
         self.clang = self.bundle / "toolchain/bin" / executable_name("clang++")
         self.use_clang = self.clang.is_file() and self.env.get("SOTC_BUILD_CLANG") != "0"
         self.compiler = "clang" if self.use_clang else "gcc"
+        self._prepared_linker = None
         self.quoted_generated_headers = False
         # Keep the published Clang kit's existing layout. GCC builds must never
         # read or overwrite a Clang executable or its intermediate files.
@@ -441,10 +445,14 @@ class Pipeline:
             subprocess.run(list(map(str,args)), cwd=cwd or self.work, env=env or self.env,
                            stdout=stream, stderr=subprocess.STDOUT, creationflags=PROCESS_FLAGS, check=True)
 
-    def log_timing(self, phase, started, **fields):
+    def log_timing(self, phase, started, *, timings=None, **fields):
         details = "".join(f" {name}={value}" for name, value in fields.items())
-        with self.log.open("a", encoding="utf-8") as stream:
-            print(f"[prepare] {phase}{details} elapsed={time.monotonic() - started:.2f}s", file=stream)
+        line = f"[prepare] {phase}{details} elapsed={time.monotonic() - started:.2f}s\n"
+        if timings is not None:
+            timings.append(line)
+        else:
+            with self.log.open("a", encoding="utf-8") as stream:
+                stream.write(line)
 
     def tool(self, name):
         return compiler_tool(self.program, name)
@@ -466,18 +474,22 @@ class Pipeline:
             env["GCC_EXEC_PREFIX"] = str(tc / "lib/gcc")+"/"
         return env
 
-    def shared_compile_inputs(self):
+    def supports_shared_objects(self):
         declared = self.manifest.get("guest_compile_inputs")
-        if (not isinstance(declared, str) or not re.fullmatch(r"[0-9a-f]{64}", declared)
-                or any(name.upper() in COMPILER_ENV_OVERRIDES for name in self.env)):
+        return (isinstance(declared, str) and re.fullmatch(r"[0-9a-f]{64}", declared) is not None
+                and not any(name.upper() in COMPILER_ENV_OVERRIDES for name in self.env))
+
+    def shared_compile_inputs(self, *, timings=None):
+        if not self.supports_shared_objects():
             return None
         started = time.monotonic()
         try:
             current = guest_compile_inputs(self.bundle)
         except (OSError, ValueError):
-            self.log_timing("compile-inputs", started, verified=False)
+            self.log_timing("compile-inputs", started, timings=timings, verified=False)
             return None
-        self.log_timing("compile-inputs", started, matches_package=current == declared)
+        self.log_timing("compile-inputs", started, timings=timings,
+                        matches_package=current == self.manifest["guest_compile_inputs"])
         return current
 
     def verify_guest_generator(self):
@@ -489,8 +501,32 @@ class Pipeline:
         except OSError:
             return False
 
+    def verified_guest_linker(self):
+        metadata = self.manifest.get("guest_linker")
+        if (not WINDOWS or not self.use_clang or not isinstance(metadata, dict)
+                or metadata.get("driver") != "clang-lld"
+                or any(name.upper() in LINKER_ENV_OVERRIDES for name in self.env)):
+            return "gnu"
+        expected = metadata.get("sha256")
+        if not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
+            return "gnu"
+        try:
+            digest = file_sha256(self.bundle / "toolchain/bin/ld.lld.exe")
+        except OSError:
+            return "gnu"
+        return "clang-lld" if digest == expected else "gnu"
+
     def object_directory(self, name):
         return managed_directory(self.data, "guest-objects-v1", self.boot_config, self.compiler, name)
+
+    def managed_stage(self, folder):
+        absolute = folder.absolute()
+        root = self.data.absolute()
+        if not absolute.is_relative_to(root):
+            # managed_directory returns canonical paths, including for an
+            # 8.3 TEMP or profile root on Windows. Validate each child again.
+            root = root.resolve()
+        return managed_directory(root, *absolute.relative_to(root).parts)
 
     @contextmanager
     def shared_precompiled_headers(self):
@@ -522,7 +558,14 @@ class Pipeline:
                 compile_directory=None, compile_inputs=None):
         shared = compile_directory is not None
         generated = (compile_directory if shared else directory) / "output"
-        cpp = sorted(generated.glob("*.cpp"))
+        # Keep the directory entries so Windows can use the sizes returned by
+        # FindFirstFile instead of issuing another lookup for each source.
+        try:
+            with os.scandir(generated) as entries:
+                sources = {entry.name: entry for entry in entries if fnmatch.fnmatch(entry.name, "*.cpp")}
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            sources = {}
+        cpp = sorted(generated / name for name in sources)
         if not cpp:
             raise ValueError(tr("O recompilador não produziu código."))
         tc = self.bundle / "toolchain"
@@ -682,8 +725,20 @@ class Pipeline:
         started = time.monotonic()
         fresh = 0
         report_batches(0, fresh, started)
+        order = list(range(len(batches)))
+        if 1 < workers < len(batches):
+            scheduling = time.monotonic()
+            try:
+                order = sorted(order, key=lambda i: sum(sources[path.name].stat().st_size for path in batches[i]),
+                               reverse=True)
+            except OSError:
+                # Size only affects scheduling. The normal source read below
+                # still handles files that disappeared or became inaccessible.
+                pass
+            self.log_timing("batch-schedule", scheduling, stage=directory.name, sources=len(cpp))
+        del sources
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            pending = {pool.submit(batch, (index, files)): index for index, files in enumerate(batches)}
+            pending = {pool.submit(batch, (index, batches[index])): index for index in order}
             for done, future in enumerate(concurrent.futures.as_completed(pending), 1):
                 obj, cached = future.result()
                 result[pending[future]] = obj
@@ -714,37 +769,45 @@ class Pipeline:
                                             for a in inputs), encoding="utf-8")
             inputs = ["@" + str(response)]
         started = time.monotonic()
+        linker = self._prepared_linker or self.verified_guest_linker()
+        if linker == "clang-lld":
+            lld = (tc / "bin/ld.lld.exe").absolute()
+            link_flags = [str(self.clang), "--no-default-config", "--target=x86_64-w64-windows-gnu",
+                          "-stdlib=libstdc++", "--rtlib=libgcc", "--unwindlib=libgcc", "-fuse-ld=lld",
+                          "--ld-path=" + lld.as_posix(), *link_flags[1:], f"-Wl,--threads={workers}"]
         self.run([*link_flags, *inputs, "-static-libstdc++", "-static-libgcc",
                   *link, "-pthread", "-o", executable], env=environment)
-        self.log_timing("link", started, stage=directory.name)
+        self.log_timing("link", started, stage=directory.name, linker=linker)
         return executable
 
-    def stage(self, folder, *, step, precompiled=None, compile_inputs=None):
+    def generate(self, folder, step, *, fresh):
         self.report_stage(step, tr("Gerando código para compilar…"))
         started = time.monotonic()
-        command = [self.tool("ps2_recomp"), folder / "config.toml"]
+        output = folder / "output"
+        if fresh and check_plain_directory(output):
+            with tempfile.TemporaryDirectory(dir=folder, prefix=".output-") as temporary:
+                output.replace(Path(temporary) / "previous-generation")
+        self.run([self.tool("ps2_recomp"), folder / "config.toml"], cwd=folder)
+        if fresh and not check_plain_directory(output):
+            raise ValueError(tr("O recompilador não produziu código."))
+        self.log_timing("generate", started, stage=folder.name)
+
+    def compile_generated(self, folder, *, step, precompiled=None, compile_inputs=None):
         if compile_inputs is None:
-            self.run(command, cwd=folder)
-            self.log_timing("generate", started, stage=folder.name)
             return self.compile(folder, step=step, precompiled=precompiled, capture=step < STAGE_COUNT)
 
-        # Only preparation under .build.lock passes the shared inputs. The
-        # compiler must see the same paths across kits, including for __FILE__.
-        work_parts = folder.absolute().relative_to(self.data.absolute()).parts
-        folder = managed_directory(self.data, *work_parts)
+        # Publish only after verification. The compiler must see the same paths
+        # across kits, including for __FILE__.
+        folder = self.managed_stage(folder)
         compile_directory = self.object_directory(folder.name)
         fresh_output = folder / "output"
         shared_output = compile_directory / "output"
         with tempfile.TemporaryDirectory(dir=compile_directory, prefix=".output-") as temporary:
-            if check_plain_directory(fresh_output):
-                fresh_output.replace(Path(temporary) / "previous-generation")
-            self.run(command, cwd=folder)
             if not check_plain_directory(fresh_output):
                 raise ValueError(tr("O recompilador não produziu código."))
             if check_plain_directory(shared_output):
                 shared_output.replace(Path(temporary) / "previous-output")
             fresh_output.replace(shared_output)
-        self.log_timing("generate", started, stage=folder.name)
         try:
             return self.compile(folder, step=step, precompiled=precompiled, capture=step < STAGE_COUNT,
                                 compile_directory=compile_directory, compile_inputs=compile_inputs)
@@ -752,6 +815,12 @@ class Pipeline:
             if precompiled is not None:
                 for name in (".generated-prefix.hpp", ".generated-prefix.pch", ".generated-prefix.hpp.gch"):
                     (shared_output / name).unlink(missing_ok=True)
+
+    def stage(self, folder, *, step, precompiled=None, compile_inputs=None):
+        if compile_inputs is not None:
+            folder = self.managed_stage(folder)
+        self.generate(folder, step, fresh=compile_inputs is not None)
+        return self.compile_generated(folder, step=step, precompiled=precompiled, compile_inputs=compile_inputs)
 
     def capture(self, executable, disc, name):
         output = self.work / "captures" / (name.lower()+".bin")
@@ -813,22 +882,45 @@ class Pipeline:
                     return final
             self.log.write_text("Local static recompilation — "+self.build_id+"\n", encoding="utf-8")
             started = time.monotonic()
-            compile_inputs = self.shared_compile_inputs()
-            shared = {"compile_inputs": compile_inputs} if compile_inputs is not None else {}
-            self.quoted_generated_headers = bool(shared) and self.verify_guest_generator()
-            if shared:
-                managed_directory(self.data, *self.work.relative_to(self.data).parts)
-            if self.env.get("SOTC_BUILD_PCH") == "0":
-                self.prepare_stages(disc, None, **shared)
-            elif self.quoted_generated_headers:
-                with self.shared_precompiled_headers() as (captures, final_header):
-                    self.prepare_stages(disc, captures, final_header, **shared)
+            compile_inputs = None
+            quoted_headers = False
+            if self.supports_shared_objects():
+                timings = []
+                try:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as verifier:
+                        inputs = verifier.submit(self.shared_compile_inputs, timings=timings)
+                        try:
+                            quoted_headers = self.verify_guest_generator()
+                            self.generate_boot(disc, fresh=True)
+                        except BaseException:
+                            inputs.cancel()
+                            raise
+                        compile_inputs = inputs.result()
+                finally:
+                    # A Windows child with an inherited stdout handle may overwrite
+                    # concurrent appends. Flush after its handle closes and the worker joins.
+                    if timings:
+                        with self.log.open("a", encoding="utf-8") as stream:
+                            stream.writelines(timings)
             else:
-                with tempfile.TemporaryDirectory(dir=self.work, prefix=".pch-") as temporary:
-                    headers = Path(temporary)
-                    final_headers = headers / "final"
-                    final_headers.mkdir()
-                    self.prepare_stages(disc, PrecompiledHeader(headers), PrecompiledHeader(final_headers), **shared)
+                self.generate_boot(disc, fresh=False)
+            shared = {"compile_inputs": compile_inputs} if compile_inputs is not None else {}
+            self.quoted_generated_headers = bool(shared) and quoted_headers
+            self._prepared_linker = self.verified_guest_linker()
+            try:
+                if self.env.get("SOTC_BUILD_PCH") == "0":
+                    self.prepare_stages(disc, None, **shared)
+                elif self.quoted_generated_headers:
+                    with self.shared_precompiled_headers() as (captures, final_header):
+                        self.prepare_stages(disc, captures, final_header, **shared)
+                else:
+                    with tempfile.TemporaryDirectory(dir=self.work, prefix=".pch-") as temporary:
+                        headers = Path(temporary)
+                        final_headers = headers / "final"
+                        final_headers.mkdir()
+                        self.prepare_stages(disc, PrecompiledHeader(headers), PrecompiledHeader(final_headers), **shared)
+            finally:
+                self._prepared_linker = None
             self.report_stage(STAGE_COUNT, tr("Verificando a compilação…"), 1.0)
             pending = stamp.with_suffix(".tmp")
             try:
@@ -840,16 +932,13 @@ class Pipeline:
             self.log_timing("total", started)
             return final
 
-    def prepare_stages(self, disc, precompiled, final_header=None, *, compile_inputs=None):
-        def stage_folder(name):
-            if compile_inputs is not None:
-                return managed_directory(self.work, name)
-            folder = self.work / name
-            folder.mkdir(exist_ok=True)
-            return folder
-
+    def generate_boot(self, disc, *, fresh):
         self.report_stage(1, tr("Lendo os arquivos do disco…"))
-        boot = stage_folder("boot")
+        if fresh:
+            boot = managed_directory(self.data, *self.work.relative_to(self.data).parts, "boot")
+        else:
+            boot = self.work / "boot"
+            boot.mkdir(exist_ok=True)
         symbols = self.work / "symbols.txt"
         self.helper("symbols",[disc / "KERNEL.XFF",symbols])
         disc_boot = disc / self.boot_name
@@ -859,8 +948,21 @@ class Pipeline:
         config = re.sub(r'^input = .*$', lambda _: "input = " + json.dumps(boot_path, ensure_ascii=False),
                         config, flags=re.M)
         (boot / "config.toml").write_text(config, encoding="utf-8")
+        self.generate(boot, 1, fresh=fresh)
+
+    def prepare_stages(self, disc, precompiled, final_header=None, *, compile_inputs=None):
+        def stage_folder(name):
+            if compile_inputs is not None:
+                return managed_directory(self.work, name)
+            folder = self.work / name
+            folder.mkdir(exist_ok=True)
+            return folder
+
         shared = {"compile_inputs": compile_inputs} if compile_inputs is not None else {}
-        executable = self.stage(boot, step=1, precompiled=precompiled, **shared)
+        boot = self.work / "boot"
+        executable = self.compile_generated(boot, step=1, precompiled=precompiled, **shared)
+        symbols = self.work / "symbols.txt"
+        disc_boot = disc / self.boot_name
         captures = []
         for step, module in enumerate(MODULES, 2):
             self.report_stage(step, tr("Carregando o módulo {name}…").format(name=module))

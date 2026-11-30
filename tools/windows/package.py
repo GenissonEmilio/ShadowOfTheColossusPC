@@ -16,6 +16,7 @@ PRODUCT = "ShadowOfTheColossusPC"
 PLATFORM = "windows-x86_64"
 UCRT_PACKAGE = "mingw-w64-ucrt-x86_64-"
 COMPILER_PACKAGES = ("gcc", "crt", "headers", "binutils", "winpthreads", "windows-default-manifest")
+LLD_EXECUTABLE = "toolchain/bin/ld.lld.exe"
 sys.path[:0] = [str(ROOT / "tools" / part) for part in ("desktop", "linux")]
 from compiler_manifest import enable_utf8
 from compile_inputs import guest_compile_inputs, guest_generator_metadata
@@ -161,13 +162,17 @@ def stage_compiler(build, prefix, root):
     resource = Path(run(clang, "-print-resource-dir").strip()).resolve()
     copy(clang, kit / "bin/clang++.exe")
     shutil.copytree(resource / "include", kit / "lib/clang" / resource.name / "include")
+    # Ship the linker from UCRT64 without bringing its development headers
+    # into the guest compilation search path.
+    lld = compiler / LLD_EXECUTABLE
+    copy(prefix / "bin" / lld.name, lld)
     for name in ("bin/g++.exe", "bin/as.exe", "bin/ld.exe", "bin/windres.exe",
                  "include/stdint.h", "lib/crt2.o", "lib/libstdc++.a"):
         if not (kit / name).is_file():
             raise FileNotFoundError(f"Toolchain file {name} was not staged")
-    # The GCC driver emits UTF-8 arguments. Its assembler and linker helpers
-    # must use the same code page when Windows turns those arguments into paths.
+    # Drivers and their assembler and linker helpers must agree on UTF-8 paths.
     tools = [kit / "bin" / name for name in ("g++.exe", "clang++.exe", "as.exe", "ld.exe")]
+    tools.append(lld)
     tools.extend(exactly_one(kit / "lib/gcc", name) for name in ("cc1plus.exe", "collect2.exe"))
     for executable in tools:
         try:
@@ -231,9 +236,12 @@ def stage_compiler(build, prefix, root):
                   for line in packages if line.startswith(UCRT_PACKAGE)) + "\n",
         encoding="utf-8",
     )
+    write_compiler_manifest(compiler, link_inputs)
 
+
+def write_compiler_manifest(compiler, link_inputs):
     # Launcher/python/GTK updates need not invalidate the recompiled game.
-    kit_packages = (*COMPILER_PACKAGES, "clang", "clang-libs", "llvm-libs", "ffmpeg")
+    kit_packages = (*COMPILER_PACKAGES, "clang", "clang-libs", "llvm-libs", "lld", "ffmpeg")
     versions = run("pacman", "-Q", *(UCRT_PACKAGE + name for name in kit_packages))
     fingerprint = hashlib.sha256(versions.encode("utf-8"))
     helpers = ("tools/desktop/pipeline.py", "tools/build_elf.py", "tools/elfmini.py",
@@ -243,12 +251,15 @@ def stage_compiler(build, prefix, root):
     for relative in ("bin/ps2_recomp.exe", "toolchain/bin/clang++.exe", "lib/utf8.o", *link_inputs,
                      *("source/" + helper for helper in helpers)):
         fingerprint.update(bytes.fromhex(sha256(compiler / relative)))
+    linker_digest = sha256(compiler / LLD_EXECUTABLE)
+    fingerprint.update(bytes.fromhex(linker_digest))
     compile_inputs = guest_compile_inputs(compiler)
     fingerprint.update(bytes.fromhex(compile_inputs))
     (compiler / "manifest.json").write_text(json.dumps({
         "build_id": fingerprint.hexdigest()[:24], "link_inputs": link_inputs,
         "guest_compile_inputs": compile_inputs,
         "guest_generator": guest_generator_metadata(compiler / "bin/ps2_recomp.exe"),
+        "guest_linker": {"driver": "clang-lld", "sha256": linker_digest},
     }) + "\n", encoding="utf-8")
 
 
