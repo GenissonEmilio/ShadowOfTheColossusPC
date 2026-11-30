@@ -25,8 +25,8 @@ LINUX = "linux-x86_64"
 WINDOWS = "windows-x86_64"
 
 
-def release(version, system, **flags):
-    suffix = "zip" if system == WINDOWS else "tar.gz"
+def release(version, system, *, appimage=False, **flags):
+    suffix = "AppImage" if appimage else "zip" if system == WINDOWS else "tar.gz"
     name = f"{updates.NAME}-{version}-{system}.{suffix}"
     tag = f"v{version}"
     url = f"https://github.com/{updates.REPOSITORY}/releases/download/{tag}/{name}"
@@ -164,6 +164,17 @@ class DownloadTests(unittest.TestCase):
 
 
 class UpdateTests(unittest.TestCase):
+    def test_appimage_check_selects_its_own_asset(self):
+        tarball = release("1.0.2", LINUX, draft=False, prerelease=False)
+        image = release("1.0.2", LINUX, appimage=True)
+        bundle = dict(tarball, assets=tarball["assets"] + image["assets"])
+        with (patch("updates.platform_id", return_value=LINUX),
+              patch("updates.https_context"),
+              patch("updates.github_metadata", return_value=bundle)):
+            self.assertTrue(updates.check_for_update("1.0.1", appimage=True).name.endswith(".AppImage"))
+            self.assertTrue(updates.check_for_update("1.0.1").name.endswith(".tar.gz"))
+        self.assertIsNone(updates.select_update([tarball], "1.0.1", LINUX, appimage=True))
+
     def test_linux_context_uses_system_bundle_and_respects_explicit_trust(self):
         with tempfile.TemporaryDirectory() as directory:
             bundle = Path(directory) / "ca-bundle.pem"

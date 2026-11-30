@@ -79,10 +79,48 @@ namespace ps2x::iop::detail
         m_streamIopCycle.store(kNoStreamTime, std::memory_order_relaxed);
         m_streamLastCycle = kNoStreamTime;
         m_streamSample = 0u;
+        resetDeviceClock();
         m_streamFramesMixed = m_streamFramesHeld = 0u;
         m_streamStatsTime = {};
         m_lastStreamSends = {};
         m_streamGain = 0;
+    }
+
+    void SoundMixer::resetDeviceClock()
+    {
+        // Reject a device buffer whose source reads span two guest timelines.
+        const bool partial = m_deviceClock.partial || m_deviceClock.requestedFrames != 0u;
+        m_deviceClock = {};
+        m_deviceClock.partial = partial;
+    }
+
+    void SoundMixer::recordDeviceRequest(size_t frames, Clock::time_point now)
+    {
+        auto &device = m_deviceClock;
+        if (device.requestedFrames == 0u)
+        {
+            if (now == Clock::time_point{})
+                now = Clock::now();
+            using SourceFrames = std::chrono::duration<int64_t, std::ratio<1, 48000>>;
+            const auto gap = now - device.started;
+            const bool continuous = device.previousFrames != 0u && gap >= Clock::duration::zero() &&
+                                    gap <= SourceFrames(device.previousFrames + kStreamLeadFrames);
+            device.continuousFrames = continuous ? device.previousFrames : 0u;
+            device.started = now;
+        }
+        constexpr size_t tooLarge = kMaxDeviceBurstFrames + 1u;
+        device.requestedFrames += std::min(frames, tooLarge - device.requestedFrames);
+    }
+
+    void SoundMixer::finishAudioDeviceBuffer()
+    {
+        if (!pullMode() || !guestStreamClock())
+            return;
+        auto lock = hold();
+        auto &device = m_deviceClock;
+        device.previousFrames = !device.partial && device.requestedFrames <= kMaxDeviceBurstFrames ? device.requestedFrames : 0u;
+        device.requestedFrames = device.continuousFrames = 0u;
+        device.partial = false;
     }
 
     void SoundMixer::setStreamVoices(int core, uint32_t mask, bool enabled)
@@ -105,19 +143,26 @@ namespace ps2x::iop::detail
         }
     }
 
-    uint32_t SoundMixer::streamBudget(uint32_t frames)
+    uint32_t SoundMixer::streamBudget(uint32_t frames, size_t continuousDeviceFrames)
     {
         const uint64_t cycle = m_streamIopCycle.load(std::memory_order_relaxed);
         if (cycle == kNoStreamTime)
             return 0;
         const uint64_t guestSample = cycle / CyclesPerSample;
         if (m_streamLastCycle == kNoStreamTime || cycle < m_streamLastCycle)
+        {
             m_streamSample = guestSample;
+            if (m_streamLastCycle != kNoStreamTime)
+            {
+                resetDeviceClock();
+                continuousDeviceFrames = 0u;
+            }
+        }
         m_streamLastCycle = cycle;
-        // Absorb callback bursts without letting stream completion run far
-        // ahead of the EE. Stale credit after a host audio pause is discarded.
-        m_streamSample = std::max(m_streamSample, guestSample > kStreamLeadFrames
-                                                  ? guestSample - kStreamLeadFrames : 0u);
+        // Retain earned credit from a continuous device period. The limit on
+        // running ahead of the guest clock stays independent of the device.
+        const uint64_t carry = std::max<uint64_t>(kStreamLeadFrames, continuousDeviceFrames);
+        m_streamSample = std::max(m_streamSample, guestSample > carry ? guestSample - carry : 0u);
         const uint64_t limit = guestSample + kStreamLeadFrames;
         const uint32_t available = static_cast<uint32_t>(std::min<uint64_t>(frames, limit - m_streamSample));
         m_streamSample += available;
@@ -698,19 +743,23 @@ namespace ps2x::iop::detail
         }
     }
 
-    size_t SoundMixer::readOutput(int16_t *destination, size_t frames)
+    size_t SoundMixer::readOutput(int16_t *destination, size_t frames, AudioDeviceTiming timing, Clock::time_point requestTime)
     {
         if (pullMode())
         {
             const bool guestClock = guestStreamClock();
             const bool trace = streamStats();
+            const bool trackDevice = guestClock && timing == AudioDeviceTiming::RetainBurstCredit;
             // A block at a time: the game thread's driver calls wait at most one block.
             for (size_t done = 0; done < frames;)
             {
                 const uint32_t n = static_cast<uint32_t>(std::min<size_t>(frames - done, kBlock));
                 auto lock = hold();
+                if (trackDevice && done == 0u)
+                    recordDeviceRequest(frames, requestTime);
                 const bool active = (m_streamVoices[0] | m_streamVoices[1]) != 0u;
-                const uint32_t streamFrames = guestClock && active ? streamBudget(n) : n;
+                const size_t carry = trackDevice ? m_deviceClock.continuousFrames : 0u;
+                const uint32_t streamFrames = guestClock && active ? streamBudget(n, carry) : n;
                 render(destination + done * 2u, n, streamFrames, guestClock && active);
                 pushOutput(destination + done * 2u, n);
                 done += n;

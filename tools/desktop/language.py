@@ -1,26 +1,20 @@
 """Launcher preferences and translations independent of the PS2 disc locale."""
 from functools import lru_cache
 import json
-import locale
 from pathlib import Path
 import sys
 
 
 LANGUAGES = {"pt": "Português", "en": "English", "es": "Español", "ja": "日本語"}
+DEFAULT_LANGUAGE = "en"
 PROMPTS = ("auto", "playstation", "xbox", "keyboard")
-active = "en"
+active = DEFAULT_LANGUAGE
 PREFERENCES = "launcher-preferences.json"
-
-
-def preferred_language():
-    system, _ = locale.getlocale()
-    language = system.split("_", 1)[0].lower() if system else "en"
-    return language if language in LANGUAGES else "en"
 
 
 def activate(language):
     global active
-    active = language if language in LANGUAGES else preferred_language()
+    active = language if language in LANGUAGES else DEFAULT_LANGUAGE
 
 
 def preferences(directory):
@@ -33,7 +27,7 @@ def preferences(directory):
     language = config.get("language")
     prompts = config.get("button_prompts")
     campaign = config.get("campaign_languages")
-    return {"language": language if isinstance(language, str) and language in LANGUAGES else preferred_language(),
+    return {"language": language if isinstance(language, str) and language in LANGUAGES else DEFAULT_LANGUAGE,
             "campaign_languages": campaign if isinstance(campaign, dict) else {},
             "button_prompts": prompts if prompts in PROMPTS else PROMPTS[0],
             "infinite_health": config.get("infinite_health") is True,

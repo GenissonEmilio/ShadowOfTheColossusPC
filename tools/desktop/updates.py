@@ -90,9 +90,14 @@ def https_context():
     return context
 
 
-def release_package(release, version, system, *, strict=False):
+def release_package(release, version, system, *, strict=False, appimage=False):
     label = ".".join(map(str, version))
-    extension = "zip" if system.startswith("windows") else "tar.gz"
+    if appimage:
+        if system != "linux-x86_64":
+            return None
+        extension = "AppImage"
+    else:
+        extension = "zip" if system.startswith("windows") else "tar.gz"
     name = f"{NAME}-{label}-{system}.{extension}"
     url = f"https://github.com/{REPOSITORY}/releases/download/{release['tag_name']}/{name}"
     assets = release.get("assets")
@@ -113,7 +118,7 @@ def release_package(release, version, system, *, strict=False):
     return None
 
 
-def select_update(releases, current, system):
+def select_update(releases, current, system, *, appimage=False):
     old = release_version(current)
     if not old or system not in ("linux-x86_64", "windows-x86_64"):
         return None
@@ -124,7 +129,7 @@ def select_update(releases, current, system):
         version = release_version(release.get("tag_name"))
         if not version or version <= old:
             continue
-        package = release_package(release, version, system)
+        package = release_package(release, version, system, appimage=appimage)
         if package:
             choices.append((version, package))
     return max(choices, default=(None, None), key=lambda choice: choice[0])[1]
@@ -151,7 +156,7 @@ def github_metadata(url, current, context, *, accept, hosts):
     return json.loads(data)
 
 
-def check_for_update(current):
+def check_for_update(current, *, appimage=False):
     system = platform_id()
     installed = release_version(current)
     if not system or not installed:
@@ -168,7 +173,7 @@ def check_for_update(current):
                 or not isinstance(latest.get("assets"), list)
                 or not all(isinstance(asset, dict) for asset in latest["assets"])):
             raise ValueError("Invalid GitHub update manifest")
-        package = release_package(latest, version, system, strict=True)
+        package = release_package(latest, version, system, strict=True, appimage=appimage)
         if version <= installed:
             return None
         if package:
@@ -177,7 +182,7 @@ def check_for_update(current):
                                accept="application/vnd.github+json", hosts=("api.github.com",))
     if not isinstance(releases, list):
         raise ValueError("Invalid GitHub release response")
-    return select_update(releases, current, system)
+    return select_update(releases, current, system, appimage=appimage)
 
 
 def download(update, destination, progress):

@@ -1403,6 +1403,7 @@ void VU1Interpreter::finishXgkick()
         traceZeroXyzPacket();
     if (m_gifCapture)
     {
+        recordRecVerifyKick();
         const uint8_t *packet = m_xgkick.packet.data();
         m_gifCapture->insert(m_gifCapture->end(), packet, packet + m_xgkick.totalBytes);
         if (m_gifCaptureOnly)
@@ -1444,12 +1445,7 @@ void VU1Interpreter::startXgkick(uint32_t qwordAddress)
 
 void VU1Interpreter::advanceOneCycle()
 {
-    ++m_cycle;
-    m_state.cycles = m_cycle;
-    // LSU commits become visible at the cycle boundary before PATH1 consumes
-    // its next qword from VU memory.
-    commitReadyPipelines();
-    progressXgkick();
+    stepPipelineCycle();
 }
 
 void VU1Interpreter::advanceTo(uint64_t targetCycle)
@@ -2179,7 +2175,18 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
     {
         static const bool verify = std::getenv("PS2X_VU1_REC_VERIFY") != nullptr;
         if (verify)
-            recVerify = beginRecVerify(vuCode, codeSize, vuData, dataSize, gs, memory, maxCycles);
+        {
+            static const unsigned long stride = [] {
+                const char *value = std::getenv("PS2X_VU1_REC_VERIFY_STRIDE");
+                return value ? std::max(1ul, std::strtoul(value, nullptr, 10)) : 1ul;
+            }();
+            static thread_local unsigned long untilVerify = 1;
+            if (--untilVerify == 0)
+            {
+                untilVerify = stride;
+                recVerify = beginRecVerify(vuCode, codeSize, vuData, dataSize, gs, memory, maxCycles);
+            }
+        }
         const int result = fn(*this, vuData, dataSize, gs, memory, budgetEnd);
         ps2_stats::vu1RecRuns.fetch_add(1, std::memory_order_relaxed);
         if (result == 2)

@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/desktop"))
-from language import PREFERENCES
+from language import PREFERENCES, preferences
 from graphics import Graphics
 from model import Library, atomic_json
 
@@ -33,6 +33,12 @@ class CampaignLanguageTests(unittest.TestCase):
     def save_languages(self, languages, interface="en"):
         atomic_json(self.library.directory / PREFERENCES,
                     {"language": interface, "campaign_languages": languages})
+
+    def test_new_profile_uses_english_and_saved_language_takes_priority(self):
+        with patch("locale.getlocale", return_value=("pt_BR", "UTF-8")):
+            self.assertEqual(preferences(self.library.directory)["language"], "en")
+            self.save_languages({}, interface="pt")
+            self.assertEqual(preferences(self.library.directory)["language"], "pt")
 
     def test_options_and_choice_are_specific_to_the_imported_edition(self):
         self.assertEqual(self.library.campaign_language_options(), {})

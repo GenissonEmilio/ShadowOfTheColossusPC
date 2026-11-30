@@ -728,6 +728,25 @@ namespace
     // Audio callbacks may still be draining the IOP's ring buffer at shutdown.
     std::atomic<ps2x::iop::IopSubsystem *> g_spu2AudioSource{nullptr};
     std::mutex g_stateAudioMutex;
+#ifdef PS2X_DESKTOP_VIDEO
+    bool g_burstCreditProcessorAttached = false;
+
+    bool useAudioBurstCredit()
+    {
+        static const bool enabled = [] {
+            const char *value = std::getenv("PS2X_AUDIO_STREAM_BURST_CREDIT");
+            return value && std::strcmp(value, "1") == 0;
+        }();
+        return enabled;
+    }
+
+    void finishAudioDeviceBuffer(void *, unsigned int)
+    {
+        std::lock_guard<std::mutex> stateLock(g_stateAudioMutex);
+        if (auto *iop = g_spu2AudioSource.load(std::memory_order_acquire))
+            iop->finishAudioDeviceBuffer();
+    }
+#endif
 }
 
 PS2Runtime::~PS2Runtime()
@@ -742,6 +761,13 @@ PS2Runtime::~PS2Runtime()
 #else
         if (IsAudioDeviceReady())
         {
+#ifdef PS2X_DESKTOP_VIDEO
+            if (g_burstCreditProcessorAttached)
+            {
+                DetachAudioMixedProcessor(finishAudioDeviceBuffer);
+                g_burstCreditProcessorAttached = false;
+            }
+#endif
             CloseAudioDevice();
             m_audioBackend.setAudioReady(false);
         }
@@ -1046,7 +1072,14 @@ namespace
         auto *out = static_cast<int16_t *>(buffer);
         size_t produced = 0;
         if (ps2x::iop::IopSubsystem *iop = g_spu2AudioSource.load(std::memory_order_acquire))
+        {
+#ifdef PS2X_DESKTOP_VIDEO
+            if (useAudioBurstCredit())
+                produced = iop->readAudio(out, frames, ps2x::iop::AudioDeviceTiming::RetainBurstCredit);
+            else
+#endif
             produced = iop->readAudio(out, frames);
+        }
         if (produced < frames)
             std::memset(out + produced * 2u, 0, (frames - produced) * 2u * sizeof(int16_t));
         const int volume = hostmenu::settings().volume.load(std::memory_order_relaxed);
@@ -1237,6 +1270,14 @@ bool PS2Runtime::initialize(const char *title)
             SetAudioStreamBufferSizeDefault(1024);
             spu2Stream = LoadAudioStream(48000, 16, 2);
             SetAudioStreamCallback(spu2Stream, spu2AudioCallback);
+#ifdef PS2X_DESKTOP_VIDEO
+            if (useAudioBurstCredit())
+            {
+                // Raylib invokes this after mixing all source reads for the device buffer.
+                AttachAudioMixedProcessor(finishAudioDeviceBuffer);
+                g_burstCreditProcessorAttached = true;
+            }
+#endif
             PlayAudioStream(spu2Stream);
         }
 #endif
@@ -3072,7 +3113,7 @@ void PS2Runtime::run()
                          static_cast<unsigned long long>(hostFrame.revision));
         return now;
     };
-    int videoFps = 0, generatedFps = 0;
+    int realFps = 0, generatedFps = 0;
 #endif
     std::function<void(const Texture2D &, uint32_t, uint32_t)> drawHostFrame = [&](const Texture2D &shown, uint32_t presentWidth, uint32_t presentHeight)
     {
@@ -3139,7 +3180,8 @@ void PS2Runtime::run()
 #ifdef PS2X_DESKTOP_VIDEO
                 const auto generated = presentation.generated - lastFpsPresentation.generated;
                 const auto displayed = presentation.shown() - lastFpsPresentation.shown();
-                videoFps = static_cast<int>(displayed / (now - fpsWindowStart) + 0.5);
+                const auto real = presentation.real - lastFpsPresentation.real;
+                realFps = static_cast<int>(real / (now - fpsWindowStart) + 0.5);
                 generatedFps = static_cast<int>(generated / (now - fpsWindowStart) + 0.5);
                 lastFpsPresentation = presentation;
                 sampledGameFrame |= displayed > 0;
@@ -3148,13 +3190,14 @@ void PS2Runtime::run()
             }
             if (sampledGameFrame && video.showFps.load(std::memory_order_relaxed))
             {
-                std::string fpsText = "game " + std::to_string(gameFps) + " fps";
 #ifdef PS2X_DESKTOP_VIDEO
-                fpsText += " | video " + std::to_string(videoFps) + " fps";
+                std::string fpsText = "new " + std::to_string(realFps) + " fps";
                 if (video.frameGeneration.load(std::memory_order_relaxed) && native_renderer::shown())
-                    fpsText += " (" + std::to_string(generatedFps) + " FG)";
+                    fpsText += " + " + std::to_string(generatedFps) + " FG";
+                fpsText += " | submit " + std::to_string(gameFps) + "/s";
 #else
-                fpsText += " | host " + std::to_string(GetFPS()) + " fps";
+                std::string fpsText = "game " + std::to_string(gameFps) + " fps | host " +
+                                      std::to_string(GetFPS()) + " fps";
 #endif
                 DrawRectangle(8, GetScreenHeight() - 30, MeasureText(fpsText.c_str(), 20) + 12, 26, Color{0, 0, 0, 160});
                 DrawText(fpsText.c_str(), 14, GetScreenHeight() - 27, 20, Color{120, 255, 120, 255});

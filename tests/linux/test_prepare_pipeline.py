@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/desktop"))
+from compile_inputs import guest_compile_inputs
 from pipeline import (GENERATED_HEADER_PREFIX_BYTES, MIB, PAL_BOOT, WINDOWS_CORE_RECORD, Pipeline, PrecompiledHeader,
                       build_workers, cgroup_memory_headroom, count_windows_cores, executable_name, managed_directory)
 
@@ -82,6 +83,23 @@ class PreparePipelineTests(unittest.TestCase):
             self.pipeline.env["CPATH"] = ""
             self.assertIsNone(self.pipeline.shared_compile_inputs())
             digest.assert_not_called()
+
+    def test_redirected_sdk_header_directory_disables_shared_cache(self):
+        pipeline = self.pipeline
+        include = pipeline.bundle / "toolchain/include"
+        include.mkdir(parents=True)
+        headers = include / "nested"
+        headers.mkdir()
+        header = headers / "value.h"
+        header.write_text("#define VALUE 1\n")
+        declared = guest_compile_inputs(pipeline.bundle)
+        pipeline.manifest["guest_compile_inputs"] = declared
+        self.assertEqual(pipeline.shared_compile_inputs(), declared)
+
+        external = headers.rename(include.parent / "external")
+        headers.symlink_to(external, target_is_directory=True)
+        header.write_text("#define VALUE 2\n")
+        self.assertIsNone(pipeline.shared_compile_inputs())
 
     def check_boot_verification(self, *, readable):
         pipeline = self.pipeline

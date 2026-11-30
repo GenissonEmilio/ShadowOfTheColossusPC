@@ -1243,7 +1243,10 @@ class Launcher:
             button = style(FocusButton(label=action), "secondary")
             button.connect("clicked", self.toggle_portable)
             row.pack_end(button, False, False, 0)
-            detail = tr("Disco importado, saves, configurações e cache ficam em data, ao lado do launcher. Cada perfil mantém seus próprios dados.")
+            if self.library.appimage:
+                detail = tr("Pasta no modo portátil") + ": " + str(self.library.portable_directory)
+            else:
+                detail = tr("Disco importado, saves, configurações e cache ficam em data, ao lado do launcher. Cada perfil mantém seus próprios dados.")
             if self.library.portable_error:
                 detail = tr("O launcher está usando o perfil anterior. Você pode tentar novamente em Configurações.")
         panel.pack_start(row, False, False, 0)
@@ -1324,7 +1327,10 @@ class Launcher:
 
         def worker():
             try:
-                result = check_for_update(VERSION)
+                if self.library.appimage:
+                    result = check_for_update(VERSION, appimage=True)
+                else:
+                    result = check_for_update(VERSION)
             except Exception as exc:
                 GLib.idle_add(self.update_checked, None, exc)
             else:
@@ -1348,7 +1354,8 @@ class Launcher:
         self.update = result
         if result:
             self.update_status_label.set_text(tr("Versão {version} disponível.").format(version=result.version))
-            self.update_button.set_label(tr("Atualizar para {version}").format(version=result.version))
+            action = "Baixar AppImage {version}" if self.library.appimage else "Atualizar para {version}"
+            self.update_button.set_label(tr(action).format(version=result.version))
             self.update_button.show()
         else:
             self.update_status_label.set_text(tr("O launcher já está atualizado."))
@@ -1363,6 +1370,17 @@ class Launcher:
             self.error(tr("Feche o jogo"), tr("Feche o jogo ou termine a preparação antes de atualizar."))
             return
         update = self.update
+        if self.library.appimage:
+            from desktop_services import open_url
+
+            def open_download():
+                try:
+                    open_url(update.url)
+                except OSError as exc:
+                    GLib.idle_add(self.error, tr("Não foi possível abrir o aplicativo padrão"), str(exc))
+
+            threading.Thread(target=open_download, daemon=True).start()
+            return
         self.busy = self.updating = True
         self.refresh_prepare_controls()
         self.navigate("home")
@@ -1675,7 +1693,7 @@ class Launcher:
     def game_started(self,process,error):
         self.busy=False; self.progress.hide()
         self.prepare_detail.hide()
-        if self.closing:
+        if self.closing and (not self.library.appimage or process is None):
             Gtk.main_quit(); return False
         if error:
             self.failed=True; self.choose_button.set_sensitive(True); self.play_button.set_sensitive(True)
@@ -1692,6 +1710,9 @@ class Launcher:
     def watch_game(self):
         code=self.process.poll()
         if code is None: return True
+        if self.closing:
+            Gtk.main_quit()
+            return False
         self.process=None; self.choose_button.set_sensitive(True)
         self.display_panel.set_sensitive(True); self.video_panel.set_sensitive(True)
         self.play_button.set_label(tr("▶   Iniciar jogo")); self.set_ready()
@@ -1840,7 +1861,7 @@ class Launcher:
         Gtk.main_quit(); return False
 
     def close(self,*_):
-        if self.busy:
+        if self.busy or (self.library.appimage and self.process):
             self.closing=True; self.window.hide(); return True
         Gtk.main_quit(); return False
 

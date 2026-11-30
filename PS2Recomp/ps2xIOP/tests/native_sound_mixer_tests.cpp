@@ -1,7 +1,9 @@
 #include "native/sound_mixer.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -11,11 +13,14 @@
 
 namespace
 {
+    using ps2x::iop::AudioDeviceTiming;
     using ps2x::iop::detail::SoundMixer;
+    using namespace std::chrono_literals;
     constexpr uint64_t kCycles = SoundMixer::CyclesPerSample;
     constexpr uint32_t kLead = 1024u;
     constexpr uint64_t kStart = 10000u * kCycles;
     constexpr int kMusic = 18, kEffect = 6;
+    constexpr auto kHostStart = SoundMixer::Clock::time_point{} + 1s;
 
     void expect(bool condition, const char *message)
     {
@@ -42,10 +47,24 @@ namespace
             mixer.setStreamVoices(0, 1u << kMusic, true);
         }
 
-        void pull(size_t frames)
+        void pull(size_t frames, AudioDeviceTiming timing = AudioDeviceTiming::Disabled,
+                  SoundMixer::Clock::time_point now = {})
         {
             std::vector<int16_t> stereo(frames * 2u);
-            expect(mixer.readOutput(stereo.data(), frames) == frames, "The callback must keep supplying frames");
+            expect(mixer.readOutput(stereo.data(), frames, timing, now) == frames, "The callback must keep supplying frames");
+        }
+
+        void pullBuffer(size_t frames, SoundMixer::Clock::time_point now,
+                        AudioDeviceTiming timing = AudioDeviceTiming::RetainBurstCredit)
+        {
+            // A device buffer can need several requests from the 48 kHz stream.
+            while (frames != 0u)
+            {
+                const auto request = std::min<size_t>(frames, 512u);
+                pull(request, timing, now);
+                frames -= request;
+            }
+            mixer.finishAudioDeviceBuffer();
         }
 
         SoundMixer mixer;
@@ -110,6 +129,116 @@ namespace
         paused.pull(kLead);
         expect(afterRewind > beforeRewind && paused.mixer.nextAddress(kMusic) == afterRewind,
                "A backwards clock must rebase without unlimited credit");
+    }
+
+    void testContinuousDeviceBurst()
+    {
+        Fixture regular, batched, baseline;
+        for (auto *fixture : {&regular, &batched, &baseline})
+            fixture->mixer.advanceTo(kStart);
+        regular.pullBuffer(1200u, kHostStart);
+        batched.pullBuffer(3600u, kHostStart);
+        baseline.pullBuffer(3600u, kHostStart, AudioDeviceTiming::Disabled);
+        expect(batched.mixer.nextAddress(kMusic) == baseline.mixer.nextAddress(kMusic),
+               "The first device buffer must keep the original lookahead");
+
+        for (unsigned period = 1; period <= 3; ++period)
+        {
+            for (unsigned chunk = 1; chunk <= 3; ++chunk)
+            {
+                const auto step = (period - 1u) * 3u + chunk;
+                regular.mixer.advanceTo(kStart + step * 1200u * kCycles);
+                regular.pullBuffer(1200u, kHostStart + step * 25ms);
+            }
+            const auto cycle = kStart + period * 3600u * kCycles;
+            const auto time = kHostStart + period * 75ms;
+            batched.mixer.advanceTo(cycle);
+            baseline.mixer.advanceTo(cycle);
+            batched.pullBuffer(3600u, time);
+            baseline.pullBuffer(3600u, time, AudioDeviceTiming::Disabled);
+            expect(batched.mixer.nextAddress(kMusic) == regular.mixer.nextAddress(kMusic),
+                   "Continuous device bursts must keep pace with regularly requested ADPCM");
+            expect(batched.mixer.nextAddress(kMusic) > baseline.mixer.nextAddress(kMusic),
+                   "The original bounded backlog must reproduce the growing cursor delay");
+            expect(batched.mixer.nextAddress(kEffect) == baseline.mixer.nextAddress(kEffect),
+                   "Retaining ADPCM credit must keep effects on the device clock");
+        }
+    }
+
+    void testDiscontinuousDeviceBurst()
+    {
+        constexpr auto burst = AudioDeviceTiming::RetainBurstCredit;
+        Fixture timed, baseline;
+        auto both = [&](uint64_t cycle, size_t frames, SoundMixer::Clock::time_point now) {
+            timed.mixer.advanceTo(cycle);
+            baseline.mixer.advanceTo(cycle);
+            timed.pullBuffer(frames, now);
+            baseline.pullBuffer(frames, now, AudioDeviceTiming::Disabled);
+        };
+        auto expectBounded = [&](const char *message) {
+            expect(timed.mixer.nextAddress(kMusic) == baseline.mixer.nextAddress(kMusic), message);
+        };
+        both(kStart, 3600u, kHostStart);
+        both(kStart + 48000u * kCycles, 3600u, kHostStart + 1s);
+        expectBounded("Stale credit must be discarded after a device pause");
+        const auto afterPause = timed.mixer.nextAddress(kMusic);
+        both(kStart + 48000u * kCycles, 3600u, kHostStart + 1075ms);
+        expect(timed.mixer.nextAddress(kMusic) == afterPause,
+               "Continuous callbacks cannot renew lookahead while the guest is stopped");
+
+        both(kStart, 3600u, kHostStart + 1150ms);
+        both(kStart + 3600u * kCycles, 3600u, kHostStart + 1225ms);
+        expectBounded("The buffer spanning a guest clock rewind cannot provide carry credit");
+
+        std::vector<uint8_t> snapshot;
+        std::string error;
+        expect(timed.mixer.captureState(snapshot, error), "Could not save the mixer state");
+        timed.pull(512u, burst, kHostStart + 1300ms);
+        expect(timed.mixer.restoreState(snapshot, error) && baseline.mixer.restoreState(snapshot, error),
+               "Could not restore the mixer state during a device buffer");
+        both(kStart, 3600u, kHostStart + 1300ms);
+        both(kStart + 3600u * kCycles, 3600u, kHostStart + 1375ms);
+        expectBounded("Only a complete source buffer after restore can supply carry credit");
+
+        both(kStart + 3600u * kCycles, 12001u, kHostStart + 2s);
+        both(kStart + 7200u * kCycles, 3600u, kHostStart + 2250ms);
+        expectBounded("A source buffer longer than a quarter-second cannot supply carry credit");
+    }
+
+    void testDeviceBurstLeavesPcmUnchanged()
+    {
+        Fixture timed, baseline;
+        std::array<uint8_t, 0x400> pcm;
+        pcm.fill(0x20u);
+        std::array<unsigned, 2> refills{};
+        auto setup = [&](SoundMixer &mixer, unsigned &refillCount) {
+            mixer.setRouting(1, 0xc0u);
+            mixer.setInputVolume(1, 0x7fffu, 0x7fffu);
+            mixer.setMasterVolume(1, 0x3fffu, 0x3fffu);
+            mixer.pushInputBlock(1, pcm.data());
+            mixer.pushInputBlock(1, pcm.data());
+            mixer.setInputRefill([&mixer, &pcm, &refillCount](int core) {
+                ++refillCount;
+                mixer.pushInputBlock(core, pcm.data());
+            });
+        };
+        setup(timed.mixer, refills[0]);
+        setup(baseline.mixer, refills[1]);
+        std::vector<int16_t> outTimed(3600u * 2u), outBaseline(3600u * 2u);
+        for (unsigned period = 0; period < 2; ++period)
+        {
+            const auto time = kHostStart + period * 75ms;
+            const auto cycle = kStart + period * 3600u * kCycles;
+            timed.mixer.advanceTo(cycle);
+            baseline.mixer.advanceTo(cycle);
+            timed.mixer.readOutput(outTimed.data(), 3600u, AudioDeviceTiming::RetainBurstCredit, time);
+            baseline.mixer.readOutput(outBaseline.data(), 3600u);
+            timed.mixer.finishAudioDeviceBuffer();
+            expect(outTimed[0] != 0 && outTimed == outBaseline && refills[0] > 0u && refills[0] == refills[1],
+                   "Retaining ADPCM credit must preserve PCM samples and refill timing");
+        }
+        expect(timed.mixer.nextAddress(kMusic) > baseline.mixer.nextAddress(kMusic),
+               "The PCM comparison must include output that used retained ADPCM credit");
     }
 
     void testStreamHoldEnvelope()
@@ -218,6 +347,9 @@ int main()
     {
         testLeadAndEffects();
         testBacklogAndClockRewind();
+        testContinuousDeviceBurst();
+        testDiscontinuousDeviceBurst();
+        testDeviceBurstLeavesPcmUnchanged();
         testStreamHoldEnvelope();
         testResetAndRestore();
         testRestoreWhileDevicePulls();

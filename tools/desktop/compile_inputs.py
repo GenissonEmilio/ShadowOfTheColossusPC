@@ -2,6 +2,9 @@
 
 import hashlib
 import json
+import os
+from pathlib import Path
+import stat
 
 
 INCLUDE_ROOTS = (
@@ -33,11 +36,36 @@ def guest_generator_metadata(executable):
     return {"header_layout": GUEST_HEADER_LAYOUT, "sha256": file_sha256(executable)}
 
 
+def input_tree(root):
+    """Enumerate a kit tree without silently skipping redirected or unreadable directories."""
+    try:
+        info = root.lstat()
+    except FileNotFoundError:
+        return  # Some search roots are meaningful only on one platform.
+
+    def check_directory(path, info):
+        if (not stat.S_ISDIR(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            raise ValueError(f"Unsupported guest compiler directory: {path}")
+
+    check_directory(root, info)
+    pending = [root]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                if entry.is_dir():
+                    check_directory(path, entry.stat(follow_symlinks=False))
+                    pending.append(path)
+                else:
+                    yield path
+
+
 def guest_compile_inputs(bundle):
-    source_paths = {path for root in INCLUDE_ROOTS for path in (bundle / "source" / root).rglob("*")}
+    source_paths = {path for root in INCLUDE_ROOTS for path in input_tree(bundle / "source" / root)}
     toolchain = bundle / "toolchain"
-    header_paths = {path for root in TOOLCHAIN_HEADERS for path in (toolchain / root).rglob("*")}
-    gcc_paths = {path for path in (toolchain / "lib/gcc").rglob("*")
+    header_paths = {path for root in TOOLCHAIN_HEADERS for path in input_tree(toolchain / root)}
+    gcc_paths = {path for path in input_tree(toolchain / "lib/gcc")
                  if path.suffix.lower() not in {".a", ".o", ".lib"}
                  and path.name not in {"collect2", "collect2.exe"}
                  and not path.name.startswith("liblto_plugin.so")}

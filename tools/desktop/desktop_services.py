@@ -34,9 +34,23 @@ def open_path(path):
     if os.name == "nt":
         os.startfile(path)
         return
+    errors = open_target(str(path), path.as_uri())
+    if errors is None:
+        return
+    detail = "\n".join(filter(None, errors))
+    raise OSError(tr("Não foi possível abrir o aplicativo padrão deste computador.\nO arquivo continua disponível em:\n{path}").format(path=path) + ("\n\n" + detail if detail else ""))
+
+
+def open_url(url):
+    errors = open_target(url, url)
+    if errors is not None:
+        raise OSError("\n".join((url, *filter(None, errors))))
+
+
+def open_target(target, uri):
     env = host_environment()
     errors = []
-    for program, arguments in (("xdg-open", [str(path)]), ("gio", ["open", path.as_uri()])):
+    for program, arguments in (("xdg-open", [target]), ("gio", ["open", uri])):
         executable = shutil.which(program, path=env.get("PATH", os.defpath))
         if not executable:
             continue
@@ -45,9 +59,8 @@ def open_path(path):
                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                     text=True, timeout=12, check=False)
             if result.returncode == 0:
-                return
+                return None
             errors.append(result.stderr.strip()[-500:])
         except (OSError, subprocess.TimeoutExpired) as exc:
             errors.append(str(exc))
-    detail = "\n".join(filter(None, errors))
-    raise OSError(tr("Não foi possível abrir o aplicativo padrão deste computador.\nO arquivo continua disponível em:\n{path}").format(path=path) + ("\n\n" + detail if detail else ""))
+    return errors

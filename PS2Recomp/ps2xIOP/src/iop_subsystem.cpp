@@ -207,7 +207,17 @@ namespace ps2x::iop
 
     size_t IopSubsystem::readAudio(int16_t *destination, size_t frames) noexcept
     {
-        return m_impl->emulator.readAudio(destination, frames);
+        return readAudio(destination, frames, AudioDeviceTiming::Disabled);
+    }
+
+    size_t IopSubsystem::readAudio(int16_t *destination, size_t frames, AudioDeviceTiming timing) noexcept
+    {
+        return m_impl->emulator.readAudio(destination, frames, timing);
+    }
+
+    void IopSubsystem::finishAudioDeviceBuffer() noexcept
+    {
+        m_impl->emulator.finishAudioDeviceBuffer();
     }
 
     RpcAbi IopSubsystem::selectRpcAbi(const RpcAbiRequest &request) const

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/iop/iop_types.h"
+
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -31,6 +33,7 @@ namespace ps2x::iop::detail
     class SoundMixer
     {
     public:
+        using Clock = std::chrono::steady_clock;
         static constexpr uint32_t RamBytes = 2u << 20u;
         static constexpr uint32_t CyclesPerSample = 768u; // IOP clock / 48 kHz
 
@@ -88,7 +91,9 @@ namespace ps2x::iop::detail
 
         void advanceTo(uint64_t iopCycle);
         // Interleaved stereo frames for the host audio device (any thread).
-        size_t readOutput(int16_t *destination, size_t frames);
+        size_t readOutput(int16_t *destination, size_t frames, AudioDeviceTiming timing = AudioDeviceTiming::Disabled,
+                          Clock::time_point requestTime = {});
+        void finishAudioDeviceBuffer();
         [[nodiscard]] static bool pullMode();
 
         // Persistent guest audio state; host output already queued is discarded on load.
@@ -152,6 +157,7 @@ namespace ps2x::iop::detail
         static constexpr uint32_t kBlock = 64u;
         static constexpr int32_t kStreamFadeFrames = 32;
         static constexpr uint64_t kStreamLeadFrames = 1024u;
+        static constexpr size_t kMaxDeviceBurstFrames = 12000u;
         static constexpr uint64_t kNoStreamTime = std::numeric_limits<uint64_t>::max();
 
         [[nodiscard]] static uint32_t toWords(uint32_t byteAddress) { return (byteAddress >> 1u) & (kRamWords - 1u); }
@@ -164,7 +170,9 @@ namespace ps2x::iop::detail
         void render(int16_t *destination, uint32_t frames, uint32_t streamFrames, bool guestClock = false);
         void pushOutput(const int16_t *frames, size_t count);
         void resetStreamClock();
-        uint32_t streamBudget(uint32_t frames);
+        void resetDeviceClock();
+        void recordDeviceRequest(size_t frames, Clock::time_point now);
+        uint32_t streamBudget(uint32_t frames, size_t continuousDeviceFrames);
         void reportStreamStats();
 
         mutable std::mutex m_lock;
@@ -183,6 +191,12 @@ namespace ps2x::iop::detail
         int32_t m_streamGain = 0;
         uint64_t m_streamFramesMixed = 0, m_streamFramesHeld = 0;
         std::chrono::steady_clock::time_point m_streamStatsTime{};
+        struct DeviceClock
+        {
+            Clock::time_point started{};
+            size_t requestedFrames = 0, previousFrames = 0, continuousFrames = 0;
+            bool partial = false;
+        } m_deviceClock;
 
         static constexpr size_t kRingFrames = 1u << 15u;
         std::vector<int16_t> m_ring;

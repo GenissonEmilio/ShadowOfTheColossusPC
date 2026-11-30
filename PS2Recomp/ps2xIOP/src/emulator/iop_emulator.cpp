@@ -862,9 +862,20 @@ namespace ps2x::iop::detail
 
     size_t IopEmulator::readAudio(int16_t *destination, size_t frames) noexcept
     {
+        return readAudio(destination, frames, AudioDeviceTiming::Disabled);
+    }
+
+    size_t IopEmulator::readAudio(int16_t *destination, size_t frames, AudioDeviceTiming timing) noexcept
+    {
         if (m_impl->sg2Loaded.load(std::memory_order_acquire))
-            return m_impl->sg2.mixer().readOutput(destination, frames);
+            return m_impl->sg2.mixer().readOutput(destination, frames, timing);
         return m_impl->memory.spu2().readOutput(destination, frames);
+    }
+
+    void IopEmulator::finishAudioDeviceBuffer() noexcept
+    {
+        if (m_impl->sg2Loaded.load(std::memory_order_acquire))
+            m_impl->sg2.mixer().finishAudioDeviceBuffer();
     }
 
     void IopEmulator::haltCpu() noexcept

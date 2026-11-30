@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 import zipfile
 
 from update_manifest import MAX_DOWNLOAD, NAME, REPOSITORY, VERSION
+from appimage import RUNTIME_MD5_OFFSET, RUNTIME_MD5_SIZE, RUNTIME_SHA256, RUNTIME_SIZE
 from campaign_locale import PATCH_SHA256, PATCH_SIZE
 
 
@@ -155,23 +156,51 @@ def read_tar_files(package, limits):
     return files
 
 
+def read_appimage_files(package, limits):
+    with package.open("rb") as stream:
+        runtime = bytearray(stream.read(RUNTIME_SIZE))
+        if len(runtime) == RUNTIME_SIZE:
+            runtime[RUNTIME_MD5_OFFSET:RUNTIME_MD5_OFFSET + RUNTIME_MD5_SIZE] = bytes(RUNTIME_MD5_SIZE)
+        if hashlib.sha256(runtime).hexdigest() != RUNTIME_SHA256 or stream.read(4) != b"hsqs":
+            raise StageError(f"Unexpected AppImage runtime or filesystem in {package.name}")
+    files = {}
+    for name, limit in limits.items():
+        with subprocess.Popen(
+            ["unsquashfs", "-cat", "-processors", "1", "-o", str(RUNTIME_SIZE),
+             str(package), name.removeprefix(f"{NAME}/")],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        ) as process:
+            content = process.stdout.read(limit + 1)
+            if len(content) > limit:
+                process.kill()
+            if process.wait() or not 0 < len(content) <= limit:
+                raise StageError(f"Invalid {name} in {package.name}")
+            files[name] = content
+    return files
+
+
 def package_paths(root):
     packages = []
     sidecars = []
     metadata = []
     expected_profile = json.loads((Path(__file__).resolve().parents[3] / "recomplauncher.json").read_bytes())
-    for platform, suffix in PLATFORMS.items():
-        directory = root / platform
-        package = directory / f"{NAME}-{VERSION}-{suffix}"
-        sidecar = package.with_name(package.name + ".sha256")
-        if set(directory.iterdir()) != {package, sidecar}:
+    linux_formats = (PLATFORMS["linux"], "linux-x86_64.AppImage")
+    for platform, formats in (("windows", (PLATFORMS["windows"],)), ("linux", linux_formats)):
+        expected = {f"{NAME}-{VERSION}-{suffix}{checksum}"
+                    for suffix in formats for checksum in ("", ".sha256")}
+        if {item.name for item in (root / platform).iterdir()} != expected:
             raise StageError(f"Unexpected files in the {platform} build artifact")
+    readers = (("windows", PLATFORMS["windows"], read_zip_files),
+               ("linux", linux_formats[0], read_tar_files),
+               ("linux", linux_formats[1], read_appimage_files))
+    for platform, suffix, read_files in readers:
+        package = root / platform / f"{NAME}-{VERSION}-{suffix}"
+        sidecar = package.with_name(package.name + ".sha256")
         for file, max_size in ((package, MAX_DOWNLOAD), (sidecar, 1024)):
             if file.is_symlink() or not file.is_file() or not 0 < file.stat().st_size <= max_size:
                 raise StageError(f"Invalid file in the {platform} build artifact: {file.name}")
         patch_path = PATCH_PATHS[platform]
         limits = {METADATA_PATH: MAX_RELEASE_METADATA, PROFILE_PATH: MAX_PROFILE_SIZE, patch_path: PATCH_SIZE}
-        read_files = read_zip_files if platform == "windows" else read_tar_files
         files = read_files(package, limits)
         if files.keys() != limits.keys():
             raise StageError(f"Missing release metadata, RecompLauncher profile or Brazilian Portuguese patch in {package.name}")
