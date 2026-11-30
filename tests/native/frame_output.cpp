@@ -1,4 +1,5 @@
 #include "native_backend.h"
+#include "runtime/ps2_stats.h"
 #include "../../PS2Recomp/ps2xRuntime/src/lib/desktop_frame_pacing.h"
 
 #include <cassert>
@@ -80,4 +81,29 @@ int main()
     assert(presentation.real == 3 && presentation.generated == 1 && presentation.repeated == 4);
     assert(presentation.shown() == 4);
     std::puts("PASS: midpoint holds and counts for real, generated, and repeated swaps");
+
+    ps2_stats::VBlankTelemetry telemetry;
+    std::atomic<uint64_t> tick{500};
+    auto previous = telemetry.sample(tick);
+    const auto sampleWindow = [&] {
+        const auto current = telemetry.sample(tick);
+        const auto elapsed = current.elapsedSince(previous);
+        previous = current;
+        return elapsed;
+    };
+    tick.store(800);
+    assert(sampleWindow() == 300);
+    telemetry.restore(tick, 3000);
+    assert(!sampleWindow());
+    tick.store(3299);
+    assert(sampleWindow() == 299);
+    telemetry.restore(tick, 100);
+    assert(!sampleWindow());
+    tick.store(400);
+    assert(sampleWindow() == 300);
+    telemetry.restore(tick, 8000);
+    telemetry.restore(tick, 400); // Rollback restores the original tick.
+    assert(!sampleWindow());
+    assert(sampleWindow() == 0); // A real pause has a valid zero rate.
+    std::puts("PASS: VBlank diagnostics exclude state loads and rollbacks");
 }

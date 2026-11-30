@@ -3354,7 +3354,9 @@ void PS2Runtime::run()
         const char *value = std::getenv("PS2X_AUDIO_STREAM_STATS");
         return value && std::atoi(value) != 0;
     }();
-    uint64_t lastStatsVBlank = m_memory.gs().vsyncTick.load(std::memory_order_relaxed);
+    ps2_stats::VBlankTelemetry::Sample lastStatsVBlank;
+    if (streamStatsEnabled)
+        lastStatsVBlank = ps2_stats::vblankTelemetry.sample(m_memory.gs().vsyncTick);
     double lastRealTime = -1.0;
     std::vector<double> realFrameGaps;
     struct DisplayTiming
@@ -3841,10 +3843,10 @@ void PS2Runtime::run()
                       << [this, statsWindow, &lastStatsVBlank] {
                           if (!streamStatsEnabled)
                               return std::string();
-                          const uint64_t current = m_memory.gs().vsyncTick.load(std::memory_order_relaxed);
-                          const uint64_t elapsed = current >= lastStatsVBlank ? current - lastStatsVBlank : 0u;
+                          const auto current = ps2_stats::vblankTelemetry.sample(m_memory.gs().vsyncTick);
+                          const auto elapsed = current.elapsedSince(lastStatsVBlank);
                           lastStatsVBlank = current;
-                          return " guestVBlankHz=" + std::to_string(elapsed / statsWindow);
+                          return elapsed ? " guestVBlankHz=" + std::to_string(*elapsed / statsWindow) : std::string();
                       }()
 #else
                       << " shownFps=" << gsFps

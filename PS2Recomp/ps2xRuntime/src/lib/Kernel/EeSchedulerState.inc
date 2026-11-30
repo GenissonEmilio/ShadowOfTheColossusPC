@@ -632,7 +632,7 @@ bool EeScheduler::restoreState(const std::vector<uint8_t> &bytes, std::string &e
         updateNextDeadline();
         m_debugPublishCountdown = 0u;
         m_snapshotWanted.store(true, std::memory_order_release);
-        m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
+        ps2_stats::vblankTelemetry.restore(m_runtime.memory().gs().vsyncTick, m_vsyncTick);
         ps2_stats::vblanks.store(m_vsyncTick, std::memory_order_relaxed);
         copyMainContextToRuntime();
     }
