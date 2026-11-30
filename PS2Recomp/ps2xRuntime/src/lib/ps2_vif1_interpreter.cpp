@@ -965,22 +965,22 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
             {
                 const uint8_t *srcBase = data + pos;
                 uint32_t srcIndex = 0u;
-                const uint32_t cycleSkip = cl > wl ? cl - wl : 0u;
-                uint32_t destVec = vuAddr;
-                uint32_t nextCyclePos = 0u;
                 for (uint32_t writeIndex = 0; writeIndex < writeVectorCount; ++writeIndex)
                 {
-                    const uint32_t cyclePos = nextCyclePos;
-                    const bool sourceAvailable = cyclePos < cl;
-                    const uint32_t destOff = destVec * 16u;
-                    ++destVec;
-                    if (++nextCyclePos == wl)
-                    {
-                        nextCyclePos = 0u;
-                        destVec += cycleSkip;
-                    }
-                    destVec &= 0x3FFu;
+                    const uint32_t cyclePos = writeIndex % wl;
+                    const bool sourceAvailable = (cl >= wl) || (cyclePos < cl);
 
+                    uint32_t destVec = 0;
+                    if (cl >= wl)
+                    {
+                        destVec = (vuAddr + (writeIndex / wl) * cl + cyclePos) & 0x3FFu;
+                    }
+                    else
+                    {
+                        destVec = (vuAddr + writeIndex) & 0x3FFu;
+                    }
+
+                    uint32_t destOff = destVec * 16u;
                     if (destOff + 16u > PS2_VU1_DATA_SIZE)
                     {
                         if (sourceAvailable && srcIndex < sourceVectorCount)
