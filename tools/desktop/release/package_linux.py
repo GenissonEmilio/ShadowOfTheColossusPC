@@ -41,7 +41,7 @@ Personalize todas as atribuições, sensibilidade e inversão na aba Controles.
 F1/F5/F8/F9/F11 são reservados. Alterações de perfil valem na próxima abertura do jogo.
 F5: salvar estado rápido. F8: carregar estado rápido.
 F1 > Estados: slot rápido e cinco slots manuais, com data, tamanho e exclusão.
-Estados exigem o mesmo runtime e disco. Aguarde o fim de vídeos/carregamentos.
+Os estados salvos continuam compatíveis após atualizações do aplicativo para a mesma edição do jogo. Aguarde o fim de vídeos/carregamentos.
 Continuar salvando nos altares permite transferir progresso entre versões.
 Carregar estado não substitui o cartão real; cartão alterado bloqueia o load.
 Controle USB/Bluetooth também funciona junto com teclado e mouse.

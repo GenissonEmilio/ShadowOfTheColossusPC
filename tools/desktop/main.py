@@ -1730,7 +1730,7 @@ class Launcher:
         if SAVE_STATES_AVAILABLE and not self.library.is_pal:
             panel.pack_start(label(tr("Estados rápidos: F5 salva e F8 carrega durante o jogo.\n"
                                    "No menu F1 → Estados, escolha o slot rápido ou um dos cinco slots manuais.\n"
-                                   "Estados exigem a mesma versão do runtime e do disco. Continue salvando também nos altares."), "muted", wrap=True), False, False, 0)
+                                   "Os estados salvos continuam compatíveis após atualizações do aplicativo para a mesma edição do jogo. Continue salvando também nos altares."), "muted", wrap=True), False, False, 0)
             states_folder = Gtk.Button(label=tr("Abrir pasta dos estados ↗"))
             def open_states_folder(*_):
                 try:
