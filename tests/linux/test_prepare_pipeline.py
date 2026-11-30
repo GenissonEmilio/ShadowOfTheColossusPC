@@ -13,7 +13,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/desktop"))
 from compile_inputs import guest_compile_inputs
-from pipeline import (GENERATED_HEADER_PREFIX_BYTES, MIB, PAL_BOOT, WINDOWS_CORE_RECORD, Pipeline, PrecompiledHeader,
+from pal_vu1 import UnsupportedManager, hash_image, recipes, verified_images
+from pipeline import (GENERATED_HEADER_PREFIX_BYTES, MIB, PAL_BOOT, PAL_VU1_AOT_MODE,
+                      WINDOWS_CORE_RECORD, Pipeline, PrecompiledHeader,
                       build_workers, cgroup_memory_headroom, count_windows_cores, executable_name, managed_directory)
 
 
@@ -83,6 +85,129 @@ class PreparePipelineTests(unittest.TestCase):
             self.pipeline.env["CPATH"] = ""
             self.assertIsNone(self.pipeline.shared_compile_inputs())
             digest.assert_not_called()
+
+    def test_pal_recipe_rejects_unknown_manager_and_checks_reconstructed_images(self):
+        manager = self.pipeline.data / "MANAGER.XFF"
+        manager.write_bytes(bytes(4))
+        with self.assertRaises(UnsupportedManager):
+            verified_images(manager)
+        with patch("pal_vu1.MANAGER_SHA256", hashlib.sha256(manager.read_bytes()).hexdigest()):
+            with self.assertRaisesRegex(ValueError, "Unexpected PAL MANAGER"):
+                verified_images(manager)
+            expected_hash = hash_image(bytes(0x4000))
+            with patch("pal_vu1.recipes", [(expected_hash, [(0, 0, 4)], "0000")]):
+                self.assertEqual(verified_images(manager), [(expected_hash, bytes(0x4000), "0000")])
+            with patch("pal_vu1.recipes", [("0" * 16, [(0, 0, 4)], "0000")]):
+                with self.assertRaisesRegex(ValueError, "does not match"):
+                    verified_images(manager)
+
+    @unittest.skipUnless(sys.platform == "linux", "PAL AOT is available in the Linux kit")
+    def test_pal_aot_reuses_guest_batches_and_links_only_four_units(self):
+        previous = self.pipeline
+        pipeline = self.pipeline = Pipeline(previous.program, previous.data, previous.env, boot_name=PAL_BOOT)
+        pipeline.manifest["pal_vu1_aot"] = 1
+        pipeline.env["SOTC_BUILD_PCH"] = "0"
+        disc = pipeline.data / "disc:fixture"
+        disc.mkdir()
+        (disc / "MANAGER.XFF").write_bytes(b"unsupported fixture")
+        pipeline.run = self.run_fixture
+        folder = self.stage("gamecore")
+        pipeline.compile(folder)
+        game = folder / executable_name("game")
+        game.write_bytes(b"interpreter")
+        stamp = pipeline.work / "complete.json"
+        stamp.write_text(json.dumps({"compiler": pipeline.compiler, "sha256": hashlib.sha256(b"interpreter").hexdigest()}))
+        self.commands.clear()
+
+        # Unknown discs keep using the previous interpreter cache.
+        with patch.object(pipeline, "prepare_stages") as stages:
+            self.assertEqual(pipeline.prepare(disc), game)
+            stages.assert_not_called()
+
+        images = [(name, bytes(0x4000), entries) for name, _, entries in recipes]
+        generator = pipeline.work / "manager" / executable_name("game")
+        workspaces = []
+
+        def run(args, cwd=None, env=None, *, timeout=None):
+            if timeout is None:
+                if "-c" not in args:
+                    self.assertEqual(game.read_bytes(), b"interpreter")
+                    Path(args[-1]).write_bytes(b"compiled VU1")
+                self.run_fixture(args, cwd, env)
+                return
+            self.assertEqual(args, [generator, disc / PAL_BOOT])
+            self.assertEqual(env["PS2X_VU1_GEN"], "images:sources")
+            self.assertEqual(env["PS2X_VU1_GEN_KEEP_FLAGS"], "1")
+            self.assertEqual(len(list((cwd / "images").iterdir())), 8)
+            for name, _, _ in images:
+                (cwd / "sources" / f"vu1rec_{name}.cpp").write_text("// fixture")
+            (cwd / "sources/vu1fast_fixture.cpp").touch()
+            workspaces.append(cwd)
+
+        def stage(stage_folder, *, step, precompiled, vu1_objects=()):
+            if step < 4:
+                self.assertFalse(vu1_objects)
+                return stage_folder / executable_name("game")
+            self.assertEqual(stage_folder, folder)
+            return pipeline.compile(folder, vu1_objects=vu1_objects)
+
+        with (patch("pipeline.verified_images", return_value=images),
+              patch.object(pipeline, "run", side_effect=run),
+              patch.object(pipeline, "generate_boot") as generate_boot,
+              patch.object(pipeline, "compile_generated"),
+              patch.object(pipeline, "capture", return_value=pipeline.work / "capture.bin"),
+              patch.object(pipeline, "helper"),
+              patch.object(pipeline, "stage", side_effect=stage)):
+            self.assertEqual(pipeline.prepare(disc), game)
+            self.assertEqual(pipeline.prepare(disc), game)
+            generate_boot.assert_called_once()
+        self.assertEqual(json.loads(stamp.read_text())["pal_vu1_mode"], PAL_VU1_AOT_MODE)
+        self.assertEqual(game.read_bytes(), b"compiled VU1")
+        self.assertEqual(len(self.commands), 4)
+        self.assertTrue(all("-O3" in args and "-DPS2X_VU1_TRUST_FPU=1" not in args for args in self.commands))
+        linked_objects = [Path(arg).name for arg in self.link_command if str(arg).endswith(".o")]
+        self.assertEqual(linked_objects, ["batch-0000.o", "batch-0001.o", *[f"vu1rec_{name}.o" for name, _, _ in images]])
+        self.assertTrue(all(not workspace.exists() for workspace in workspaces))
+
+    @unittest.skipUnless(sys.platform == "linux", "PAL AOT is available in the Linux kit")
+    def test_pal_aot_failure_caches_the_interpreter_fallback(self):
+        previous = self.pipeline
+        pipeline = Pipeline(previous.program, previous.data, previous.env, boot_name=PAL_BOOT)
+        pipeline.manifest["pal_vu1_aot"] = 1
+        pipeline.env["SOTC_BUILD_PCH"] = "0"
+        disc = pipeline.data / "disc"
+        images = [(name, bytes(0x4000), entries) for name, _, entries in recipes]
+        final = pipeline.work / "gamecore" / executable_name("game")
+        workspaces = []
+
+        def run(args, cwd=None, env=None, *, timeout=None):
+            if timeout is None:
+                raise subprocess.CalledProcessError(1, args)
+            workspaces.append(cwd)
+            for name, _, _ in images:
+                (cwd / "sources" / f"vu1rec_{name}.cpp").write_text("// fixture")
+
+        def stage(folder, *, step, precompiled, vu1_objects=()):
+            self.assertFalse(vu1_objects)
+            game = folder / executable_name("game")
+            game.write_bytes(b"interpreter")
+            return game
+
+        with (patch("pipeline.verified_images", return_value=images),
+              patch.object(pipeline, "run", side_effect=run),
+              patch.object(pipeline, "generate_boot") as generate_boot,
+              patch.object(pipeline, "compile_generated"),
+              patch.object(pipeline, "capture", return_value=pipeline.work / "capture.bin"),
+              patch.object(pipeline, "helper"),
+              patch.object(pipeline, "stage", side_effect=stage)):
+            self.assertEqual(pipeline.prepare(disc), final)
+            self.assertEqual(pipeline.prepare(disc), final)
+            generate_boot.assert_called_once()
+        stamp = json.loads((pipeline.work / "complete.json").read_text())
+        self.assertEqual(stamp["pal_vu1_mode"], "interpreter")
+        self.assertEqual(stamp["pal_vu1_requested_mode"], PAL_VU1_AOT_MODE)
+        self.assertIn("pal-vu1-fallback mode=interpreter", pipeline.log.read_text(encoding="utf-8"))
+        self.assertTrue(all(not workspace.exists() for workspace in workspaces))
 
     def test_redirected_sdk_header_directory_disables_shared_cache(self):
         pipeline = self.pipeline

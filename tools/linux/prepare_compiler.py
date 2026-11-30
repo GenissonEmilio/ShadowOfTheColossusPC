@@ -138,5 +138,6 @@ for doc in Path('/usr/share/doc').iterdir():
     'build_id': compiler_key(OUT), 'link_inputs': link_inputs,
     'guest_compile_inputs': guest_compile_inputs(OUT),
     'guest_generator': guest_generator_metadata(OUT / 'bin/ps2_recomp'),
+    'pal_vu1_aot': 1,
 }, indent=2)+'\n')
 print('Compiler staged:',OUT,flush=True)

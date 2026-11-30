@@ -2,6 +2,7 @@
 from __future__ import annotations
 from compile_inputs import GUEST_HEADER_LAYOUT, INCLUDE_ROOTS, file_sha256, guest_compile_inputs
 from language import translate as tr
+from pal_vu1 import UnsupportedManager, verified_images, write_images
 import concurrent.futures
 from contextlib import contextmanager
 import errno
@@ -24,6 +25,7 @@ import threading
 BOOT = "SCUS_974.72"
 PAL_BOOT = "SCES_533.26"
 BOOT_CONFIGS = {BOOT: "scus", PAL_BOOT: "sces"}
+PAL_VU1_AOT_MODE = "aot-conservative-v1"
 MODULES = ("KERNEL", "MANAGER", "GAMECORE")
 STAGE_COUNT = 1 + len(MODULES)
 WINDOWS = os.name == "nt"
@@ -440,10 +442,11 @@ class Pipeline:
         self.work.mkdir(parents=True, exist_ok=True)
         self.log = self.data / "last-prepare.log"
 
-    def run(self, args, cwd=None, env=None):
+    def run(self, args, cwd=None, env=None, *, timeout=None):
         with self.log.open("a") as stream:
             subprocess.run(list(map(str,args)), cwd=cwd or self.work, env=env or self.env,
-                           stdout=stream, stderr=subprocess.STDOUT, creationflags=PROCESS_FLAGS, check=True)
+                           stdout=stream, stderr=subprocess.STDOUT, creationflags=PROCESS_FLAGS,
+                           check=True, timeout=timeout)
 
     def log_timing(self, phase, started, *, timings=None, **fields):
         details = "".join(f" {name}={value}" for name, value in fields.items())
@@ -554,25 +557,8 @@ class Pipeline:
         title = tr("Etapa {step}/{stages} · {name}").format(step=step, stages=STAGE_COUNT, name=name)
         self.progress(PreparationProgress(title, detail, (step - 1 + fraction) / STAGE_COUNT))
 
-    def compile(self, directory, *, step=None, precompiled=None, capture=False,
-                compile_directory=None, compile_inputs=None):
-        shared = compile_directory is not None
-        generated = (compile_directory if shared else directory) / "output"
-        # Keep the directory entries so Windows can use the sizes returned by
-        # FindFirstFile instead of issuing another lookup for each source.
-        try:
-            with os.scandir(generated) as entries:
-                sources = {entry.name: entry for entry in entries if fnmatch.fnmatch(entry.name, "*.cpp")}
-        except (FileNotFoundError, NotADirectoryError, PermissionError):
-            sources = {}
-        cpp = sorted(generated / name for name in sources)
-        if not cpp:
-            raise ValueError(tr("O recompilador não produziu código."))
+    def compiler_flags(self, includes, *, optimization):
         tc = self.bundle / "toolchain"
-        local_headers = shared and self.quoted_generated_headers and has_local_generated_headers(generated)
-        includes = [self.source / path for path in INCLUDE_ROOTS]
-        if not local_headers:
-            includes.insert(0, generated)
         compiler = tc / "bin" / executable_name("g++")
         use_clang = self.use_clang
         link_flags = [str(compiler)]
@@ -598,9 +584,33 @@ class Pipeline:
                          "-isystem", str(cxx.parent / "backward"), "-idirafter", str(tc / "include")]
             else:
                 flags[0] = str(self.clang)
-        flags += ["-std=c++20", "-O0" if capture else "-O2", "-DNDEBUG", "-msse4.1", "-fno-strict-aliasing",
+        flags += ["-std=c++20", optimization, "-DNDEBUG", "-msse4.1", "-fno-strict-aliasing",
                   *["-I"+str(p) for p in includes],
-                  "-DPS2_RUNTIME_LOGS=1", "-DPS2X_ENABLE_IOP_RPC_TRACE=0", "-DPS2X_VU1_TRUST_FPU=1"]
+                  "-DPS2_RUNTIME_LOGS=1", "-DPS2X_ENABLE_IOP_RPC_TRACE=0"]
+        return link_flags, flags
+
+    def compile(self, directory, *, step=None, precompiled=None, capture=False,
+                compile_directory=None, compile_inputs=None, vu1_objects=()):
+        shared = compile_directory is not None
+        generated = (compile_directory if shared else directory) / "output"
+        # Keep the directory entries so Windows can use the sizes returned by
+        # FindFirstFile instead of issuing another lookup for each source.
+        try:
+            with os.scandir(generated) as entries:
+                sources = {entry.name: entry for entry in entries if fnmatch.fnmatch(entry.name, "*.cpp")}
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            sources = {}
+        cpp = sorted(generated / name for name in sources)
+        if not cpp:
+            raise ValueError(tr("O recompilador não produziu código."))
+        tc = self.bundle / "toolchain"
+        local_headers = shared and self.quoted_generated_headers and has_local_generated_headers(generated)
+        includes = [self.source / path for path in INCLUDE_ROOTS]
+        if not local_headers:
+            includes.insert(0, generated)
+        link_flags, flags = self.compiler_flags(includes, optimization="-O0" if capture else "-O2")
+        flags.append("-DPS2X_VU1_TRUST_FPU=1")
+        use_clang = self.use_clang
         environment = self.compiler_env()
         if shared:
             flags.append("-Werror=date-time")
@@ -750,6 +760,7 @@ class Pipeline:
                         compiler=self.compiler, optimization="O0" if capture else "O2")
         self.report_stage(step, tr("Montando o executável…"), len(batches) / (len(batches) + 1))
         executable = directory / executable_name("game")
+        target = vu1_objects[0].parent / executable.name if vu1_objects else executable
         libs = [self.bundle / p for p in self.manifest["link_inputs"]]
         if WINDOWS:
             link = [self.bundle / "lib/utf8.o", "-Wl,--stack,8388608",
@@ -759,7 +770,7 @@ class Pipeline:
             link = ["-Wl,-rpath-link,"+str(self.bundle / "lib"),
                     "-Wl,-rpath-link,"+str(tc / "sysroot/usr/lib/x86_64-linux-gnu"),
                     "-Wl,-rpath-link,"+str(tc / "lib"), "-ldl", "-lm"]
-        inputs = [*result, "-Wl,--whole-archive", libs[0], "-Wl,--no-whole-archive",
+        inputs = [*result, *vu1_objects, "-Wl,--whole-archive", libs[0], "-Wl,--no-whole-archive",
                   "-Wl,--start-group", *libs[1:], "-Wl,--end-group"]
         if WINDOWS:
             # CreateProcessW limits a single command line to 32767 characters.
@@ -776,7 +787,9 @@ class Pipeline:
                           "-stdlib=libstdc++", "--rtlib=libgcc", "--unwindlib=libgcc", "-fuse-ld=lld",
                           "--ld-path=" + lld.as_posix(), *link_flags[1:], f"-Wl,--threads={workers}"]
         self.run([*link_flags, *inputs, "-static-libstdc++", "-static-libgcc",
-                  *link, "-pthread", "-o", executable], env=environment)
+                  *link, "-pthread", "-o", target], env=environment)
+        if vu1_objects:
+            target.replace(executable)
         self.log_timing("link", started, stage=directory.name, linker=linker)
         return executable
 
@@ -792,9 +805,9 @@ class Pipeline:
             raise ValueError(tr("O recompilador não produziu código."))
         self.log_timing("generate", started, stage=folder.name)
 
-    def compile_generated(self, folder, *, step, precompiled=None, compile_inputs=None):
+    def compile_generated(self, folder, *, step, precompiled=None, compile_inputs=None, **options):
         if compile_inputs is None:
-            return self.compile(folder, step=step, precompiled=precompiled, capture=step < STAGE_COUNT)
+            return self.compile(folder, step=step, precompiled=precompiled, capture=step < STAGE_COUNT, **options)
 
         # Publish only after verification. The compiler must see the same paths
         # across kits, including for __FILE__.
@@ -810,17 +823,18 @@ class Pipeline:
             fresh_output.replace(shared_output)
         try:
             return self.compile(folder, step=step, precompiled=precompiled, capture=step < STAGE_COUNT,
-                                compile_directory=compile_directory, compile_inputs=compile_inputs)
+                                compile_directory=compile_directory, compile_inputs=compile_inputs, **options)
         finally:
             if precompiled is not None:
                 for name in (".generated-prefix.hpp", ".generated-prefix.pch", ".generated-prefix.hpp.gch"):
                     (shared_output / name).unlink(missing_ok=True)
 
-    def stage(self, folder, *, step, precompiled=None, compile_inputs=None):
+    def stage(self, folder, *, step, precompiled=None, compile_inputs=None, **options):
         if compile_inputs is not None:
             folder = self.managed_stage(folder)
         self.generate(folder, step, fresh=compile_inputs is not None)
-        return self.compile_generated(folder, step=step, precompiled=precompiled, compile_inputs=compile_inputs)
+        return self.compile_generated(folder, step=step, precompiled=precompiled, compile_inputs=compile_inputs,
+                                      **options)
 
     def capture(self, executable, disc, name):
         output = self.work / "captures" / (name.lower()+".bin")
@@ -866,6 +880,14 @@ class Pipeline:
     def prepare(self, disc):
         disc = Path(disc).resolve()
         with build_lock(self.data / ".build.lock"):
+            pal_vu1 = self.boot_name == PAL_BOOT and sys.platform == "linux" and self.manifest.get("pal_vu1_aot") == 1
+            images = ()
+            if pal_vu1:
+                try:
+                    images = verified_images(disc / "MANAGER.XFF")
+                except (OSError, UnsupportedManager):
+                    pass
+            mode = PAL_VU1_AOT_MODE if images else "interpreter"
             final = self.work / "gamecore" / executable_name("game")
             stamp = self.work / "complete.json"
             if final.is_file() and stamp.is_file():
@@ -877,10 +899,15 @@ class Pipeline:
                 # the digest and, optionally, the kit ID.
                 if (isinstance(manifest, dict) and manifest.get("build_id", self.build_id) == self.build_id
                         and manifest.get("compiler", "clang") == self.compiler
+                        and (not pal_vu1 or manifest.get(
+                            "pal_vu1_requested_mode", manifest.get("pal_vu1_mode", "interpreter")) == mode)
                         and manifest.get("sha256") == hashlib.sha256(final.read_bytes()).hexdigest()):
                     self.progress(tr("Compilação já pronta. Reutilizando o cache…"))
                     return final
             self.log.write_text("Local static recompilation — "+self.build_id+"\n", encoding="utf-8")
+            if pal_vu1:
+                with self.log.open("a", encoding="utf-8") as stream:
+                    print(f"[prepare] pal-vu1-mode {mode}", file=stream)
             started = time.monotonic()
             compile_inputs = None
             quoted_headers = False
@@ -904,28 +931,35 @@ class Pipeline:
                             stream.writelines(timings)
             else:
                 self.generate_boot(disc, fresh=False)
-            shared = {"compile_inputs": compile_inputs} if compile_inputs is not None else {}
-            self.quoted_generated_headers = bool(shared) and quoted_headers
+            stage_options = {"compile_inputs": compile_inputs} if compile_inputs is not None else {}
+            if images:
+                stage_options["vu1_images"] = images
+            self.quoted_generated_headers = compile_inputs is not None and quoted_headers
             self._prepared_linker = self.verified_guest_linker()
             try:
                 if self.env.get("SOTC_BUILD_PCH") == "0":
-                    self.prepare_stages(disc, None, **shared)
+                    prepared_aot = self.prepare_stages(disc, None, **stage_options)
                 elif self.quoted_generated_headers:
                     with self.shared_precompiled_headers() as (captures, final_header):
-                        self.prepare_stages(disc, captures, final_header, **shared)
+                        prepared_aot = self.prepare_stages(disc, captures, final_header, **stage_options)
                 else:
                     with tempfile.TemporaryDirectory(dir=self.work, prefix=".pch-") as temporary:
                         headers = Path(temporary)
                         final_headers = headers / "final"
                         final_headers.mkdir()
-                        self.prepare_stages(disc, PrecompiledHeader(headers), PrecompiledHeader(final_headers), **shared)
+                        prepared_aot = self.prepare_stages(disc, PrecompiledHeader(headers),
+                                                           PrecompiledHeader(final_headers), **stage_options)
             finally:
                 self._prepared_linker = None
             self.report_stage(STAGE_COUNT, tr("Verificando a compilação…"), 1.0)
             pending = stamp.with_suffix(".tmp")
             try:
-                pending.write_text(json.dumps({"build_id": self.build_id, "compiler": self.compiler,
-                                               "sha256": hashlib.sha256(final.read_bytes()).hexdigest()}) + "\n")
+                manifest = {"build_id": self.build_id, "compiler": self.compiler,
+                            "sha256": hashlib.sha256(final.read_bytes()).hexdigest()}
+                if pal_vu1:
+                    manifest["pal_vu1_mode"] = PAL_VU1_AOT_MODE if prepared_aot else "interpreter"
+                    manifest["pal_vu1_requested_mode"] = mode
+                pending.write_text(json.dumps(manifest) + "\n")
                 pending.replace(stamp)
             finally:
                 pending.unlink(missing_ok=True)
@@ -950,7 +984,42 @@ class Pipeline:
         (boot / "config.toml").write_text(config, encoding="utf-8")
         self.generate(boot, 1, fresh=fresh)
 
-    def prepare_stages(self, disc, precompiled, final_header=None, *, compile_inputs=None):
+    @contextmanager
+    def pal_vu1_objects(self, executable, disc_boot, images):
+        with tempfile.TemporaryDirectory(dir=self.work, prefix=".pal-vu1-") as temporary:
+            workspace = Path(temporary)
+            objects = []
+            try:
+                write_images(images, workspace / "images")
+                output = workspace / "sources"
+                output.mkdir()
+                started = time.monotonic()
+                env = dict(self.env, PS2X_VU1_GEN="images:sources", PS2X_VU1_GEN_KEEP_FLAGS="1")
+                self.run([executable.resolve(), disc_boot], cwd=workspace, env=env, timeout=60)
+                sources = tuple(output / f"vu1rec_{name}.cpp" for name, *_ in images)
+                if not all(path.is_file() and path.stat().st_size for path in sources):
+                    raise ValueError("VU1 generator did not produce all expected sources")
+                self.log_timing("pal-vu1-generate", started, sources=len(sources))
+
+                started = time.monotonic()
+                includes = [self.source / path for path in INCLUDE_ROOTS]
+                # Use the same strict floating-point normalization as verification.
+                _, flags = self.compiler_flags(includes, optimization="-O3")
+                environment = self.compiler_env()
+                for source in sources:
+                    obj = source.with_suffix(".o")
+                    self.run([*flags, "-c", source, "-o", obj], env=environment)
+                    if not obj.is_file():
+                        raise ValueError(f"VU1 compiler did not produce {obj.name}")
+                    objects.append(obj)
+                self.log_timing("pal-vu1-compile", started, built=len(objects))
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                objects.clear()
+                with self.log.open("a", encoding="utf-8") as stream:
+                    print(f"[prepare] pal-vu1-fallback mode=interpreter reason={exc}", file=stream)
+            yield objects
+
+    def prepare_stages(self, disc, precompiled, final_header=None, *, compile_inputs=None, vu1_images=()):
         def stage_folder(name):
             if compile_inputs is not None:
                 return managed_directory(self.work, name)
@@ -964,6 +1033,7 @@ class Pipeline:
         symbols = self.work / "symbols.txt"
         disc_boot = disc / self.boot_name
         captures = []
+        prepared_aot = False
         for step, module in enumerate(MODULES, 2):
             self.report_stage(step, tr("Carregando o módulo {name}…").format(name=module))
             capture = self.capture(executable,disc,module)
@@ -976,5 +1046,11 @@ class Pipeline:
             if self.boot_name == PAL_BOOT:
                 config_args.append(self.boot_config)
             self.helper("gen_config",config_args)
-            executable = self.stage(folder, step=step, precompiled=final_header if step == STAGE_COUNT else precompiled,
-                                    **shared)
+            if step == STAGE_COUNT and vu1_images:
+                with self.pal_vu1_objects(executable, disc_boot, vu1_images) as objects:
+                    self.stage(folder, step=step, precompiled=final_header, vu1_objects=objects, **shared)
+                    prepared_aot = bool(objects)
+            else:
+                executable = self.stage(folder, step=step,
+                                        precompiled=final_header if step == STAGE_COUNT else precompiled, **shared)
+        return prepared_aot
