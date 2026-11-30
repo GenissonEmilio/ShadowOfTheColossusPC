@@ -68,7 +68,7 @@ jobs:
         run: |
           targets=(ShadowOfTheColossusPC sotc-thread-load-test sotc-windows-state-file-test)
           if [[ -z "$COMPILER_VERSION" ]]; then
-            targets+=(ps2_recomp sotc-windows-base sotc-video-tool sotc-input-tool sotc-runtime-state-test)
+            targets+=(ps2_recomp sotc-windows-base sotc-video-tool sotc-input-tool sotc-runtime-state-test sotc-controller-profile-test)
           fi
           cmake --build build/windows --parallel 2 --target "${targets[@]}"
           build/windows/ps2xRuntime/sotc-thread-load-test.exe
@@ -77,6 +77,7 @@ jobs:
           if [[ -z "$COMPILER_VERSION" ]]; then
             build/windows/ps2xRuntime/sotc-runtime-state-test.exe \
               "$(cygpath -am "$RUNNER_TEMP")/sotc-runtime-state-check"
+            build/windows/ps2xRuntime/sotc-controller-profile-test.exe
           fi
       - name: Package native launcher and compiler
         run: |

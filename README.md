@@ -350,15 +350,21 @@ The runtime also bundles 743 Linux entries from the community
 [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB), with
 GUIDs adapted for GLFW. The game and the F1 menu respond to the recognized
 controller currently sending input, regardless of USB position. Reconnecting a
-controller works without restarting the game. For an unmapped device, open
-**Controls → Configure my controller…**, select the device, release the sticks,
-and follow the 20 steps. The profile persists across launches and also works
+controller works without restarting the game. **Controls → Configure my controller…**
+opens a live button/stick preview for a recognized device, using its automatic
+mapping without writing over custom profiles. The setup tool follows the launcher
+language (English, Portuguese or Spanish; Japanese currently falls back to English).
+Manual remapping remains available for unknown devices or an explicit custom
+layout: select the device, release the sticks, and follow the 20 steps.
+The profile persists across launches and also works
 in the F1 menu. Xbox/XInput, PlayStation, and generic controllers work when
 Linux exposes them as joysticks. Mappings are independent of the device’s
 marketing name or physical layout. Enter skips unavailable inputs, Backspace
 repeats the previous step, and Esc cancels and keeps the existing profile.
 Each device has its own profile. Developers can also specify mapping files
-through `PS2X_GAMEPAD_MAPPINGS` or use `SDL_GAMECONTROLLERCONFIG`.
+through `PS2X_GAMEPAD_MAPPINGS` or use `SDL_GAMECONTROLLERCONFIG`. Windows loads
+the bundled controller database before custom overrides; an explicit database
+can be provided with `PS2X_GAMEPAD_DATABASE`.
 
 ## Fidelity fixes under validation
 

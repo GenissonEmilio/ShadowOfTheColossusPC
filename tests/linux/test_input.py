@@ -23,9 +23,12 @@ class ControllerTests(unittest.TestCase):
             bundled.write_text('synthetic Windows controller database\n')
             with (patch('model.WINDOWS', True), patch('model.assets_directory', return_value=assets),
                   patch.dict(os.environ, {}, clear=True)):
-                self.assertEqual(library.game_environment()['PS2X_GAMEPAD_MAPPINGS'], str(bundled))
+                automatic = library.game_environment()
+                self.assertEqual(automatic['PS2X_GAMEPAD_DATABASE'], str(bundled))
+                self.assertNotIn('PS2X_GAMEPAD_MAPPINGS', automatic)
                 with patch.dict(os.environ, {'PS2X_GAMEPAD_MAPPINGS': 'D:/my-controller.txt'}):
                     self.assertEqual(library.game_environment()['PS2X_GAMEPAD_MAPPINGS'], 'D:/my-controller.txt')
+                    self.assertEqual(library.game_environment()['PS2X_GAMEPAD_DATABASE'], str(bundled))
                     saved = library.directory / 'controllers/gamecontrollerdb.txt'
                     saved.parent.mkdir(parents=True)
                     saved.write_text('synthetic user mapping\n')

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local end-to-end test: an unknown USB joystick is calibrated and used in-game.
+"""Local end-to-end test for automatic and manual controller mappings.
 
 Only virtual gamepad events are sent; requires python-evdev and /dev/uinput.
 """
@@ -9,6 +9,78 @@ import os
 from pathlib import Path
 import subprocess
 import time
+
+
+def wait_status(process, status, predicate):
+    deadline = time.monotonic() + 5
+    state = None
+    while process.poll() is None and time.monotonic() < deadline:
+        try:
+            state = json.loads(status.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            time.sleep(.03)
+            continue
+        if predicate(state):
+            return state
+        time.sleep(.03)
+    raise AssertionError((process.poll(), state))
+
+
+def automatic_check(tool, out, caps, UInput, e):
+    out.mkdir()
+    profile, status, database = (out / name for name in ('profiles.txt', 'status.json', 'database.txt'))
+    known_guid = '03000000edfe00000399000007010000'
+    database.write_text(f'{known_guid},Known fixture,a:b0,platform:Linux,\n')
+    custom = f'{known_guid},Custom fixture,a:b1,platform:Linux,\n'.encode()
+    env = dict(os.environ, PS2X_GAMEPAD_DATABASE=str(database))
+    env.pop('PS2X_GAMEPAD_MAPPINGS', None)
+    env.pop('SDL_GAMECONTROLLERCONFIG', None)
+
+    def pad(product, vendor=0xfeed, version=0x0107):
+        return UInput(caps, name='Shadow preview fixture', vendor=vendor, product=product, version=version, bustype=e.BUS_USB)
+
+    for saved, language, ready, missing in (
+        (False, 'en', 'Automatic mapping ready', 'No automatic mapping for this controller.'),
+        (True, 'pt', 'Mapeamento automático pronto', 'Este controle precisa de configuração manual.'),
+    ):
+        if saved:
+            profile.write_bytes(custom)
+        screenshot = out / f'automatic-{language}.png'
+        status.unlink(missing_ok=True)
+        with (out / f'preview-{saved}.log').open('w') as log:
+            process = subprocess.Popen([str(tool.resolve()), '--output', str(profile), '--language', language,
+                '--status', str(status), '--screenshot', str(screenshot), '--hidden'],
+                env=env, stdout=log, stderr=subprocess.STDOUT)
+            try:
+                wait_status(process, status, lambda s: s['mode'] == 'waiting')
+                for _ in range(2):
+                    with pad(0x9903) as known:
+                        state = wait_status(process, status, lambda s: s['mode'] == 'automatic')
+                        assert state['step'] == -1 and state['message'] == ready, state
+                        confirm = e.BTN_JOYSTICK + int(saved)
+                        known.write(e.EV_KEY, confirm, 1)
+                        known.syn()
+                        wait_status(process, status, lambda s: s['active'] & 1)
+                        known.write(e.EV_KEY, confirm, 0)
+                        known.syn()
+                        wait_status(process, status, lambda s: s['active'] == 0)
+                    wait_status(process, status, lambda s: s['mode'] == 'waiting')
+                with pad(0x9904):
+                    state = wait_status(process, status, lambda s: s['mode'] == 'unmapped')
+                    assert state['step'] == -1 and state['message'] == missing, state
+                wait_status(process, status, lambda s: s['mode'] == 'waiting')
+                # This is the project's built-in, calibrated Linux Zikway GUID.
+                with pad(0x1041, vendor=0x3537, version=0x0111):
+                    wait_status(process, status, lambda s: s['mode'] == 'automatic')
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait(timeout=3)
+        if saved:
+            assert profile.read_bytes() == custom
+        else:
+            assert not profile.exists()
+        assert screenshot.stat().st_size > 0
 
 
 def main():
@@ -21,9 +93,12 @@ def main():
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     profile, status = out / 'gamecontrollerdb.txt', out / 'status.json'
-    axes = [(a, AbsInfo(128, 0, 255, 0, 0, 0)) for a in (e.ABS_X, e.ABS_Y, e.ABS_Z, e.ABS_RX, e.ABS_RY)]
+    axes = [(a, AbsInfo(128, 0, 255, 0, 0, 0)) for a in (e.ABS_X, e.ABS_Y, e.ABS_Z, e.ABS_RX, e.ABS_RY, e.ABS_RZ)]
     axes += [(e.ABS_HAT0X, AbsInfo(0, -1, 1, 0, 0, 0)), (e.ABS_HAT0Y, AbsInfo(0, -1, 1, 0, 0, 0))]
-    caps = {e.EV_KEY: list(range(e.BTN_JOYSTICK, e.BTN_JOYSTICK + 12)), e.EV_ABS: axes}
+    caps = {e.EV_KEY: list(range(e.BTN_JOYSTICK, e.BTN_JOYSTICK + 16)), e.EV_ABS: axes}
+    automatic = out / 'prévia de controle'
+    automatic.mkdir(exist_ok=True)
+    automatic_check(args.tool, automatic / str(time.monotonic_ns()), caps, UInput, e)
     events = [(e.EV_KEY, e.BTN_JOYSTICK + i, 1, 0) for i in range(12)]
     events += [(e.EV_ABS, e.ABS_HAT0Y, -1, 0), (e.EV_ABS, e.ABS_HAT0Y, 1, 0),
                (e.EV_ABS, e.ABS_HAT0X, -1, 0), (e.EV_ABS, e.ABS_HAT0X, 1, 0)]
@@ -36,16 +111,19 @@ def main():
             status.unlink(missing_ok=True)
             with (out / 'setup.log').open('w') as log:
                 process = subprocess.Popen([str(args.tool.resolve()), '--output', str(profile), '--device', '1',
-                    '--status', str(status), '--screenshot', str(out / 'setup.png')], stdout=log, stderr=subprocess.STDOUT)
+                    '--language', 'en', '--status', str(status), '--screenshot', str(out / 'setup.png'), '--hidden'],
+                    stdout=log, stderr=subprocess.STDOUT)
                 deadline, last = time.monotonic() + 35, -1
                 try:
                     while process.poll() is None and time.monotonic() < deadline:
                         try:
-                            step = json.loads(status.read_text())['step']
+                            state = json.loads(status.read_text(encoding='utf-8'))
+                            step = state['step']
                         except (OSError, ValueError):
                             time.sleep(.03)
                             continue
                         if 0 <= step < len(events) and step != last:
+                            assert state['mode'] == 'manual' and 'Solte o controle' not in state['message'], state
                             time.sleep(.4)  # release/neutral gate before the next binding
                             kind, code, value, rest = events[step]
                             pad.write(kind, code, value)
@@ -63,13 +141,25 @@ def main():
                         process.wait(timeout=3)
             mapping = profile.read_text()
             assert 'Shadow custom generic USB' in mapping and 'a:b0,' in mapping, mapping
-            with (out / 'gamepad.log').open('w') as log:
-                env = dict(os.environ, PS2X_GAMEPAD_MAPPINGS=str(profile))
+            runtime_mapping, runtime_log = out / 'runtime-mappings.txt', out / 'gamepad.log'
+            runtime_mapping.write_text(mapping)
+            with runtime_log.open('w') as log:
+                env = dict(os.environ, PS2X_GAMEPAD_MAPPINGS=str(runtime_mapping))
                 env.pop('PS2X_INPUT_SCRIPT', None)
+                env.pop('PS2X_GAMEPAD_DATABASE', None)
                 env.pop('SDL_GAMECONTROLLERCONFIG', None)
                 process = subprocess.Popen([str(args.probe.resolve())], env=env, stdout=log, stderr=subprocess.STDOUT)
                 try:
-                    time.sleep(1)
+                    deadline = time.monotonic() + 5
+                    while process.poll() is None and time.monotonic() < deadline:
+                        if 'PAD_READY' in runtime_log.read_text():
+                            break
+                        time.sleep(.03)
+                    else:
+                        raise AssertionError(runtime_log.read_text()[-2000:])
+                    # The runtime loaded the file before PAD_READY. If it
+                    # reloads every frame, this button no longer yields Cross.
+                    runtime_mapping.write_text(mapping.replace('a:b0,', 'a:b1,', 1))
                     pad.write(e.EV_KEY, e.BTN_JOYSTICK, 1)
                     pad.write(e.EV_ABS, e.ABS_HAT0Y, -1)
                     pad.write(e.EV_ABS, e.ABS_X, 255)
@@ -80,12 +170,12 @@ def main():
                     pad.write(e.EV_ABS, e.ABS_X, 128)
                     pad.syn()
                     code = process.wait(timeout=12)
-                    assert code == 0, (out / 'gamepad.log').read_text()[-2000:]
+                    assert code == 0, runtime_log.read_text()[-2000:]
                 finally:
                     if process.poll() is None:
                         process.terminate()
                         process.wait(timeout=3)
-            result = {'passed': True, 'scope': 'unknown USB joystick -> setup wizard -> persisted mapping -> native DualShock packet',
+            result = {'passed': True, 'scope': 'automatic preview, custom overrides, replug, English, manual mapping and DualShock packet',
                       'mapping': mapping.strip(), 'last_step': last}
             (out / 'report.json').write_text(json.dumps(result, indent=2) + '\n')
             print(json.dumps(result))

@@ -21,6 +21,11 @@
 - O jogo Windows carrega a base de mapeamentos de controles já incluída no
   launcher. Isso cobre controles ausentes da base embutida do GLFW, incluindo
   o DualSense Edge. Mapeamentos personalizados continuam tendo prioridade.
+- O configurador reconhece controles mapeados e abre uma visualização ao vivo
+  dos botões e analógicos, sem exigir as 20 etapas manuais. O assistente manual
+  continua disponível para controles desconhecidos ou por escolha do usuário.
+  As instruções seguem o idioma do launcher: inglês, português ou espanhol;
+  a seleção japonesa usa inglês nessa ferramenta. Perfis existentes são preservados.
 - O menu F1 mantém rótulos e valores em colunas separadas, inclusive em janelas
   estreitas. O contador de FPS não salta ao carregar um estado com F8.
 - A montagem do arquivo de estado rápido sai da thread do jogo. Em três pares
@@ -57,6 +62,11 @@ testes sintéticos. Não foi adicionado um backend Vulkan.
 - The Windows game loads the controller database already shipped with the
   launcher, covering devices absent from GLFW's embedded mappings, including
   DualSense Edge. Custom mappings keep priority.
+- Recognized controllers open a live automatic-mapping preview instead of the
+  20-step manual wizard. Manual setup remains available for unknown devices or
+  explicit remapping. Setup instructions follow the launcher language: English,
+  Portuguese or Spanish, with an English fallback for Japanese. Existing profiles
+  are preserved.
 - F1 labels and values fit separate columns in narrow windows. Loading with F8
   no longer produces an artificial FPS spike.
 - Quick-state archive assembly moves off the game thread. Three alternating

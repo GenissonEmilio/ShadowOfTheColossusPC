@@ -916,7 +916,8 @@ class Launcher:
         self.gamepad.suspend()
         try:
             with (self.library.directory / "last-controller.log").open("w") as log:
-                self.controller_process = subprocess.Popen([str(tool), "--output", str(profile)],
+                self.controller_process = subprocess.Popen([str(tool), "--output", str(profile),
+                    "--language", self.preferences["language"]],
                     env=self.library.game_environment(), stdout=log, stderr=subprocess.STDOUT)
         except OSError as exc:
             self.error(tr("Não foi possível configurar o controle"), str(exc))
@@ -933,8 +934,12 @@ class Launcher:
         self.controller_process = None
         self.refresh_prepare_controls()
         self.controller_button.set_sensitive(True)
-        self.controller_status.set_text(tr("Perfil salvo. Ele será usado na próxima abertura do jogo.") if code == 0
-            else tr("Configuração não concluída. Os perfis anteriores foram preservados."))
+        if code == 3:
+            self.controller_status.set_text(tr("Controle reconhecido automaticamente. Os botões padrão estão prontos para jogar."))
+        elif code == 0:
+            self.controller_status.set_text(tr("Perfil salvo. Ele será usado na próxima abertura do jogo."))
+        else:
+            self.controller_status.set_text(tr("Configuração não concluída. Os perfis anteriores foram preservados."))
         return False
 
     def graphics_page(self):

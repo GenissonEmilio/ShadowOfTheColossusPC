@@ -448,4 +448,5 @@ int main(int argc,char **argv)
     roundTripAndFiles(folder,golden);
     newOwnerAndGates(folder,golden);
     std::printf("PASS: %u full-runtime/file checks; synthetic VM, no ROM, window, GPU context or personal files\n",checks);
+    return 0;
 }

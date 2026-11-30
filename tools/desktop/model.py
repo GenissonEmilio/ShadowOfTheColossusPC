@@ -388,13 +388,13 @@ class Library:
         mapping = self.directory / "controllers/gamecontrollerdb.txt"
         if mapping.is_file():
             environment["PS2X_GAMEPAD_MAPPINGS"] = str(mapping)
-        elif WINDOWS and not environment.get("PS2X_GAMEPAD_MAPPINGS"):
+        if WINDOWS and not environment.get("PS2X_GAMEPAD_DATABASE"):
             # GLFW's built-in database predates some Windows controllers, such
             # as DualSense Edge. Use the same shipped database as the launcher.
             for mapping in (assets_directory() / "gamecontrollerdb.txt",
                             self.program / "PS2Recomp/ps2xRuntime/third_party/gamecontrollerdb/gamecontrollerdb.txt"):
                 if mapping.is_file():
-                    environment["PS2X_GAMEPAD_MAPPINGS"] = str(mapping)
+                    environment["PS2X_GAMEPAD_DATABASE"] = str(mapping)
                     break
         # The native backend supplies the same defaults when no profile exists.
         from controls import Controls
