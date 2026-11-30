@@ -197,6 +197,8 @@ namespace native_renderer
     // RGBA8 (alpha 0x80 = opaque, as the PS2's), kept on the GPU under `id`.
     // `levels` mip levels, each half the last, one after the other in `rgba`.
     void uploadTexture(uint64_t id, uint32_t width, uint32_t height, const uint8_t *rgba, uint32_t levels = 1);
+    // `rgba` contains exactly the mip chain and its allocation may be transferred to the renderer.
+    void uploadOwnedTexture(uint64_t id, uint32_t width, uint32_t height, std::vector<uint8_t> &&rgba, uint32_t levels);
 
     // Work off the game thread (tuning().asyncBuilds, Debug "Builds on a
     // worker"): `work` runs on a worker thread (it holds copies of what it

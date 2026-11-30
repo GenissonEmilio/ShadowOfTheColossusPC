@@ -27,6 +27,7 @@
 #endif
 #include <thread>
 #include <unordered_set>
+#include <utility>
 #if defined(__vita__)
 #include <psp2/kernel/threadmgr.h>
 extern "C" unsigned int _pthread_stack_default_user; // ps2_vita_runtime.cpp
@@ -1079,26 +1080,59 @@ namespace native_renderer
             g_backend->cancelFrameMesh();
     }
     bool hasTexture(uint64_t id) { return backend() && (g_backend->hasTexture(id) || asyncPending(id)); }
-    void uploadTexture(uint64_t id, uint32_t width, uint32_t height, const uint8_t *rgba, uint32_t levels)
+    template <typename Upload>
+    static void submitTextureUpload(uint32_t width, uint32_t height, const Upload &upload)
     {
+        const uint64_t bytes = static_cast<uint64_t>(width) * height * 4u;
         if (g_uploads.on)
         {
             ++g_uploads.textures;
-            g_uploads.textureBytes += static_cast<uint64_t>(width) * height * 4u;
+            g_uploads.textureBytes += bytes;
         }
-        if (!backend())
+        auto *renderer = backend();
+        if (!renderer)
             return;
-        if (!tuning().frameLog)
+        const bool timed = tuning().frameLog;
+        const uint64_t start = timed ? nowUs() : 0u;
+        upload(*renderer);
+        if (timed)
         {
-            g_backend->uploadTexture(id, width, height, rgba, levels);
-            return;
+            FrameCounters &c = frameCounters();
+            c.texUs += nowUs() - start;
+            ++c.texUploads;
+            c.texBytes += bytes;
         }
-        const uint64_t start = nowUs();
-        g_backend->uploadTexture(id, width, height, rgba, levels);
-        FrameCounters &c = frameCounters();
-        c.texUs += nowUs() - start;
-        ++c.texUploads;
-        c.texBytes += static_cast<uint64_t>(width) * height * 4u;
+    }
+
+    void uploadTexture(uint64_t id, uint32_t width, uint32_t height, const uint8_t *rgba, uint32_t levels)
+    {
+        submitTextureUpload(width, height, [&](detail::Backend &renderer) {
+            renderer.uploadTexture(id, width, height, rgba, levels);
+        });
+    }
+
+    void uploadOwnedTexture(uint64_t id, uint32_t width, uint32_t height, std::vector<uint8_t> &&rgba, uint32_t levels)
+    {
+        if (!width || !height)
+            return;
+        levels = std::max(1u, levels);
+        size_t remaining = rgba.size();
+        for (uint32_t level = 0, w = width, h = height; level < levels; ++level)
+        {
+            if (w == 1u && h == 1u && level + 1u < levels)
+                return;
+            const uint64_t pixels = static_cast<uint64_t>(w) * h;
+            if (pixels > remaining / 4u)
+                return;
+            remaining -= static_cast<size_t>(pixels) * 4u;
+            w = std::max(1u, w / 2u);
+            h = std::max(1u, h / 2u);
+        }
+        if (remaining != 0)
+            return;
+        submitTextureUpload(width, height, [&](detail::Backend &renderer) {
+            renderer.uploadOwnedTexture(id, width, height, std::move(rgba), levels);
+        });
     }
     // requestDrawDump: 1 waiting for a frame start, 2 recording that frame.
     int g_dumpState = 0;

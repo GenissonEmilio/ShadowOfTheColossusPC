@@ -3802,15 +3802,17 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 w = std::max(1u, w / 2u);
                 h = std::max(1u, h / 2u);
             }
-            Renderer::Upload *u = queue(Renderer::Upload::TextureKind, key, 0u, rgba, bytes);
-            if (!u)
-                return; // not known: asked for again next time
-            u->width = width;
-            u->height = height;
-            u->levels = levels;
-            m_knownTextures.insert(key);
-            flushIfLarge();
+            recordTextureUpload(key, width, height, rgba, bytes, levels);
         }
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+        void uploadOwnedTexture(uint64_t key, uint32_t width, uint32_t height, std::vector<uint8_t> &&rgba, uint32_t levels) override
+        {
+            // Some producers grow their mip chain geometrically. Keep the
+            // queue's byte budget tied to the allocation it actually holds.
+            auto *owner = rgba.capacity() == rgba.size() ? &rgba : nullptr;
+            recordTextureUpload(key, width, height, rgba.data(), rgba.size(), levels, owner);
+        }
+#endif
         void beginFrame() override { clearFrame(); }
         void draw(uint64_t mesh, const float clip[16], const native_renderer::DrawState &state) override { m_rec.draws.emplace_back(mesh, clip, state); }
         void setFog(const native_renderer::Fog &fog) override { m_rec.fog = fog; }
@@ -4114,10 +4116,23 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             m_rec.frameMeshes.clear();
         }
 
-        // An upload with its own copy of the data (the caller's buffer is
-        // reused at once). nullptr when the heap has no room for it (the
-        // caller does not count it as uploaded: it is asked for again).
-        Renderer::Upload *queue(Renderer::Upload::Kind kind, uint64_t id, uint32_t count, const uint8_t *data, size_t bytes, size_t extra = 0)
+        void recordTextureUpload(uint64_t key, uint32_t width, uint32_t height, const uint8_t *rgba, size_t bytes,
+                                 uint32_t levels, std::vector<uint8_t> *owner = nullptr)
+        {
+            Renderer::Upload *u = queue(Renderer::Upload::TextureKind, key, 0u, rgba, bytes, 0u, owner);
+            if (!u)
+                return; // not known: asked for again next time
+            u->width = width;
+            u->height = height;
+            u->levels = levels;
+            m_knownTextures.insert(key);
+            flushIfLarge();
+        }
+
+        // The queue owns the bytes until the render worker uploads them.
+        // A failed allocation leaves the resource eligible for a retry.
+        Renderer::Upload *queue(Renderer::Upload::Kind kind, uint64_t id, uint32_t count, const uint8_t *data,
+                                size_t bytes, size_t extra = 0, std::vector<uint8_t> *owner = nullptr)
         {
             if (m_heapLimit && m_heap + m_recUploadBytes + bytes + extra > m_heapLimit)
             {
@@ -4137,7 +4152,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 u.kind = kind;
                 u.id = id;
                 u.count = count;
-                u.bytes.assign(data, data + bytes);
+                if (owner)
+                    u.bytes = std::move(*owner);
+                else
+                    u.bytes.assign(data, data + bytes);
             }
             catch (const std::bad_alloc &)
             {

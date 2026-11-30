@@ -824,9 +824,21 @@ namespace sotc_native
                 applyReplacement();
             return true;
         };
-        const auto finish = [key](const sotc_texture_mods::Texture &texture)
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+        static const bool moveUploads = [] {
+            const char *value = std::getenv("SOTC_GL_TEXTURE_MOVE");
+            return value && std::strcmp(value, "1") == 0;
+        }();
+        const bool movePixels = moveUploads && native_renderer::available();
+#else
+        constexpr bool movePixels = false;
+#endif
+        const auto finish = [key, movePixels](sotc_texture_mods::Texture &texture)
         {
-            native_renderer::uploadTexture(key, texture.width, texture.height, texture.pixels.data(), texture.levels);
+            if (movePixels)
+                native_renderer::uploadOwnedTexture(key, texture.width, texture.height, std::move(texture.pixels), texture.levels);
+            else
+                native_renderer::uploadTexture(key, texture.width, texture.height, texture.pixels.data(), texture.levels);
         };
         // Decode on the worker and upload on the render thread.
         auto out = std::make_shared<sotc_texture_mods::Texture>();
@@ -843,7 +855,10 @@ namespace sotc_native
                 native_renderer::frameCounters().decodeUs += native_renderer::nowUs() - decodeStart;
             return key;
         }
-        static sotc_texture_mods::Texture texture;
+        static sotc_texture_mods::Texture scratch;
+        sotc_texture_mods::Texture owned;
+        // The borrowed path reuses its CPU allocation across successive decodes.
+        auto &texture = movePixels ? owned : scratch;
         if (!decode(texture))
             return 0;
         if (decodeStart)
