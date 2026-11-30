@@ -510,8 +510,10 @@ if(WIN32)
     ps2x_stage_ffmpeg_runtime_dlls(sotc-runtime-state-test)
     add_executable(sotc-controller-profile-test EXCLUDE_FROM_ALL
         ../../tests/native/controller_profile.cpp)
-    target_include_directories(sotc-controller-profile-test PRIVATE include)
-    target_link_libraries(sotc-controller-profile-test PRIVATE glfw)
+    # The fixture replaces the mapping update call; it needs GLFW's public
+    # types, not the vendored GLFW object library and its real implementation.
+    target_include_directories(sotc-controller-profile-test PRIVATE include
+        "${raylib_SOURCE_DIR}/src/external/glfw/include")
 endif()
 if(WIN32 OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID))
     find_package(OpenGL REQUIRED)
