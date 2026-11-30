@@ -61,6 +61,8 @@ import controller_focus
 from motion import FocusButton
 from more_options import MoreOptions
 
+WIDESCREEN_MODE = 3  # matches the persisted hostmenu::ScreenMode
+
 
 def style(widget, *names):
     for name in names:
@@ -948,31 +950,29 @@ class Launcher:
         page.pack_start(label(tr("Escolha como jogar. As mudanças serão usadas na próxima abertura do jogo."),"muted",wrap=True),False,False,0)
         panel = box(spacing=16,classes=("panel","graphics-panel"))
         panel.pack_start(label(tr("Tela e proporção"), "panel-title"),False,False,0)
-        fullscreen, mode = self.graphics.display()
         self.fullscreen = style(Gtk.ComboBoxText(),"graphics-select")
         for text in (tr("Janela redimensionável"), tr("Tela cheia · resolução do monitor")):
             self.fullscreen.append_text(text)
-        self.fullscreen.set_active(int(fullscreen))
         panel.pack_start(self.fullscreen,False,False,0)
-        self.aspect = style(Gtk.ComboBoxText(),"graphics-select")
+        aspect_options = Gtk.ListStore(str, bool)
+        self.aspect = style(Gtk.ComboBox.new_with_model(aspect_options), "graphics-select")
+        aspect_text = Gtk.CellRendererText()
+        self.aspect.pack_start(aspect_text, True)
+        self.aspect.add_attribute(aspect_text, "text", 0)
+        self.aspect.add_attribute(aspect_text, "sensitive", 1)
         for text in (tr("Original 4:3 · preservar proporção"), tr("Esticar · preencher a tela"), tr("Pixels · escala inteira"),
                      tr("Widescreen 16:9 · câmera ampliada")):
-            self.aspect.append_text(text)
-        self.aspect.set_active(mode)
+            aspect_options.append([text, True])
         panel.pack_start(self.aspect,False,False,0)
-        window, fsr = self.graphics.upscaling()
         panel.pack_start(label(tr("Resolução da janela"), "muted"), False, False, 0)
         self.window_resolution = style(Gtk.ComboBoxText(), "graphics-select")
         self.window_resolution.append_text(tr("Automática"))
         for width, height in WINDOW_RESOLUTIONS:
             self.window_resolution.append_text(f"{width} × {height}")
-        self.window_resolution.set_active(window)
         panel.pack_start(self.window_resolution, False, False, 0)
         self.fsr = Gtk.CheckButton(label=tr("Ativar upscaling AMD FSR 1"))
-        self.fsr.set_active(fsr)
         panel.pack_start(self.fsr, False, False, 0)
         self.show_fps = Gtk.CheckButton(label=tr("Mostrar FPS"))
-        self.show_fps.set_active(self.graphics.fps_enabled())
         self.show_fps.connect("toggled", self.save_fps)
         panel.pack_start(self.show_fps, False, False, 0)
         panel.pack_start(label(tr("Perfil gráfico"), "muted"), False, False, 0)
@@ -980,16 +980,16 @@ class Launcher:
         for profile_id, name in GRAPHICS_PROFILES + LEGACY_PROFILES:
             self.quality_profile.append(profile_id, tr(name))
         self.quality_profile.append("4", tr("Personalizado (F1)"))
-        self.quality_profile.set_active_id(self.graphics.quality_profile())
         self.quality_profile.connect("changed", self.save_quality_profile)
         panel.pack_start(self.quality_profile, False, False, 0)
-        panel.pack_start(label(tr("Equilibrado suaviza bordas. Aprimorado e Ultra aumentam a resolução e o detalhe da água. Ajuste cada opção no jogo em F1 → Qualidade."),
-                               "muted", wrap=True), False, False, 0)
+        self.quality_help = label("", "muted", wrap=True)
+        panel.pack_start(self.quality_help, False, False, 0)
         self.display_panel = panel
         self.window_resolution.connect("changed", self.save_graphics)
         self.fsr.connect("toggled", self.save_graphics)
         self.fullscreen.connect("changed", self.save_graphics)
         self.aspect.connect("changed", self.save_graphics)
+        self.refresh_graphics()
         panel.pack_start(label(tr("F11 alterna entre janela e tela cheia. Widescreen amplia a visão lateral e preserva o quadro 16:9 em outras proporções."),"muted",wrap=True),False,False,0)
         page.pack_start(panel,False,False,0)
         panel = box(spacing=15,classes=("panel","graphics-panel"))
@@ -1020,8 +1020,12 @@ class Launcher:
     def save_graphics(self,*_):
         if self.busy or self.process or getattr(self, "syncing_display", False):
             return
+        mode = self.aspect.get_active()
+        if mode == WIDESCREEN_MODE and self.library.is_pal and self.graphics.display()[1] != mode:
+            self.refresh_graphics()
+            return
         try:
-            self.graphics.save_display(self.fullscreen.get_active() == 1, self.aspect.get_active(),
+            self.graphics.save_display(self.fullscreen.get_active() == 1, mode,
                                        window=self.window_resolution.get_active(), fsr=self.fsr.get_active())
         except OSError as exc:
             self.error(tr("Não foi possível salvar a imagem"),str(exc))
@@ -1040,17 +1044,25 @@ class Launcher:
         window, fsr = self.graphics.upscaling()
         self.syncing_display = True
         try:
+            pal = self.library.is_pal
+            widescreen = "Widescreen 16:9 · indisponível no PAL" if pal else "Widescreen 16:9 · câmera ampliada"
+            self.aspect.get_model()[WIDESCREEN_MODE] = [tr(widescreen), not pal]
             self.fullscreen.set_active(int(fullscreen))
             self.aspect.set_active(mode)
             self.window_resolution.set_active(window)
             self.fsr.set_active(fsr)
             self.show_fps.set_active(self.graphics.fps_enabled())
             self.quality_profile.set_active_id(self.graphics.quality_profile())
+            self.quality_profile.set_sensitive(not pal)
+            self.quality_help.set_text(tr(
+                "O perfil gráfico requer o renderizador nativo. Na edição PAL, o FXAA pode ser ajustado em F1 → Qualidade."
+                if pal else
+                "Equilibrado suaviza bordas. Aprimorado e Ultra aumentam a resolução e o detalhe da água. Ajuste cada opção no jogo em F1 → Qualidade."))
         finally:
             self.syncing_display = False
 
     def save_quality_profile(self, combo):
-        if self.busy or self.process or getattr(self, "syncing_display", False):
+        if self.busy or self.process or getattr(self, "syncing_display", False) or self.library.is_pal:
             return
         profile = combo.get_active_id()
         if profile == "4":
@@ -1550,6 +1562,7 @@ class Launcher:
         self.status.get_style_context().add_class("ready")
         self.play_button.set_sensitive(True)
         self.choose_button.set_label(tr("Trocar ROM…"))
+        self.refresh_graphics()
         self.refresh_campaign_languages()
         self.refresh_prepare_controls()
 
@@ -1679,7 +1692,6 @@ class Launcher:
         self.process=None; self.choose_button.set_sensitive(True)
         self.display_panel.set_sensitive(True); self.video_panel.set_sensitive(True)
         self.play_button.set_label(tr("▶   Iniciar jogo")); self.set_ready()
-        self.refresh_graphics()
         if code:
             self.failed=True
             self.update_status(tr("O jogo encerrou com um erro."),True)

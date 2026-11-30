@@ -94,10 +94,6 @@ namespace native_renderer::detail
         virtual void rewriteFramePalette(uint32_t, const float *, uint32_t) {}
         virtual bool hasTexture(uint64_t id) = 0;
         virtual void uploadTexture(uint64_t id, uint32_t width, uint32_t height, const uint8_t *rgba, uint32_t levels) = 0;
-        virtual void uploadOwnedTexture(uint64_t id, uint32_t width, uint32_t height, std::vector<uint8_t> &&rgba, uint32_t levels)
-        {
-            uploadTexture(id, width, height, rgba.data(), levels);
-        }
         virtual void beginFrame() = 0;
         virtual void draw(uint64_t mesh, const float clip[16], const DrawState &state) = 0;
         virtual void setFog(const Fog &fog) = 0;

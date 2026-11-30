@@ -7,13 +7,6 @@
 
 namespace ps2x::iop
 {
-    enum class AudioDeviceTiming
-    {
-        Disabled,
-        Measure,
-        RetainBurstCredit
-    };
-
     struct GuestBuffer
     {
         uint32_t address = 0;

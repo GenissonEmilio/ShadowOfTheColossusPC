@@ -1,9 +1,7 @@
 #include "native/sound_mixer.h"
 
-#include <algorithm>
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -13,14 +11,11 @@
 
 namespace
 {
-    using ps2x::iop::AudioDeviceTiming;
     using ps2x::iop::detail::SoundMixer;
-    using namespace std::chrono_literals;
     constexpr uint64_t kCycles = SoundMixer::CyclesPerSample;
     constexpr uint32_t kLead = 1024u;
     constexpr uint64_t kStart = 10000u * kCycles;
     constexpr int kMusic = 18, kEffect = 6;
-    constexpr auto kHostStart = SoundMixer::Clock::time_point{} + 1s;
 
     void expect(bool condition, const char *message)
     {
@@ -47,31 +42,10 @@ namespace
             mixer.setStreamVoices(0, 1u << kMusic, true);
         }
 
-        void pull(size_t frames, AudioDeviceTiming timing = AudioDeviceTiming::Disabled,
-                  SoundMixer::Clock::time_point now = {})
+        void pull(size_t frames)
         {
             std::vector<int16_t> stereo(frames * 2u);
-            expect(mixer.readOutput(stereo.data(), frames, timing, now) == frames,
-                   "The callback must keep supplying frames");
-        }
-
-        void pullBurst(size_t frames, AudioDeviceTiming timing = AudioDeviceTiming::Disabled,
-                       SoundMixer::Clock::time_point now = {})
-        {
-            // The host can issue several stream reads before the guest advances.
-            while (frames != 0u)
-            {
-                const size_t request = std::min<size_t>(frames, 512u);
-                pull(request, timing, now);
-                frames -= request;
-            }
-        }
-
-        void pullDeviceBuffer(size_t sourceFrames, size_t outputFrames, SoundMixer::Clock::time_point now,
-                              AudioDeviceTiming timing = AudioDeviceTiming::RetainBurstCredit)
-        {
-            pullBurst(sourceFrames, timing, now);
-            mixer.finishAudioDeviceBuffer(outputFrames);
+            expect(mixer.readOutput(stereo.data(), frames) == frames, "The callback must keep supplying frames");
         }
 
         SoundMixer mixer;
@@ -136,191 +110,6 @@ namespace
         paused.pull(kLead);
         expect(afterRewind > beforeRewind && paused.mixer.nextAddress(kMusic) == afterRewind,
                "A backwards clock must rebase without unlimited credit");
-    }
-
-    void testBatchedDeviceRequests()
-    {
-        constexpr uint64_t regularFrames = 1200u;
-        constexpr uint64_t burstFrames = regularFrames * 3u;
-        constexpr uint64_t boundedFrames = kLead * 2u;
-        Fixture regular, batched, bounded;
-        for (Fixture *fixture : {&regular, &batched, &bounded})
-        {
-            fixture->mixer.advanceTo(kStart);
-            fixture->pullBurst(kLead);
-        }
-
-        for (uint64_t burst = 1; burst <= 3; ++burst)
-        {
-            for (uint64_t step = 1; step <= 3; ++step)
-            {
-                const uint64_t elapsed = ((burst - 1u) * 3u + step) * regularFrames;
-                regular.mixer.advanceTo(kStart + elapsed * kCycles);
-                regular.pullBurst(regularFrames);
-            }
-
-            batched.mixer.advanceTo(kStart + burst * burstFrames * kCycles);
-            batched.pullBurst(burstFrames);
-            bounded.mixer.advanceTo(kStart + burst * boundedFrames * kCycles);
-            bounded.pullBurst(boundedFrames);
-
-            expect(batched.mixer.nextAddress(kMusic) == bounded.mixer.nextAddress(kMusic),
-                   "Batched reads can use at most two windows of guest credit");
-            expect(batched.mixer.nextAddress(kMusic) < regular.mixer.nextAddress(kMusic),
-                   "Discarded credit leaves the stream cursor behind regular reads");
-            expect(batched.mixer.nextAddress(kEffect) == regular.mixer.nextAddress(kEffect),
-                   "One-shots consume the same host frames with either callback schedule");
-        }
-    }
-
-    void testContinuousDeviceCredit()
-    {
-        Fixture regular, batched, measureOnly;
-        for (auto *fixture : {&regular, &batched, &measureOnly})
-            fixture->mixer.advanceTo(kStart);
-        regular.pullDeviceBuffer(1200, 1200, kHostStart);
-        batched.pullDeviceBuffer(3600, 3308, kHostStart);
-        measureOnly.pullDeviceBuffer(3600, 3308, kHostStart, AudioDeviceTiming::Measure);
-        expect(regular.mixer.nextAddress(kMusic) == batched.mixer.nextAddress(kMusic) &&
-                   batched.mixer.nextAddress(kMusic) == measureOnly.mixer.nextAddress(kMusic),
-               "Before a measured device period, streamed audio keeps the original lookahead");
-
-        for (uint64_t period = 1; period <= 3; ++period)
-        {
-            for (uint64_t chunk = 1; chunk <= 3; ++chunk)
-            {
-                const uint64_t step = (period - 1) * 3u + chunk;
-                regular.mixer.advanceTo(kStart + step * 1200u * kCycles);
-                regular.pullDeviceBuffer(1200, 1200, kHostStart + step * 25ms);
-            }
-            const auto time = kHostStart + period * 75ms + (period == 2 ? 19ms : 0ms);
-            const uint64_t cycle = kStart + period * 3600u * kCycles;
-            batched.mixer.advanceTo(cycle);
-            measureOnly.mixer.advanceTo(cycle);
-            // The longer interval remains continuous at the 48 kHz source rate.
-            // Interpreting 44.1 kHz output counts as source frames would drop credit.
-            batched.pullDeviceBuffer(3600, period == 2 ? 3307 : 3308, time);
-            measureOnly.pullDeviceBuffer(3600, 3308, time, AudioDeviceTiming::Measure);
-            expect(batched.mixer.nextAddress(kMusic) == regular.mixer.nextAddress(kMusic),
-                   "Continuous device bursts preserve the ADPCM cursor across split callbacks");
-            expect(batched.mixer.nextAddress(kMusic) > measureOnly.mixer.nextAddress(kMusic),
-                   "Measurement mode must preserve the original credit policy");
-            expect(batched.mixer.nextAddress(kEffect) == measureOnly.mixer.nextAddress(kEffect),
-                   "Device burst credit must leave the one-shot cursor on the host clock");
-        }
-    }
-
-    void testDevicePeriodChangeAndPause()
-    {
-        Fixture experiment, measureOnly;
-        auto both = [&](uint64_t guestFrames, size_t frames, SoundMixer::Clock::time_point now) {
-            experiment.mixer.advanceTo(kStart + guestFrames * kCycles);
-            measureOnly.mixer.advanceTo(kStart + guestFrames * kCycles);
-            experiment.pullDeviceBuffer(frames, frames, now);
-            measureOnly.pullDeviceBuffer(frames, frames, now, AudioDeviceTiming::Measure);
-        };
-        both(0, 1200, kHostStart);
-        both(3600, 3600, kHostStart + 75ms);
-        expect(experiment.mixer.nextAddress(kMusic) == measureOnly.mixer.nextAddress(kMusic),
-               "The first longer device period must use bounded credit until its size has been observed");
-        both(7200, 3600, kHostStart + 150ms);
-        expect(experiment.mixer.nextAddress(kMusic) > measureOnly.mixer.nextAddress(kMusic),
-               "A completed buffer must update the measured device cadence");
-
-        Fixture paused, pauseReference;
-        for (auto *fixture : {&paused, &pauseReference})
-            fixture->mixer.advanceTo(kStart);
-        paused.pullDeviceBuffer(3600, 3600, kHostStart);
-        pauseReference.pullDeviceBuffer(3600, 3600, kHostStart, AudioDeviceTiming::Measure);
-        for (auto *fixture : {&paused, &pauseReference})
-            fixture->mixer.advanceTo(kStart + 48000u * kCycles);
-        paused.pullDeviceBuffer(3600, 3600, kHostStart + 1s);
-        pauseReference.pullDeviceBuffer(3600, 3600, kHostStart + 1s, AudioDeviceTiming::Measure);
-        expect(paused.mixer.nextAddress(kMusic) == pauseReference.mixer.nextAddress(kMusic),
-               "A stale device pause must use the original bounded rebase");
-        const auto afterPause = paused.mixer.nextAddress(kMusic);
-        paused.pullDeviceBuffer(3600, 3600, kHostStart + 1075ms);
-        expect(paused.mixer.nextAddress(kMusic) == afterPause,
-               "Device bursts cannot renew lookahead while the guest is stopped");
-    }
-
-    void testDeviceClockRewindResetAndRestore()
-    {
-        Fixture experiment, measureOnly;
-        auto both = [&](uint64_t cycle, SoundMixer::Clock::time_point now) {
-            experiment.mixer.advanceTo(cycle);
-            measureOnly.mixer.advanceTo(cycle);
-            experiment.pullDeviceBuffer(3600, 3600, now);
-            measureOnly.pullDeviceBuffer(3600, 3600, now, AudioDeviceTiming::Measure);
-        };
-        both(kStart, kHostStart);
-        both(kStart - 1200u * kCycles, kHostStart + 75ms);
-        both(kStart + 2400u * kCycles, kHostStart + 150ms);
-        expect(experiment.mixer.nextAddress(kMusic) == measureOnly.mixer.nextAddress(kMusic),
-               "Clock rewind must invalidate the in-progress device period");
-        both(kStart + 6000u * kCycles, kHostStart + 225ms);
-        expect(experiment.mixer.nextAddress(kMusic) > measureOnly.mixer.nextAddress(kMusic),
-               "Only a full period after rewind may restore burst credit");
-
-        std::string error;
-        std::vector<uint8_t> snapshot;
-        expect(experiment.mixer.captureState(snapshot, error), "Could not save the mixer state");
-        expect(experiment.mixer.restoreState(snapshot, error) && measureOnly.mixer.restoreState(snapshot, error),
-               "Could not restore the shared mixer state");
-        const auto restored = experiment.mixer.nextAddress(kMusic);
-        experiment.pullDeviceBuffer(3600, 3600, kHostStart + 300ms);
-        expect(experiment.mixer.nextAddress(kMusic) == restored,
-               "Device period metadata cannot restart a restored voice without guest time");
-        measureOnly.pullDeviceBuffer(3600, 3600, kHostStart + 300ms, AudioDeviceTiming::Measure);
-        both(kStart, kHostStart + 375ms);
-        expect(experiment.mixer.nextAddress(kMusic) == measureOnly.mixer.nextAddress(kMusic),
-               "Restore must rebase the stream clock independently of the device cadence");
-
-        for (auto *fixture : {&experiment, &measureOnly})
-        {
-            fixture->mixer.reset();
-            fixture->start();
-        }
-        both(kStart, kHostStart + 450ms);
-        expect(experiment.mixer.nextAddress(kMusic) == measureOnly.mixer.nextAddress(kMusic),
-               "Reset must clear both guest credit and the measured device period");
-    }
-
-    void testDeviceCreditLeavesPcmUnchanged()
-    {
-        Fixture experiment, measureOnly;
-        std::array<uint8_t, 0x400> pcm;
-        pcm.fill(0x20u);
-        uint32_t refills[2]{};
-        auto setup = [&](SoundMixer &mixer, uint32_t &refillCount) {
-            mixer.setRouting(1, 0xc0u);
-            mixer.setInputVolume(1, 0x7fffu, 0x7fffu);
-            mixer.setMasterVolume(1, 0x3fffu, 0x3fffu);
-            mixer.pushInputBlock(1, pcm.data());
-            mixer.pushInputBlock(1, pcm.data());
-            mixer.setInputRefill([&, mixerPtr = &mixer, count = &refillCount](int core) {
-                ++*count;
-                mixerPtr->pushInputBlock(core, pcm.data());
-            });
-        };
-        setup(experiment.mixer, refills[0]);
-        setup(measureOnly.mixer, refills[1]);
-        std::vector<int16_t> outA(3600u * 2u), outB(outA.size());
-        for (unsigned period = 0; period < 2; ++period)
-        {
-            const auto time = kHostStart + period * 75ms;
-            const uint64_t cycle = kStart + period * 3600u * kCycles;
-            experiment.mixer.advanceTo(cycle);
-            measureOnly.mixer.advanceTo(cycle);
-            experiment.mixer.readOutput(outA.data(), 3600, AudioDeviceTiming::RetainBurstCredit, time);
-            measureOnly.mixer.readOutput(outB.data(), 3600, AudioDeviceTiming::Measure, time);
-            experiment.mixer.finishAudioDeviceBuffer(3600);
-            measureOnly.mixer.finishAudioDeviceBuffer(3600);
-            expect(outA[0] != 0 && outA == outB && refills[0] > 0u && refills[0] == refills[1],
-                   "ADPCM burst credit must preserve PCM samples and refill cadence");
-        }
-        expect(experiment.mixer.nextAddress(kMusic) > measureOnly.mixer.nextAddress(kMusic),
-               "The PCM comparison must exercise a buffer that actually retains ADPCM credit");
     }
 
     void testStreamHoldEnvelope()
@@ -429,11 +218,6 @@ int main()
     {
         testLeadAndEffects();
         testBacklogAndClockRewind();
-        testBatchedDeviceRequests();
-        testContinuousDeviceCredit();
-        testDevicePeriodChangeAndPause();
-        testDeviceClockRewindResetAndRestore();
-        testDeviceCreditLeavesPcmUnchanged();
         testStreamHoldEnvelope();
         testResetAndRestore();
         testRestoreWhileDevicePulls();

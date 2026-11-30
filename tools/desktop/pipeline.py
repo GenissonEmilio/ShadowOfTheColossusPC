@@ -1,5 +1,6 @@
 """Local static recompilation pipeline. Generated game code stays in user data."""
 from __future__ import annotations
+from compile_inputs import INCLUDE_ROOTS, file_sha256, guest_compile_inputs
 from language import translate as tr
 import concurrent.futures
 from contextlib import contextmanager
@@ -11,6 +12,8 @@ import os
 from pathlib import Path
 import re
 import runpy
+import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -30,6 +33,13 @@ GENERATED_HEADER_PREFIX = ('#include <stdexcept>\n'
                            '#include "ps2_runtime_macros.h"\n'
                            '#include "ps2_runtime.h"\n')
 GENERATED_HEADER_PREFIX_BYTES = GENERATED_HEADER_PREFIX.encode("ascii")
+LOCAL_GENERATED_HEADERS = {"ps2_recompiled_functions.h", "ps2_recompiled_stubs.h"}
+COMPILER_ENV_OVERRIDES = frozenset({
+    "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "INCLUDE", "SDKROOT",
+    "GCC_EXEC_PREFIX", "COMPILER_PATH", "GCC_SPECS", "CCC_OVERRIDE_OPTIONS", "CLANG_CONFIG_FILE",
+    "LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "SOURCE_DATE_EPOCH",
+    "DEPENDENCIES_OUTPUT", "SUNPRO_DEPENDENCIES",
+})
 
 
 class CompilationError(ValueError):
@@ -48,8 +58,9 @@ class PreparationProgress(str):
 
 
 class PrecompiledHeader:
-    def __init__(self, directory):
-        self.path = directory / "generated-prefix.hpp"
+    def __init__(self, directory, *, cwd=None):
+        self.path = directory / ("generated-prefix.hpp" if cwd is None else ".generated-prefix.hpp")
+        self.cwd = cwd
         self.ready = None
         self.lock = threading.Lock()
 
@@ -59,9 +70,15 @@ class PrecompiledHeader:
                 started = time.monotonic()
                 compiled = self.path.with_suffix(".pch" if use_clang else ".hpp.gch")
                 try:
-                    self.path.write_text(GENERATED_HEADER_PREFIX, encoding="utf-8")
+                    if self.cwd is None:
+                        self.path.write_text(GENERATED_HEADER_PREFIX, encoding="utf-8")
+                    else:
+                        self.path.unlink(missing_ok=True)
+                        with self.path.open("x", encoding="utf-8", newline="\n") as stream:
+                            stream.write(GENERATED_HEADER_PREFIX)
+                        compiled.unlink(missing_ok=True)
                     pipeline.run([*compiler_flags, "-x", "c++-header", self.path,
-                                  "-o", compiled], env=environment)
+                                  "-o", compiled], cwd=self.cwd, env=environment)
                     self.ready = compiled.is_file()
                 except (OSError, subprocess.CalledProcessError):
                     self.ready = False
@@ -77,6 +94,9 @@ class PrecompiledHeader:
     def disable(self):
         with self.lock:
             self.ready = False
+
+    def files(self):
+        return (self.path, self.path.with_suffix(".pch"), self.path.with_suffix(".hpp.gch"))
 
 
 def remaining_time(seconds):
@@ -186,7 +206,46 @@ def memory_workers(available):
     return 2 if available is None else max(1, (available - 512 * MIB) // (768 * MIB))
 
 
-def build_workers(environment):
+def windows_physical_cores():
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        query = ctypes.WinDLL("kernel32", use_last_error=True).GetLogicalProcessorInformationEx
+    except (AttributeError, OSError):
+        return None
+    query.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD))
+    query.restype = wintypes.BOOL
+    relation_processor_core = 0
+    error_insufficient_buffer = 122
+    header = struct.Struct("<II")
+    # The core record contains the processor relationship and a GROUP_AFFINITY.
+    minimum_record = header.size + 24 + ctypes.sizeof(ctypes.c_size_t) + 8
+    length = wintypes.DWORD()
+    if (query(relation_processor_core, None, ctypes.byref(length))
+            or ctypes.get_last_error() != error_insufficient_buffer
+            or not minimum_record <= length.value <= MIB):
+        return None
+
+    buffer = ctypes.create_string_buffer(length.value)
+    if not query(relation_processor_core, buffer, ctypes.byref(length)) or length.value > len(buffer):
+        return None
+
+    offset = 0
+    cores = 0
+    while offset < length.value:
+        remaining = length.value - offset
+        if remaining < header.size:
+            return None
+        relation, size = header.unpack_from(buffer, offset)
+        if relation != relation_processor_core or not minimum_record <= size <= remaining:
+            return None
+        offset += size
+        cores += 1
+    return cores or None
+
+
+def build_workers(environment, *, clang=False):
     cpu_count = getattr(os, "process_cpu_count", os.cpu_count)() or 1
     limit = min(8, cpu_count)
     requested = environment.get("SOTC_BUILD_JOBS")
@@ -198,7 +257,16 @@ def build_workers(environment):
         else:
             headroom = None if WINDOWS else cgroup_memory_headroom()
             return workers if headroom is None else min(workers, memory_workers(headroom))
-    return min(limit, max(1, cpu_count - 1), memory_workers(available_memory()))
+    available = available_memory()
+    legacy = min(limit, max(1, cpu_count - 1), memory_workers(available))
+    if not WINDOWS or not clang or requested is not None or available is None or legacy == limit:
+        return legacy
+    physical = windows_physical_cores()
+    if physical is None:
+        return legacy
+    # Use the lower per-worker estimate only up to the physical-core count.
+    clang_memory_limit = max(1, (available - 512 * MIB) // (512 * MIB))
+    return max(legacy, min(limit, max(1, cpu_count - 1), physical, clang_memory_limit))
 
 
 def relative_path(path, directory):
@@ -231,6 +299,66 @@ def build_lock(path):
             fcntl.flock(stream, fcntl.LOCK_EX)
         # Closing the file releases the OS lock, including on an exception.
         yield
+
+
+def check_plain_directory(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if (not stat.S_ISDIR(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError(f"Expected a regular preparation directory: {path}")
+    return True
+
+
+def managed_directory(root, *parts):
+    directory = root.resolve()
+    for part in parts:
+        if part in {"", ".", ".."} or Path(part).name != part:
+            raise ValueError(f"Invalid preparation directory component: {part}")
+        directory /= part
+        if not check_plain_directory(directory):
+            directory.mkdir()
+    return directory
+
+
+def write_cache_text(path, content):
+    pending = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", newline="\n",
+                                         delete=False) as stream:
+            pending = Path(stream.name)
+            stream.write(content)
+        pending.replace(path)
+    finally:
+        if pending is not None:
+            pending.unlink(missing_ok=True)
+
+
+def has_local_generated_headers(directory):
+    headers = [path for path in directory.iterdir() if path.suffix != ".cpp"]
+    return ({path.name for path in headers} == LOCAL_GENERATED_HEADERS
+            and all(path.is_file() for path in headers))
+
+
+def object_cached(obj, stamp, expected, *, verify_object):
+    try:
+        if verify_object:
+            for path in (obj, stamp):
+                info = path.lstat()
+                if (not stat.S_ISREG(info.st_mode)
+                        or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    return False
+        elif not obj.is_file() or not stamp.is_file():
+            return False
+        record = stamp.read_text(encoding="ascii")
+        if not verify_object:
+            return record == expected
+        key, _, digest = record.partition("\n")
+        return (key == expected and len(digest) == 64 and file_sha256(obj) == digest)
+    except (OSError, UnicodeError):
+        return False
 
 
 def helper(source, name, arguments):
@@ -301,6 +429,41 @@ class Pipeline:
             env["GCC_EXEC_PREFIX"] = str(tc / "lib/gcc")+"/"
         return env
 
+    def shared_compile_inputs(self):
+        declared = self.manifest.get("guest_compile_inputs")
+        if (not isinstance(declared, str) or not re.fullmatch(r"[0-9a-f]{64}", declared)
+                or any(name.upper() in COMPILER_ENV_OVERRIDES for name in self.env)):
+            return None
+        started = time.monotonic()
+        try:
+            current = guest_compile_inputs(self.bundle)
+        except (OSError, ValueError):
+            self.log_timing("compile-inputs", started, verified=False)
+            return None
+        self.log_timing("compile-inputs", started, matches_package=current == declared)
+        return current
+
+    def object_directory(self, name):
+        return managed_directory(self.data, "guest-objects-v1", self.boot_config, self.compiler, name)
+
+    @contextmanager
+    def shared_precompiled_headers(self):
+        headers = []
+        try:
+            for name in ("pch-capture", "pch-final"):
+                directory = self.object_directory(name)
+                header = PrecompiledHeader(directory, cwd=directory)
+                if any(path not in header.files() for path in directory.iterdir()):
+                    with tempfile.TemporaryDirectory(dir=directory.parent, prefix=".pch-cleanup-") as previous:
+                        directory.replace(Path(previous) / "headers")
+                        directory.mkdir()
+                headers.append(header)
+            yield headers
+        finally:
+            for header in headers:
+                for path in header.files():
+                    path.unlink(missing_ok=True)
+
     def report_stage(self, step, detail, fraction=0.0):
         if step is None:
             self.progress(detail)
@@ -309,15 +472,18 @@ class Pipeline:
         title = tr("Etapa {step}/{stages} · {name}").format(step=step, stages=STAGE_COUNT, name=name)
         self.progress(PreparationProgress(title, detail, (step - 1 + fraction) / STAGE_COUNT))
 
-    def compile(self, directory, *, step=None, precompiled=None, capture=False):
-        generated = directory / "output"
+    def compile(self, directory, *, step=None, precompiled=None, capture=False,
+                compile_directory=None, compile_inputs=None):
+        shared = compile_directory is not None
+        generated = (compile_directory if shared else directory) / "output"
         cpp = sorted(generated.glob("*.cpp"))
         if not cpp:
             raise ValueError(tr("O recompilador não produziu código."))
         tc = self.bundle / "toolchain"
-        includes = [generated, self.source / "PS2Recomp/ps2xRuntime/include",
-                    self.source / "PS2Recomp/ps2xIOP/include", self.source / "raylib",
-                    self.source / "PS2Recomp/ps2xRuntime/src/lib/Kernel"]
+        local_headers = shared and has_local_generated_headers(generated)
+        includes = [self.source / path for path in INCLUDE_ROOTS]
+        if not local_headers:
+            includes.insert(0, generated)
         compiler = tc / "bin" / executable_name("g++")
         use_clang = self.use_clang
         link_flags = [str(compiler)]
@@ -347,8 +513,30 @@ class Pipeline:
                   *["-I"+str(p) for p in includes],
                   "-DPS2_RUNTIME_LOGS=1", "-DPS2X_ENABLE_IOP_RPC_TRACE=0", "-DPS2X_VU1_TRUST_FPU=1"]
         environment = self.compiler_env()
-        objects = directory / "objects"
-        objects.mkdir(exist_ok=True)
+        if shared:
+            flags.append("-Werror=date-time")
+            if use_clang:
+                flags.append("--no-default-config")
+            objects = managed_directory(compile_directory, "objects")
+            if precompiled is not None and not local_headers:
+                # A nonstandard output retains its own include search and PCH.
+                precompiled = PrecompiledHeader(generated, cwd=compile_directory)
+            compiler_environment = {name: environment.get(name) for name in
+                                    ("PATH", "SystemRoot", "LC_ALL", "LC_CTYPE", "LANG", "TZ")}
+            parameters = ("sotc-guest-object-v1", compile_inputs, flags, str(compile_directory),
+                          compiler_environment,
+                          tuple(sys.getwindowsversion()) if WINDOWS else os.confstr("CS_GNU_LIBC_VERSION"))
+            header_key = hashlib.sha256(json.dumps(parameters, sort_keys=True).encode())
+            for header in sorted(generated.rglob("*")):
+                if header.suffix != ".cpp" and header.is_file():
+                    record = (header.relative_to(generated).as_posix(), file_sha256(header))
+                    header_key.update(json.dumps(record).encode() + b"\n")
+        else:
+            objects = directory / "objects"
+            objects.mkdir(exist_ok=True)
+            header_key = hashlib.sha256(self.build_id.encode()+repr(flags).encode())
+            for header in sorted(generated.glob("*.h")):
+                header_key.update(header.read_bytes())
         # A smaller unity batch lets memory-capped build/QA machines compile
         # the same generated code. Per-batch content keys also cover regrouping.
         try:
@@ -356,52 +544,70 @@ class Pipeline:
         except ValueError:
             batch_size = 32
         batches = [cpp[i:i+batch_size] for i in range(0,len(cpp),batch_size)]
-        header_key = hashlib.sha256(self.build_id.encode()+repr(flags).encode())
-        for header in sorted(generated.glob("*.h")):
-            header_key.update(header.read_bytes())
         failed = threading.Event()
         def batch(item):
             if failed.is_set():
                 raise RuntimeError("Compilation cancelled after an earlier error")
             index, files = item
             unity = objects / f"batch-{index:04}.cpp"
-            unity.write_text("\n".join('#include "'+Path(os.path.relpath(f, objects)).as_posix()+'"' for f in files)+"\n")
+            unity_text = "\n".join('#include "'+Path(os.path.relpath(f, objects)).as_posix()+'"' for f in files)+"\n"
+            if not shared:
+                unity.write_text(unity_text)
             obj = unity.with_suffix(".o")
             key = header_key.copy()
             matching_prefix = False
             for position, source in enumerate(files):
                 content = source.read_bytes()
-                key.update(source.name.encode())
+                if shared:
+                    key.update(json.dumps((source.name, len(content))).encode() + b"\n")
+                else:
+                    key.update(source.name.encode())
                 key.update(content)
                 if position == 0 and precompiled is not None:
                     # Keep the first source's include order and leave special
                     # generated units with a different prefix on the usual path.
                     prefix = content[:len(GENERATED_HEADER_PREFIX) + 3].replace(b"\r\n", b"\n")
                     matching_prefix = prefix.startswith(GENERATED_HEADER_PREFIX_BYTES)
+            if shared:
+                key.update(unity_text.encode())
+                key.update(GENERATED_HEADER_PREFIX_BYTES if matching_prefix else b"no-pch")
             stamp = obj.with_suffix(".key")
             expected = key.hexdigest()
-            cached = obj.is_file() and stamp.is_file() and stamp.read_text() == expected
+            cached = object_cached(obj, stamp, expected, verify_object=shared)
             if not cached:
                 # A failed compiler may truncate/replace the old object. Never
                 # leave its old key behind: a later source/flag rollback could
                 # otherwise reuse that partial object as the previous build.
                 stamp.unlink(missing_ok=True)
+                target_obj = obj.with_suffix(".pending.o") if shared else obj
                 try:
+                    if shared:
+                        target_obj.unlink(missing_ok=True)
+                        write_cache_text(unity, unity_text)
                     prefix_flags = precompiled.flags(self, flags, environment, use_clang) if matching_prefix else ()
-                    target = ["-c", unity, "-o", obj]
+                    target = ["-c", unity, "-o", target_obj]
                     try:
-                        self.run([*flags, *prefix_flags, *target], env=environment)
+                        self.run([*flags, *prefix_flags, *target], cwd=compile_directory, env=environment)
                     except subprocess.CalledProcessError:
                         if not prefix_flags:
                             raise
                         precompiled.disable()
                         fallback = time.monotonic()
-                        self.run([*flags, *target], env=environment)
+                        self.run([*flags, *target], cwd=compile_directory, env=environment)
+                        prefix_flags = ()
                         self.log_timing("precompiled-header-fallback", fallback, stage=directory.name)
-                    stamp.write_text(expected)
+                    if shared:
+                        target_obj.replace(obj)
+                        if not matching_prefix or prefix_flags:
+                            write_cache_text(stamp, expected + "\n" + file_sha256(obj))
+                    else:
+                        stamp.write_text(expected)
                 except Exception:
                     failed.set()
                     raise
+                finally:
+                    if shared:
+                        target_obj.unlink(missing_ok=True)
             return obj, cached
 
         def report_batches(done, fresh, started):
@@ -419,7 +625,7 @@ class Pipeline:
             self.report_stage(step, detail, done / (len(batches) + 1))
 
         result = [None] * len(batches)
-        workers = build_workers(self.env)
+        workers = build_workers(self.env, clang=use_clang)
         started = time.monotonic()
         fresh = 0
         report_batches(0, fresh, started)
@@ -460,12 +666,39 @@ class Pipeline:
         self.log_timing("link", started, stage=directory.name)
         return executable
 
-    def stage(self, folder, *, step, precompiled=None):
+    def stage(self, folder, *, step, precompiled=None, compile_inputs=None):
         self.report_stage(step, tr("Gerando código para compilar…"))
         started = time.monotonic()
-        self.run([self.tool("ps2_recomp"), folder / "config.toml"],cwd=folder)
+        command = [self.tool("ps2_recomp"), folder / "config.toml"]
+        if compile_inputs is None:
+            self.run(command, cwd=folder)
+            self.log_timing("generate", started, stage=folder.name)
+            return self.compile(folder, step=step, precompiled=precompiled, capture=step < STAGE_COUNT)
+
+        # Only preparation under .build.lock passes the shared inputs. The
+        # compiler must see the same paths across kits, including for __FILE__.
+        work_parts = folder.absolute().relative_to(self.data.absolute()).parts
+        folder = managed_directory(self.data, *work_parts)
+        compile_directory = self.object_directory(folder.name)
+        fresh_output = folder / "output"
+        shared_output = compile_directory / "output"
+        with tempfile.TemporaryDirectory(dir=compile_directory, prefix=".output-") as temporary:
+            if check_plain_directory(fresh_output):
+                fresh_output.replace(Path(temporary) / "previous-generation")
+            self.run(command, cwd=folder)
+            if not check_plain_directory(fresh_output):
+                raise ValueError(tr("O recompilador não produziu código."))
+            if check_plain_directory(shared_output):
+                shared_output.replace(Path(temporary) / "previous-output")
+            fresh_output.replace(shared_output)
         self.log_timing("generate", started, stage=folder.name)
-        return self.compile(folder, step=step, precompiled=precompiled, capture=step < STAGE_COUNT)
+        try:
+            return self.compile(folder, step=step, precompiled=precompiled, capture=step < STAGE_COUNT,
+                                compile_directory=compile_directory, compile_inputs=compile_inputs)
+        finally:
+            if precompiled is not None:
+                for name in (".generated-prefix.hpp", ".generated-prefix.pch", ".generated-prefix.hpp.gch"):
+                    (shared_output / name).unlink(missing_ok=True)
 
     def capture(self, executable, disc, name):
         output = self.work / "captures" / (name.lower()+".bin")
@@ -527,14 +760,21 @@ class Pipeline:
                     return final
             self.log.write_text("Local static recompilation — "+self.build_id+"\n", encoding="utf-8")
             started = time.monotonic()
+            compile_inputs = self.shared_compile_inputs()
+            shared = {"compile_inputs": compile_inputs} if compile_inputs is not None else {}
+            if shared:
+                managed_directory(self.data, *self.work.relative_to(self.data).parts)
             if self.env.get("SOTC_BUILD_PCH") == "0":
-                self.prepare_stages(disc, None)
+                self.prepare_stages(disc, None, **shared)
+            elif shared:
+                with self.shared_precompiled_headers() as (captures, final_header):
+                    self.prepare_stages(disc, captures, final_header, **shared)
             else:
                 with tempfile.TemporaryDirectory(dir=self.work, prefix=".pch-") as temporary:
                     headers = Path(temporary)
                     final_headers = headers / "final"
                     final_headers.mkdir()
-                    self.prepare_stages(disc, PrecompiledHeader(headers), PrecompiledHeader(final_headers))
+                    self.prepare_stages(disc, PrecompiledHeader(headers), PrecompiledHeader(final_headers), **shared)
             self.report_stage(STAGE_COUNT, tr("Verificando a compilação…"), 1.0)
             pending = stamp.with_suffix(".tmp")
             try:
@@ -546,10 +786,16 @@ class Pipeline:
             self.log_timing("total", started)
             return final
 
-    def prepare_stages(self, disc, precompiled, final_header=None):
+    def prepare_stages(self, disc, precompiled, final_header=None, *, compile_inputs=None):
+        def stage_folder(name):
+            if compile_inputs is not None:
+                return managed_directory(self.work, name)
+            folder = self.work / name
+            folder.mkdir(exist_ok=True)
+            return folder
+
         self.report_stage(1, tr("Lendo os arquivos do disco…"))
-        boot = self.work / "boot"
-        boot.mkdir(exist_ok=True)
+        boot = stage_folder("boot")
         symbols = self.work / "symbols.txt"
         self.helper("symbols",[disc / "KERNEL.XFF",symbols])
         disc_boot = disc / self.boot_name
@@ -559,14 +805,14 @@ class Pipeline:
         config = re.sub(r'^input = .*$', lambda _: "input = " + json.dumps(boot_path, ensure_ascii=False),
                         config, flags=re.M)
         (boot / "config.toml").write_text(config, encoding="utf-8")
-        executable = self.stage(boot, step=1, precompiled=precompiled)
+        shared = {"compile_inputs": compile_inputs} if compile_inputs is not None else {}
+        executable = self.stage(boot, step=1, precompiled=precompiled, **shared)
         captures = []
         for step, module in enumerate(MODULES, 2):
             self.report_stage(step, tr("Carregando o módulo {name}…").format(name=module))
             capture = self.capture(executable,disc,module)
             captures.append((disc / (module+'.XFF'), capture))
-            folder = self.work / module.lower()
-            folder.mkdir(exist_ok=True)
+            folder = stage_folder(module.lower())
             specs = [[str(relative_path(xff, folder)), "auto", str(relative_path(ram, folder))]
                      for xff, ram in captures]
             self.helper("build_elf", [folder, disc_boot, symbols, "--modules-json", json.dumps(specs)], cwd=folder)
@@ -574,4 +820,5 @@ class Pipeline:
             if self.boot_name == PAL_BOOT:
                 config_args.append(self.boot_config)
             self.helper("gen_config",config_args)
-            executable = self.stage(folder, step=step, precompiled=final_header if step == STAGE_COUNT else precompiled)
+            executable = self.stage(folder, step=step, precompiled=final_header if step == STAGE_COUNT else precompiled,
+                                    **shared)

@@ -4,8 +4,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <mutex>
-#include <optional>
 
 // Lightweight counters for diagnosing rendering (printed with PS2X_STATS).
 namespace ps2_stats
@@ -27,43 +25,6 @@ namespace ps2_stats
     inline std::atomic<uint64_t> vif1Submissions{0}; // process-lifetime count for FPS
     inline std::atomic<uint64_t> vblanks{0};    // guest VBlanks, ever (the game's own clock)
     inline std::atomic<int> snapshotRequest{-1}; // PS2X_INPUT_SCRIPT SNAP entry waiting for a picture
-
-    // State loads can change the absolute VBlank tick in either direction.
-    // Synchronize rare restores with diagnostic samples, leaving ordinary ticks alone.
-    class VBlankTelemetry
-    {
-    public:
-        struct Sample
-        {
-            uint64_t tick = 0;
-            uint64_t restoreGeneration = 0;
-
-            constexpr std::optional<uint64_t> elapsedSince(const Sample &previous) const
-            {
-                if (restoreGeneration != previous.restoreGeneration || tick < previous.tick)
-                    return std::nullopt;
-                return tick - previous.tick;
-            }
-        };
-
-        void restore(std::atomic<uint64_t> &tick, uint64_t value)
-        {
-            const std::lock_guard lock(m_mutex);
-            tick.store(value);
-            ++m_restoreGeneration;
-        }
-
-        Sample sample(const std::atomic<uint64_t> &tick)
-        {
-            const std::lock_guard lock(m_mutex);
-            return {tick.load(std::memory_order_relaxed), m_restoreGeneration};
-        }
-
-    private:
-        std::mutex m_mutex;
-        uint64_t m_restoreGeneration = 0;
-    };
-    inline VBlankTelemetry vblankTelemetry;
 
     // Frame timeline (host microseconds), one frame from a VIF1 DMA kick
     // (the game hands its frame over) to the next: vu1 = kick -> the VU1

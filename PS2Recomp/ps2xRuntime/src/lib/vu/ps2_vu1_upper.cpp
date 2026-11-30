@@ -1,13 +1,35 @@
 #include "runtime/ps2_vu1.h"
 #include "ps2_vu1_detail.h"
 
+#include <array>
 #include <cmath>
+#if defined(USE_SSE2NEON) || defined(__aarch64__) || defined(__arm64__)
+#include "sse2neon.h"
+#else
+#include <immintrin.h>
+#endif
 #include <cstring>
 #include <limits>
 
 namespace
 {
-    using vu1detail::normalizeOperands4;
+    // Vector form of VU1Interpreter::normalizeOperand: denormals become signed
+    // zero and Inf/NaN become signed FLT_MAX.
+    inline std::array<float, 4> normalizeOperands4(const float *in)
+    {
+        const __m128i bits = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in));
+        const __m128i sign = _mm_and_si128(bits, _mm_set1_epi32(static_cast<int>(0x80000000u)));
+        const __m128i exponent = _mm_and_si128(_mm_srli_epi32(bits, 23), _mm_set1_epi32(0xFF));
+        const __m128i isZeroExp = _mm_cmpeq_epi32(exponent, _mm_setzero_si128());
+        const __m128i isMaxExp = _mm_cmpeq_epi32(exponent, _mm_set1_epi32(0xFF));
+        __m128i result = bits;
+        result = _mm_or_si128(_mm_andnot_si128(isZeroExp, result), _mm_and_si128(isZeroExp, sign));
+        const __m128i clamped = _mm_or_si128(sign, _mm_set1_epi32(0x7F7FFFFF));
+        result = _mm_or_si128(_mm_andnot_si128(isMaxExp, result), _mm_and_si128(isMaxExp, clamped));
+        std::array<float, 4> out;
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(out.data()), result);
+        return out;
+    }
 
     int32_t vuFloatToInt(float value, float scale)
     {

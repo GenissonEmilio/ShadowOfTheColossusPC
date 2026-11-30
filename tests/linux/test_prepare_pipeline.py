@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/desktop"))
 from pipeline import (GENERATED_HEADER_PREFIX_BYTES, MIB, PAL_BOOT, Pipeline, PrecompiledHeader,
-                      build_workers, cgroup_memory_headroom, executable_name)
+                      build_workers, cgroup_memory_headroom, executable_name, managed_directory)
 
 
 class PreparePipelineTests(unittest.TestCase):
@@ -72,6 +72,27 @@ class PreparePipelineTests(unittest.TestCase):
         self.assertTrue((boot / "objects/batch-0000.key").is_file())
         self.assertIn("precompiled-header-fallback", self.pipeline.log.read_text(encoding="utf-8"))
 
+    def test_legacy_kit_and_compiler_overrides_bypass_shared_cache(self):
+        with patch("pipeline.guest_compile_inputs") as digest:
+            self.assertIsNone(self.pipeline.shared_compile_inputs())
+            self.pipeline.manifest["guest_compile_inputs"] = "0" * 64
+            self.pipeline.env["CPATH"] = ""
+            self.assertIsNone(self.pipeline.shared_compile_inputs())
+            digest.assert_not_called()
+
+    def test_shared_work_directory_rejects_redirected_parents(self):
+        cache = self.pipeline.data / "guest-objects-v1"
+        cache.mkdir()
+        outside = self.pipeline.data.parent / "unmanaged"
+        outside.mkdir()
+        try:
+            (cache / "scus").symlink_to(outside, target_is_directory=True)
+        except (OSError, NotImplementedError) as error:
+            self.skipTest(f"Creating symlinks is unavailable: {error}")
+        with self.assertRaisesRegex(ValueError, "regular preparation directory"):
+            managed_directory(self.pipeline.data, "guest-objects-v1", "scus", "clang")
+        self.assertFalse((outside / "clang").exists())
+
     def test_clang_compiles_and_gcc_links(self):
         toolchain = self.pipeline.bundle / "toolchain"
         clang = toolchain / "bin" / executable_name("clang++")
@@ -102,6 +123,43 @@ class PreparePipelineTests(unittest.TestCase):
             with (patch("pipeline.WINDOWS", False),
                   patch("pipeline.cgroup_memory_headroom", return_value=2304 * MIB)):
                 self.assertEqual(build_workers({"SOTC_BUILD_JOBS": "6"}), 2)
+
+    def test_windows_clang_auto_respects_physical_cores_and_legacy_floor(self):
+        with (patch("pipeline.WINDOWS", True),
+              patch("pipeline.os.process_cpu_count", return_value=12, create=True),
+              patch("pipeline.windows_physical_cores", return_value=6) as cores,
+              patch("pipeline.available_memory") as memory):
+            for available_mib, expected in ((4096, 6), (5120, 6), (8192, 8), (1024, 1)):
+                with self.subTest(available_mib=available_mib):
+                    memory.return_value = available_mib * MIB
+                    self.assertEqual(build_workers({}, clang=True), expected)
+            memory.return_value = None
+            cores.reset_mock()
+            self.assertEqual(build_workers({}, clang=True), 2)
+            cores.assert_not_called()
+
+            memory.return_value = 4096 * MIB
+            cores.return_value = None
+            self.assertEqual(build_workers({}, clang=True), 4)
+
+            # Preserve the existing logical-CPU headroom on machines without SMT.
+            with patch("pipeline.os.process_cpu_count", return_value=4):
+                cores.return_value = 4
+                memory.return_value = 12288 * MIB
+                self.assertEqual(build_workers({}, clang=True), 3)
+
+    def test_clang_automatic_policy_preserves_manual_gcc_and_linux_results(self):
+        with (patch("pipeline.os.process_cpu_count", return_value=12, create=True),
+              patch("pipeline.available_memory", return_value=4096 * MIB),
+              patch("pipeline.windows_physical_cores", return_value=6) as cores):
+            with patch("pipeline.WINDOWS", True):
+                self.assertEqual(build_workers({"SOTC_BUILD_JOBS": "2"}, clang=True), 2)
+                self.assertEqual(build_workers({"SOTC_BUILD_JOBS": "32"}, clang=True), 8)
+                self.assertEqual(build_workers({"SOTC_BUILD_JOBS": "bad"}, clang=True), 4)
+                self.assertEqual(build_workers({}), 4)
+            with patch("pipeline.WINDOWS", False):
+                self.assertEqual(build_workers({}, clang=True), 4)
+            cores.assert_not_called()
 
     def test_cgroup_limits_follow_mount_roots_and_process_ancestors(self):
         root = self.pipeline.data

@@ -854,11 +854,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
         Target previous; // the last frame shown (feedbackBlur)
         bool previousReady = false;
-#ifdef PS2X_NATIVE_GL_SHARED
-        GLuint previousSceneFbo = 0; // previous.texture with the scene's shared depth/stencil
-        bool previousSceneFboAttempted = false;
-        bool previousNeedsOpaqueAlpha = false;
-#endif
         // Tuning midFrameRedraw: the picture up to a mid-frame effect's layer
         // drawn again into a target of its own (one per effect), and the
         // heat haze's 256 x 256 copy apart from the water's.
@@ -1640,67 +1635,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         }
 #endif
 
-#ifdef PS2X_NATIVE_GL_SHARED
-        void discardPreviousSceneFbo()
-        {
-            if (previousSceneFbo)
-                glDeleteFramebuffers(1, &previousSceneFbo);
-            previousSceneFbo = 0;
-            previousSceneFboAttempted = false;
-        }
-
-        void preparePreviousSceneFbo()
-        {
-            static const bool enabled = [] {
-                const char *value = std::getenv("SOTC_GL_HISTORY_SWAP");
-                return value && std::strcmp(value, "1") == 0;
-            }();
-            if (!enabled || previousSceneFboAttempted)
-                return;
-            previousSceneFboAttempted = true;
-            if (!previous.fbo || !color.depth)
-                return;
-
-            GLint drawFramebuffer = 0;
-            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebuffer);
-            GLuint candidate = 0;
-            glGenFramebuffers(1, &candidate);
-            if (candidate)
-                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, candidate);
-            // A failed bind leaves the old draw target active. Check before
-            // attaching anything there, and keep read bindings untouched.
-            GLenum error = glGetError();
-            GLenum status = 0;
-            if (candidate && error == GL_NO_ERROR)
-            {
-                glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, previous.texture, 0);
-                glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, color.depth, 0);
-                status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
-                error = glGetError();
-            }
-            if (candidate)
-                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(drawFramebuffer));
-            if (status == GL_FRAMEBUFFER_COMPLETE && error == GL_NO_ERROR)
-            {
-                previousSceneFbo = candidate;
-                std::fprintf(stderr, "[native:gl] history swap active at %ux%u\n", width, height);
-                return;
-            }
-            if (candidate)
-                glDeleteFramebuffers(1, &candidate);
-            std::fprintf(stderr, "[native:gl] history swap unavailable at %ux%u (status 0x%x, GL error 0x%x)\n",
-                         width, height, status, error);
-        }
-#endif
-
         void ensureTargets(uint32_t w, uint32_t h)
         {
             if (color.texture && width == w && height == h)
                 return;
-#ifdef PS2X_NATIVE_GL_SHARED
-            discardPreviousSceneFbo();
-            previousNeedsOpaqueAlpha = false;
-#endif
             makeTarget(color, w, h, true);
             makeTarget(background, w, h, true);
             makeTarget(snapshot, w, h, false);
@@ -1904,11 +1842,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             if (!read(previous, width, height, state.previous) ||
                 (bloomHistory && !read(bloomTex[2], std::max(width / 4u, 1u), std::max(height / 4u, 1u), state.bloomPixels)) ||
                 (gsBloomHistory && !read(gsBloom[4], 64, 64, state.gsBloomPixels))) return false;
-            // The history copy writes opaque alpha. Effect shaders use only
-            // RGB, and snapshots retain the same opaque history bytes.
-            if (previousNeedsOpaqueAlpha)
-                for (size_t i = 3; i < state.previous.size(); i += 4)
-                    state.previous[i] = 255;
             ps2state::Writer writer(out, error, native_renderer::detail::HistoryStateLimit);
             return native_renderer::detail::historyStateCodec(writer, state);
 #else
@@ -1971,14 +1904,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             }
             ensureTargets(state.width, state.height);
             if (glGetError() != GL_NO_ERROR) { error = "Cannot prepare native state dimensions."; return false; }
-            if (static_cast<GLuint>(restore.framebuffer) == previousSceneFbo)
-                restore.framebuffer = 0;
-            if (static_cast<GLuint>(restore.readFramebuffer) == previousSceneFbo)
-                restore.readFramebuffer = 0;
-            discardPreviousSceneFbo();
             std::swap(previous, staged[0]);
             previousReady = true;
-            previousNeedsOpaqueAlpha = false;
             if (state.bloom) std::swap(bloomTex[2], staged[1]);
             if (state.gsBloom) std::swap(gsBloom[4], staged[2]);
             for (const Target &replaced : staged)
@@ -2136,7 +2063,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         }
 
         void render(uint32_t w, uint32_t h, bool timed);
-        void present(uint32_t w, uint32_t h, bool timed);
 
 #if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
         const float *alphaSkinPalette(const Draw &d, uint32_t count)
@@ -2492,9 +2418,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
     void Renderer::render(uint32_t w, uint32_t h, bool timed)
     {
         ensureTargets(w, h);
-#ifdef PS2X_NATIVE_GL_SHARED
-        preparePreviousSceneFbo();
-#endif
         uint32_t alphaSplitTriangles = 0, alphaRangeDraws = 0, alphaDepthDraws = 0, alphaCulledTriangles = 0;
         boundFbo = boundProgram = ~0u;
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -3631,12 +3554,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             std::swap(bloomTex[1], bloomTex[2]);
             bloomHistory = true;
         }
-#ifdef PS2X_NATIVE_GL_SHARED
-        const bool swapHistory = previousSceneFbo != 0;
-#else
-        constexpr bool swapHistory = false;
-#endif
-        if (previous.fbo && !swapHistory)
+        if (previous.fbo)
         {
             copy(colorPlain, previous);
             previousReady = true;
@@ -3646,26 +3564,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         if (alphaTrace && arenaFrame % 60u == 0u && alphaTraceRows++ < 120u)
             std::fprintf(stderr, "[alpha-depth] frame=%llu mixed_triangles=%u range_draws=%u extra_depth_draws=%u offscreen_mixed_triangles=%u\n",
                          static_cast<unsigned long long>(arenaFrame), alphaSplitTriangles, alphaRangeDraws, alphaDepthDraws, alphaCulledTriangles);
-        present(w, h, timed);
-#ifdef PS2X_NATIVE_GL_SHARED
-        if (swapHistory)
-        {
-            // Each texture retains its two FBOs. Only color owns the depth
-            // texture, which also stays attached to the stencil and glow passes.
-            std::swap(color.texture, previous.texture);
-            std::swap(color.fbo, previousSceneFbo);
-            std::swap(colorPlain.fbo, previous.fbo);
-            colorPlain.texture = color.texture;
-            previousReady = previousNeedsOpaqueAlpha = true;
-            boundFbo = ~0u;
-            // A feedback draw can leave the next render target bound as uTex.
-            bindTexture(0, 0);
-        }
-#endif
-    }
-
-    void Renderer::present(uint32_t w, uint32_t h, bool timed)
-    {
         if (const auto &hook = native_renderer::detail::presentHook())
         {
             // The host shows a copy of its own: the next frame starts drawing
@@ -3904,17 +3802,15 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 w = std::max(1u, w / 2u);
                 h = std::max(1u, h / 2u);
             }
-            recordTextureUpload(key, width, height, rgba, bytes, levels);
+            Renderer::Upload *u = queue(Renderer::Upload::TextureKind, key, 0u, rgba, bytes);
+            if (!u)
+                return; // not known: asked for again next time
+            u->width = width;
+            u->height = height;
+            u->levels = levels;
+            m_knownTextures.insert(key);
+            flushIfLarge();
         }
-#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
-        void uploadOwnedTexture(uint64_t key, uint32_t width, uint32_t height, std::vector<uint8_t> &&rgba, uint32_t levels) override
-        {
-            // Some producers grow their mip chain geometrically. Keep the
-            // queue's byte budget tied to the allocation it actually holds.
-            auto *owner = rgba.capacity() == rgba.size() ? &rgba : nullptr;
-            recordTextureUpload(key, width, height, rgba.data(), rgba.size(), levels, owner);
-        }
-#endif
         void beginFrame() override { clearFrame(); }
         void draw(uint64_t mesh, const float clip[16], const native_renderer::DrawState &state) override { m_rec.draws.emplace_back(mesh, clip, state); }
         void setFog(const native_renderer::Fog &fog) override { m_rec.fog = fog; }
@@ -4218,23 +4114,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             m_rec.frameMeshes.clear();
         }
 
-        void recordTextureUpload(uint64_t key, uint32_t width, uint32_t height, const uint8_t *rgba, size_t bytes,
-                                 uint32_t levels, std::vector<uint8_t> *owner = nullptr)
-        {
-            Renderer::Upload *u = queue(Renderer::Upload::TextureKind, key, 0u, rgba, bytes, 0u, owner);
-            if (!u)
-                return; // not known: asked for again next time
-            u->width = width;
-            u->height = height;
-            u->levels = levels;
-            m_knownTextures.insert(key);
-            flushIfLarge();
-        }
-
-        // The queue owns the bytes until the render worker uploads them.
-        // A failed allocation leaves the resource eligible for a retry.
-        Renderer::Upload *queue(Renderer::Upload::Kind kind, uint64_t id, uint32_t count, const uint8_t *data,
-                                size_t bytes, size_t extra = 0, std::vector<uint8_t> *owner = nullptr)
+        // An upload with its own copy of the data (the caller's buffer is
+        // reused at once). nullptr when the heap has no room for it (the
+        // caller does not count it as uploaded: it is asked for again).
+        Renderer::Upload *queue(Renderer::Upload::Kind kind, uint64_t id, uint32_t count, const uint8_t *data, size_t bytes, size_t extra = 0)
         {
             if (m_heapLimit && m_heap + m_recUploadBytes + bytes + extra > m_heapLimit)
             {
@@ -4254,10 +4137,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 u.kind = kind;
                 u.id = id;
                 u.count = count;
-                if (owner)
-                    u.bytes = std::move(*owner);
-                else
-                    u.bytes.assign(data, data + bytes);
+                u.bytes.assign(data, data + bytes);
             }
             catch (const std::bad_alloc &)
             {
@@ -4538,7 +4418,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 {
 #ifdef PS2X_NATIVE_GL_SHARED
                     lock.unlock();
-                    r->discardPreviousSceneFbo();
                     r->destroySharedFrames();
 #endif
                     return;

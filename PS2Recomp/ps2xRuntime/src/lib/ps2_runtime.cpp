@@ -728,29 +728,6 @@ namespace
     // Audio callbacks may still be draining the IOP's ring buffer at shutdown.
     std::atomic<ps2x::iop::IopSubsystem *> g_spu2AudioSource{nullptr};
     std::mutex g_stateAudioMutex;
-#ifdef PS2X_DESKTOP_VIDEO
-    bool g_audioMixedProcessorAttached = false;
-
-    ps2x::iop::AudioDeviceTiming audioDeviceTiming()
-    {
-        static const auto timing = [] {
-            using ps2x::iop::AudioDeviceTiming;
-            if (const char *value = std::getenv("PS2X_AUDIO_STREAM_BURST_CREDIT"); value && std::atoi(value) != 0)
-                return AudioDeviceTiming::RetainBurstCredit;
-            if (const char *value = std::getenv("PS2X_AUDIO_STREAM_STATS"); value && std::atoi(value) != 0)
-                return AudioDeviceTiming::Measure;
-            return AudioDeviceTiming::Disabled;
-        }();
-        return timing;
-    }
-
-    void spu2AudioDeviceBufferFinished(void *, unsigned int frames)
-    {
-        std::lock_guard<std::mutex> stateLock(g_stateAudioMutex);
-        if (auto *iop = g_spu2AudioSource.load(std::memory_order_acquire))
-            iop->finishAudioDeviceBuffer(frames);
-    }
-#endif
 }
 
 PS2Runtime::~PS2Runtime()
@@ -765,13 +742,6 @@ PS2Runtime::~PS2Runtime()
 #else
         if (IsAudioDeviceReady())
         {
-#ifdef PS2X_DESKTOP_VIDEO
-            if (g_audioMixedProcessorAttached)
-            {
-                DetachAudioMixedProcessor(spu2AudioDeviceBufferFinished);
-                g_audioMixedProcessorAttached = false;
-            }
-#endif
             CloseAudioDevice();
             m_audioBackend.setAudioReady(false);
         }
@@ -1076,13 +1046,7 @@ namespace
         auto *out = static_cast<int16_t *>(buffer);
         size_t produced = 0;
         if (ps2x::iop::IopSubsystem *iop = g_spu2AudioSource.load(std::memory_order_acquire))
-        {
-#ifdef PS2X_DESKTOP_VIDEO
-            produced = iop->readAudio(out, frames, audioDeviceTiming());
-#else
             produced = iop->readAudio(out, frames);
-#endif
-        }
         if (produced < frames)
             std::memset(out + produced * 2u, 0, (frames - produced) * 2u * sizeof(int16_t));
         const int volume = hostmenu::settings().volume.load(std::memory_order_relaxed);
@@ -1273,14 +1237,6 @@ bool PS2Runtime::initialize(const char *title)
             SetAudioStreamBufferSizeDefault(1024);
             spu2Stream = LoadAudioStream(48000, 16, 2);
             SetAudioStreamCallback(spu2Stream, spu2AudioCallback);
-#ifdef PS2X_DESKTOP_VIDEO
-            if (audioDeviceTiming() != ps2x::iop::AudioDeviceTiming::Disabled)
-            {
-                // raylib calls this once after mixing all source chunks for the device buffer.
-                AttachAudioMixedProcessor(spu2AudioDeviceBufferFinished);
-                g_audioMixedProcessorAttached = true;
-            }
-#endif
             PlayAudioStream(spu2Stream);
         }
 #endif
@@ -3350,13 +3306,6 @@ void PS2Runtime::run()
     std::pair<uint32_t, uint32_t> softTextureSize;
     desktop_video::PresentedFrame gsPresentation;
     desktop_video::FrameCounts lastStatsPresentation;
-    static const bool streamStatsEnabled = [] {
-        const char *value = std::getenv("PS2X_AUDIO_STREAM_STATS");
-        return value && std::atoi(value) != 0;
-    }();
-    ps2_stats::VBlankTelemetry::Sample lastStatsVBlank;
-    if (streamStatsEnabled)
-        lastStatsVBlank = ps2_stats::vblankTelemetry.sample(m_memory.gs().vsyncTick);
     double lastRealTime = -1.0;
     std::vector<double> realFrameGaps;
     struct DisplayTiming
@@ -3840,14 +3789,6 @@ void PS2Runtime::run()
                       << " repeatedFps=" << (presentation.repeated - lastStatsPresentation.repeated) / statsWindow
                       << " gsFps=" << gsFps
                       << " guestHz=" << (eeScheduler().palVideoMode() ? 50.0 : 59.94)
-                      << [this, statsWindow, &lastStatsVBlank] {
-                          if (!streamStatsEnabled)
-                              return std::string();
-                          const auto current = ps2_stats::vblankTelemetry.sample(m_memory.gs().vsyncTick);
-                          const auto elapsed = current.elapsedSince(lastStatsVBlank);
-                          lastStatsVBlank = current;
-                          return elapsed ? " guestVBlankHz=" + std::to_string(*elapsed / statsWindow) : std::string();
-                      }()
 #else
                       << " shownFps=" << gsFps
 #endif

@@ -68,7 +68,7 @@ jobs:
         run: |
           targets=(ShadowOfTheColossusPC sotc-thread-load-test sotc-windows-state-file-test)
           if [[ -z "$COMPILER_VERSION" ]]; then
-            targets+=(ps2_recomp sotc-windows-base sotc-video-tool sotc-input-tool sotc-runtime-state-test sotc-controller-profile-test sotc-vif1-unpack-test sotc-vu1-normalize-test)
+            targets+=(ps2_recomp sotc-windows-base sotc-video-tool sotc-input-tool sotc-runtime-state-test sotc-controller-profile-test sotc-vif1-unpack-test)
           fi
           cmake --build build/windows --parallel 2 --target "${targets[@]}"
           build/windows/ps2xRuntime/sotc-thread-load-test.exe
@@ -82,13 +82,6 @@ jobs:
               "$(cygpath -am "$RUNNER_TEMP")/sotc-runtime-state-check" "$legacy_fixture"
             build/windows/ps2xRuntime/sotc-controller-profile-test.exe
             build/windows/ps2xRuntime/sotc-vif1-unpack-test.exe
-            for mode in 0 1; do
-              env -u PS2X_VU1_EXACT PS2X_VU1_PACKED_NORMALIZE="$mode" PS2X_PAL_PROFILE=0 \
-                build/windows/ps2xRuntime/sotc-vu1-normalize-test.exe > "$RUNNER_TEMP/sotc-vu1-normalize-$mode.log"
-            done
-            python -c 'from pathlib import Path; import sys; a, b = map(Path, sys.argv[1:]); sys.exit(0 if a.read_bytes() == b.read_bytes() else "Scalar and packed VU1 fixture outputs differ")' \
-              "$RUNNER_TEMP/sotc-vu1-normalize-0.log" "$RUNNER_TEMP/sotc-vu1-normalize-1.log"
-            cat "$RUNNER_TEMP/sotc-vu1-normalize-1.log"
           fi
       - name: Package native launcher and compiler
         run: |
@@ -161,6 +154,8 @@ jobs:
           & "$bin/python.exe" -X utf8 tools/linux/test_compiler.py --program $program
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$bin/python.exe" -X utf8 tests/windows/test_unicode_prepare.py --program $program
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$bin/python.exe" -X utf8 tools/linux/test_guest_object_cache.py --program $program
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$bin/python.exe" -X utf8 -m unittest discover -s tests/windows -p 'test_compiler_manifest.py' -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

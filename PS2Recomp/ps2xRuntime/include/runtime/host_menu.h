@@ -45,6 +45,8 @@ namespace hostmenu
     // Writes them (and the renderer adjustments, native_tuning.h) now.
     void saveSettings();
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    // Called when the game's widescreen projection hook is installed.
+    void enableWidescreen();
     enum class CampaignLanguage { Cancel, Original, PortugueseBrazil };
     // Invoked before booting an American disc with an installed translation.
     CampaignLanguage chooseCampaignLanguage(bool systemPortuguese);

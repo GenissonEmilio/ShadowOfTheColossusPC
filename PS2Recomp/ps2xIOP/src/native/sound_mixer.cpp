@@ -79,18 +79,10 @@ namespace ps2x::iop::detail
         m_streamIopCycle.store(kNoStreamTime, std::memory_order_relaxed);
         m_streamLastCycle = kNoStreamTime;
         m_streamSample = 0u;
-        resetDeviceClock();
-        m_streamStats = {};
+        m_streamFramesMixed = m_streamFramesHeld = 0u;
+        m_streamStatsTime = {};
         m_lastStreamSends = {};
         m_streamGain = 0;
-    }
-
-    void SoundMixer::resetDeviceClock()
-    {
-        // A reset between source requests leaves only part of a device buffer.
-        const bool partial = m_deviceClock.partial || m_deviceClock.requestedFrames != 0u;
-        m_deviceClock = {};
-        m_deviceClock.partial = partial;
     }
 
     void SoundMixer::setStreamVoices(int core, uint32_t mask, bool enabled)
@@ -113,120 +105,40 @@ namespace ps2x::iop::detail
         }
     }
 
-    uint32_t SoundMixer::streamBudget(uint32_t frames, size_t deviceBurstFrames, bool trace)
+    uint32_t SoundMixer::streamBudget(uint32_t frames)
     {
         const uint64_t cycle = m_streamIopCycle.load(std::memory_order_relaxed);
         if (cycle == kNoStreamTime)
             return 0;
         const uint64_t guestSample = cycle / CyclesPerSample;
         if (m_streamLastCycle == kNoStreamTime || cycle < m_streamLastCycle)
-        {
             m_streamSample = guestSample;
-            if (m_streamLastCycle != kNoStreamTime)
-            {
-                resetDeviceClock();
-                deviceBurstFrames = 0u;
-            }
-        }
         m_streamLastCycle = cycle;
-        // A continuous device buffer can use credit earned since the preceding
-        // buffer. The forward limit still depends only on the guest clock.
-        const uint64_t carry = std::max<uint64_t>(kStreamLeadFrames, deviceBurstFrames);
-        const uint64_t earliest = guestSample > carry ? guestSample - carry : 0u;
-        if (m_streamSample < earliest)
-        {
-            if (trace)
-                m_streamStats.discardedFrames += earliest - m_streamSample;
-            m_streamSample = earliest;
-        }
+        // Absorb callback bursts without letting stream completion run far
+        // ahead of the EE. Stale credit after a host audio pause is discarded.
+        m_streamSample = std::max(m_streamSample, guestSample > kStreamLeadFrames
+                                                  ? guestSample - kStreamLeadFrames : 0u);
         const uint64_t limit = guestSample + kStreamLeadFrames;
         const uint32_t available = static_cast<uint32_t>(std::min<uint64_t>(frames, limit - m_streamSample));
-        if (trace && deviceBurstFrames != 0u && guestSample > m_streamSample + kStreamLeadFrames)
-            m_streamStats.retainedFrames += std::min<uint64_t>(available, guestSample - m_streamSample - kStreamLeadFrames);
         m_streamSample += available;
         return available;
     }
 
-    void SoundMixer::recordDeviceRequest(size_t frames, Clock::time_point now)
-    {
-        auto &device = m_deviceClock;
-        if (device.requestedFrames == 0u)
-        {
-            if (now == Clock::time_point{})
-                now = Clock::now();
-            // Raylib requests converter input from this stream. These counts
-            // and the corresponding duration use the 48 kHz source rate.
-            using SourceFrames = std::chrono::duration<int64_t, std::ratio<1, 48000>>;
-            const auto periodWithGrace = SourceFrames(device.previousFrames + kStreamLeadFrames);
-            const auto gap = now - device.started;
-            const bool continuous = device.previousFrames != 0u && device.started != Clock::time_point{} &&
-                                    gap >= Clock::duration::zero() && gap <= periodWithGrace;
-            device.continuousFrames = continuous ? device.previousFrames : 0u;
-            device.started = now;
-        }
-        device.requestedFrames += std::min(frames, std::numeric_limits<size_t>::max() - device.requestedFrames);
-    }
-
-    void SoundMixer::finishAudioDeviceBuffer(size_t outputFrames)
-    {
-        if (!pullMode())
-            return;
-        auto lock = hold();
-        auto &device = m_deviceClock;
-        if (streamStats())
-        {
-            m_streamStats.maxDeviceOutputFrames = std::max(m_streamStats.maxDeviceOutputFrames, outputFrames);
-            m_streamStats.maxDeviceSourceFrames = std::max(m_streamStats.maxDeviceSourceFrames, device.requestedFrames);
-        }
-        // Periods larger than a quarter-second are unsuitable for carry.
-        device.previousFrames = !device.partial && device.requestedFrames <= kMaxDeviceBurstFrames ? device.requestedFrames : 0u;
-        device.requestedFrames = device.continuousFrames = 0u;
-        device.partial = false;
-    }
-
-    void SoundMixer::recordStreamRequest(size_t frames)
-    {
-        auto &stats = m_streamStats;
-        const auto now = std::chrono::steady_clock::now();
-        if (stats.lastRequest == std::chrono::steady_clock::time_point{})
-            stats.windowStart = now;
-        else
-        {
-            const auto gap = std::chrono::duration_cast<std::chrono::microseconds>(now - stats.lastRequest).count();
-            stats.maxRequestGapUs = std::max(stats.maxRequestGapUs, static_cast<uint64_t>(gap));
-        }
-        stats.lastRequest = now;
-        ++stats.requests;
-        stats.requestedFrames += frames;
-        stats.maxRequestFrames = std::max<uint64_t>(stats.maxRequestFrames, frames);
-    }
-
     void SoundMixer::reportStreamStats()
     {
-        auto &stats = m_streamStats;
-        const auto elapsed = stats.lastRequest - stats.windowStart;
-        if (elapsed < std::chrono::seconds(1))
+        if (!m_streamFramesMixed && !m_streamFramesHeld)
+            return;
+        const auto now = std::chrono::steady_clock::now();
+        if (m_streamStatsTime == std::chrono::steady_clock::time_point{})
+            m_streamStatsTime = now;
+        if (now - m_streamStatsTime < std::chrono::seconds(1))
             return;
         const int count = std::popcount(m_streamVoices[0]) + std::popcount(m_streamVoices[1]);
-        const uint64_t cycle = m_streamIopCycle.load(std::memory_order_relaxed);
-        std::fprintf(stderr, "[audio-stream] mode=%s voices=%d mixedFrames=%llu heldFrames=%llu"
-                     " discardedCreditFrames=%llu retainedCreditFrames=%llu"
-                     " pcmSuppliedCoreFrames=%llu pcmRoutedNonzeroCoreFrames=%llu guestIopSample=%llu"
-                     " appCallbacks=%llu requestedFrames=%llu maxAppCallbackFrames=%llu maxAppCallbackGapUs=%llu"
-                     " maxDeviceOutputFrames=%zu maxDeviceSourceFrames48k=%zu windowMs=%lld\n",
+        std::fprintf(stderr, "[audio-stream] mode=%s voices=%d mixedFrames=%llu heldFrames=%llu\n",
                      guestStreamClock() ? "guest" : "pull", count,
-                     static_cast<unsigned long long>(stats.mixedFrames), static_cast<unsigned long long>(stats.heldFrames),
-                     static_cast<unsigned long long>(stats.discardedFrames), static_cast<unsigned long long>(stats.retainedFrames),
-                     static_cast<unsigned long long>(stats.pcmSuppliedCoreFrames),
-                     static_cast<unsigned long long>(stats.pcmRoutedNonzeroCoreFrames),
-                     static_cast<unsigned long long>(cycle == kNoStreamTime ? 0u : cycle / CyclesPerSample),
-                     static_cast<unsigned long long>(stats.requests), static_cast<unsigned long long>(stats.requestedFrames),
-                     static_cast<unsigned long long>(stats.maxRequestFrames), static_cast<unsigned long long>(stats.maxRequestGapUs),
-                     stats.maxDeviceOutputFrames, stats.maxDeviceSourceFrames,
-                     static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()));
-        const auto lastRequest = stats.lastRequest;
-        stats = {};
-        stats.windowStart = stats.lastRequest = lastRequest;
+                     static_cast<unsigned long long>(m_streamFramesMixed), static_cast<unsigned long long>(m_streamFramesHeld));
+        m_streamFramesMixed = m_streamFramesHeld = 0u;
+        m_streamStatsTime = now;
     }
 
     int32_t SoundMixer::sweepVolume(uint16_t value)
@@ -615,7 +527,7 @@ namespace ps2x::iop::detail
     // Mixes frames in blocks: every playing voice over the block first
     // (into its core's dry / reverb sums), then the two cores sample by
     // sample (input, reverb, core 0 into core 1, master volume).
-    void SoundMixer::render(int16_t *destination, uint32_t n, uint32_t streamFrames, bool guestClock, bool tracePcm)
+    void SoundMixer::render(int16_t *destination, uint32_t n, uint32_t streamFrames, bool guestClock)
     {
         int32_t sums[2][4][kBlock]; // per core: dry L, dry R, wet L, wet R
         int32_t left[kBlock], right[kBlock];
@@ -695,13 +607,6 @@ namespace ps2x::iop::detail
                     core.input.pop_front();
                     inputL = (frame[0] * core.inputL) >> 15;
                     inputR = (frame[1] * core.inputR) >> 15;
-                    if (tracePcm)
-                    {
-                        // Count per-core input, after input gain and before dry/reverb mixing.
-                        ++m_streamStats.pcmSuppliedCoreFrames;
-                        if ((inputL != 0 && (core.routing & 0x0a0u)) || (inputR != 0 && (core.routing & 0x050u)))
-                            ++m_streamStats.pcmRoutedNonzeroCoreFrames;
-                    }
                     if (m_inputRefill && core.input.size() == 256u)
                         m_inputRefill(c);
                 }
@@ -793,7 +698,7 @@ namespace ps2x::iop::detail
         }
     }
 
-    size_t SoundMixer::readOutput(int16_t *destination, size_t frames, AudioDeviceTiming timing, Clock::time_point requestTime)
+    size_t SoundMixer::readOutput(int16_t *destination, size_t frames)
     {
         if (pullMode())
         {
@@ -804,23 +709,17 @@ namespace ps2x::iop::detail
             {
                 const uint32_t n = static_cast<uint32_t>(std::min<size_t>(frames - done, kBlock));
                 auto lock = hold();
-                if (timing != AudioDeviceTiming::Disabled && done == 0u)
-                    recordDeviceRequest(frames, requestTime);
                 const bool active = (m_streamVoices[0] | m_streamVoices[1]) != 0u;
-                const size_t burstFrames = timing == AudioDeviceTiming::RetainBurstCredit ? m_deviceClock.continuousFrames : 0u;
-                const uint32_t streamFrames = guestClock && active
-                    ? streamBudget(n, burstFrames, trace) : n;
-                if (trace && done == 0u)
-                    recordStreamRequest(frames);
-                render(destination + done * 2u, n, streamFrames, guestClock && active, trace);
+                const uint32_t streamFrames = guestClock && active ? streamBudget(n) : n;
+                render(destination + done * 2u, n, streamFrames, guestClock && active);
                 pushOutput(destination + done * 2u, n);
                 done += n;
                 if (trace)
                 {
                     if (active)
                     {
-                        m_streamStats.mixedFrames += streamFrames;
-                        m_streamStats.heldFrames += n - streamFrames;
+                        m_streamFramesMixed += streamFrames;
+                        m_streamFramesHeld += n - streamFrames;
                     }
                     if (done == frames)
                         reportStreamStats();

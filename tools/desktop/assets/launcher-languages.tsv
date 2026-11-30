@@ -241,6 +241,7 @@ Alto (legado)	High (legacy)	Alto (anterior)	高（従来）
 Ultra (legado)	Ultra (legacy)	Ultra (anterior)	最高（従来）
 Personalizado (F1)	Custom (F1)	Personalizado (F1)	カスタム（F1）
 Equilibrado suaviza bordas. Aprimorado e Ultra aumentam a resolução e o detalhe da água. Ajuste cada opção no jogo em F1 → Qualidade.	Balanced smooths edges. Enhanced and Ultra raise resolution and water detail. Adjust individual options in F1 → Quality.	Equilibrado suaviza los bordes. Mejorado y Ultra aumentan la resolución y el detalle del agua. Ajusta cada opción en F1 → Calidad.	バランスは輪郭を滑らかにします。高画質と最高画質は解像度と水の描写を向上させます。個別の設定はゲーム内の F1 → 品質で変更できます。
+O perfil gráfico requer o renderizador nativo. Na edição PAL, o FXAA pode ser ajustado em F1 → Qualidade.	The graphics preset requires the native renderer. In the PAL edition, adjust FXAA in F1 → Quality.	El perfil gráfico requiere el renderizador nativo. En la edición PAL, ajusta FXAA en F1 → Calidad.	グラフィックプリセットにはネイティブレンダラーが必要です。PAL 版では F1 → 品質から FXAA を調整できます。
 O arquivo escolhido não foi encontrado.	The selected file was not found.	No se encontró el archivo seleccionado.	選択したファイルが見つかりませんでした。
 Lendo e validando o disco…	Reading and verifying the disc…	Leyendo y verificando el disco…	ディスクを読み込み、検証中…
 A compilação não terminou. Consulte {path}	Compilation did not finish. See {path}	La compilación no terminó. Consulta {path}	コンパイルが完了しませんでした。{path} を確認してください。
@@ -307,6 +308,7 @@ Pasta indisponível: {name}	Folder unavailable: {name}	Carpeta no disponible: {n
 Texturas originais	Original textures	Texturas originales	元のテクスチャ
 Escolha uma pasta com texturas PNG nomeadas pelo código do port.	Choose a folder with PNGs named with the port’s texture IDs.	Elige una carpeta con PNG nombrados con los identificadores del port.	このポートのテクスチャ ID の PNG があるフォルダーを選んでください。
 Widescreen 16:9 · câmera ampliada	Widescreen 16:9 · wider view	Pantalla panorámica 16:9 · vista ampliada	ワイド 16:9 · ワイドカメラ
+Widescreen 16:9 · indisponível no PAL	Widescreen 16:9 · unavailable in PAL	Pantalla panorámica 16:9 · no disponible en PAL	ワイド 16:9 · PAL 版では利用不可
 F11 alterna entre janela e tela cheia. Widescreen amplia a visão lateral e preserva o quadro 16:9 em outras proporções.	F11 toggles fullscreen. Widescreen expands the view horizontally and keeps a 16:9 frame on other displays.	F11 activa o desactiva la pantalla completa. El modo panorámico amplía la vista lateral y conserva el marco 16:9 en otras pantallas.	F11 で全画面を切り替えます。ワイドモードでは左右をより多く表示し、画面の比率に合わせて 16:9 を維持します。
 Mais opções	More Options	Más opciones	追加オプション
 Compilação local	Local compilation	Compilación local	ローカルコンパイル

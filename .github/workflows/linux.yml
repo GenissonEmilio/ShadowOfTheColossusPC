@@ -76,6 +76,7 @@ jobs:
           LD_LIBRARY_PATH="$PWD/artifacts/compiler/lib" artifacts/compiler/bin/ps2_recomp --help
           test -f artifacts/compiler/manifest.json
           python3 tools/desktop/release/test_recomplauncher.py --program dist/ShadowOfTheColossusPC
+          python3 tools/linux/test_guest_object_cache.py --program dist/ShadowOfTheColossusPC
       - name: Execute EE branch, video timing and IOP audio checks (no ROM)
         run: |
           # Test/analyzer setup fetches its pinned JSON dependency; execution is offline.
@@ -97,11 +98,6 @@ jobs:
           docker run --rm --init --cpus=1 --memory=1000m --memory-swap=1000m --network=none \
             -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src:z" \
             sotc-linux-builder bash tools/linux/test_vif1_unpack.sh
-      - name: VU1 packed normalization differential (no ROM)
-        run: |
-          docker run --rm --init --cpus=1 --memory=1000m --memory-swap=1000m --network=none \
-            -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src:z" \
-            sotc-linux-builder bash tools/linux/test_vu1_packed_normalize.sh
       - name: Native fidelity, vector contexts and callback stacks (no ROM)
         run: |
           docker run --rm --init --cpus=2 --memory=1600m --memory-swap=1600m --network=none \

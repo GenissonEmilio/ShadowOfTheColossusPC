@@ -27,7 +27,8 @@ WINDOWS_WORKFLOW = ".github/workflows/windows.yml"
 def launcher_only_path(path, system):
     if path.startswith("tools/desktop/"):
         # The pipeline controls game recompilation and consumes these disc helpers.
-        return path not in {"tools/desktop/pipeline.py", "tools/desktop/import_disc.py"}
+        return path not in {"tools/desktop/pipeline.py", "tools/desktop/import_disc.py",
+                            "tools/desktop/compile_inputs.py"}
     if path.startswith(("tests/", "docs/", ".github/workflows/")):
         return True
     if path in {"README.md", ".recomp.json", "recomplauncher.json", "tools/linux/reuse_compiler.py"}:

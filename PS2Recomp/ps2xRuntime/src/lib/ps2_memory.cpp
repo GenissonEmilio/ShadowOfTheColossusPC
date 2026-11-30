@@ -3277,8 +3277,7 @@ bool PS2Memory::restoreState(const std::vector<uint8_t> &data, std::string &erro
     g.pmode=s.gs[0]; g.smode1=s.gs[1]; g.smode2=s.gs[2]; g.srfsh=s.gs[3]; g.synch1=s.gs[4];
     g.synch2=s.gs[5]; g.syncv=s.gs[6]; g.dispfb1=s.gs[7]; g.display1=s.gs[8];
     g.dispfb2=s.gs[9]; g.display2=s.gs[10]; g.extbuf=s.gs[11]; g.extdata=s.gs[12];
-    g.extwrite=s.gs[13]; g.bgcolor=s.gs[14]; g.csr.store(s.gs[15]);
-    ps2_stats::vblankTelemetry.restore(g.vsyncTick, s.gs[16]);
+    g.extwrite=s.gs[13]; g.bgcolor=s.gs[14]; g.csr.store(s.gs[15]); g.vsyncTick.store(s.gs[16]);
     g.imr=s.gs[17]; g.busdir=s.gs[18]; g.siglblid=s.gs[19];
     vif0_regs=s.vif[0]; vif1_regs=s.vif[1]; std::copy(std::begin(s.dma),std::end(s.dma),std::begin(dma_regs));
     m_ioRegisters.swap(io); m_tlbEntries.swap(s.tlb); m_eeTimers=s.timers;

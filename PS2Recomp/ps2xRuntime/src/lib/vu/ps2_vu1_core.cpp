@@ -38,11 +38,6 @@ namespace
     {
         return static_cast<uint8_t>(1u << (3u - component));
     }
-
-    const bool kPackedFmacEnabled = [] {
-        const char *value = std::getenv("PS2X_VU1_PACKED_NORMALIZE");
-        return value && std::strcmp(value, "1") == 0;
-    }();
 }
 
 void VU1Interpreter::addVfRead(InstructionUsage &usage, uint8_t reg, uint8_t lanes)
@@ -634,47 +629,18 @@ void VU1Interpreter::refreshFlagLiveness(const uint8_t *vuCode, uint32_t codeSiz
     m_flagScanValid = true;
 }
 
-namespace
-{
-    // Keep the SIMD register saves out of the scalar FMAC writeback.
-    [[gnu::noinline]] void packedCheapFmacFlags(float *result, uint8_t laneFlags[4])
-    {
-        const auto flags = vu1detail::cheapFmacFlags4(result);
-        const auto normalized = vu1detail::normalizeOperands4(result);
-        std::memcpy(result, normalized.data(), 4u * sizeof(float));
-        for (uint32_t component = 0; component < 4u; ++component)
-            laneFlags[component] = static_cast<uint8_t>(flags[component]);
-    }
-
-    bool tryPackedFmacWrite(float *dst, float *result, uint8_t dest)
-    {
-        if (!kPackedFmacEnabled || dest != 0xFu)
-            return false;
-
-        const auto normalized = vu1detail::normalizeOperands4(result);
-        std::memcpy(result, normalized.data(), 4u * sizeof(float));
-        std::memcpy(dst, normalized.data(), 4u * sizeof(float));
-        return true;
-    }
-}
-
 void VU1Interpreter::applyFmacDest(float *dst, float *result, uint8_t dest)
 {
     if (!m_macStatusFlagsLive)
     {
-        if (tryPackedFmacWrite(dst, result, dest))
-            return;
         normalizeResultsOnly(result, dest);
         applyDest(dst, result, dest);
         return;
     }
     if (!m_stickyFlagsLive)
     {
-        uint8_t cheapFlags[4];
-        if (kPackedFmacEnabled && dest == 0xFu)
-            packedCheapFmacFlags(result, cheapFlags);
-        else
-            cheapFmacFlags(result, dest, cheapFlags);
+        uint8_t cheapFlags[4]{};
+        cheapFmacFlags(result, dest, cheapFlags);
         updateFmacFlags(cheapFlags, dest, 0u);
         applyDest(dst, result, dest);
         return;
@@ -689,19 +655,14 @@ void VU1Interpreter::applyFmacDestAcc(float *result, uint8_t dest)
 {
     if (!m_macStatusFlagsLive)
     {
-        if (tryPackedFmacWrite(m_state.acc, result, dest))
-            return;
         normalizeResultsOnly(result, dest);
         applyDestAcc(result, dest);
         return;
     }
     if (!m_stickyFlagsLive)
     {
-        uint8_t cheapFlags[4];
-        if (kPackedFmacEnabled && dest == 0xFu)
-            packedCheapFmacFlags(result, cheapFlags);
-        else
-            cheapFmacFlags(result, dest, cheapFlags);
+        uint8_t cheapFlags[4]{};
+        cheapFmacFlags(result, dest, cheapFlags);
         updateFmacFlags(cheapFlags, dest, 0u);
         applyDestAcc(result, dest);
         return;

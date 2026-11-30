@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Exercise cross-kit object reuse with a relocated toolchain and synthetic guest code."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "desktop"))
+from compile_inputs import guest_compile_inputs
+from pipeline import GENERATED_HEADER_PREFIX, STAGE_COUNT, WINDOWS, Pipeline
+
+
+def check_cache(program, scratch, runtime_header, libraries):
+    profile = scratch / "Perfil do jogador 文字"
+    toolchain = program / "compiler/toolchain"
+    manifest = {
+        "guest_compile_inputs": guest_compile_inputs(program / "compiler"),
+        "link_inputs": [(libraries / name).relative_to(program / "compiler").as_posix()
+                        for name in ("empty.a", "runtime.o")],
+    }
+    (libraries / "empty.a").write_bytes(b"!<arch>\n")
+    env = dict(os.environ, SOTC_BUILD_JOBS="1", SOTC_BUILD_CLANG="1", SOTC_BUILD_PCH="1",
+               TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch))
+    env["PATH"] = str(toolchain / "bin") + os.pathsep + env.get("PATH", "")
+
+    def build_runtime(value):
+        source = scratch / "runtime.cpp"
+        source.write_text(f'extern "C" int runtime_value() {{ return {value}; }}\n', encoding="utf-8")
+        flags = ["--target=x86_64-w64-windows-gnu"] if WINDOWS else []
+        clang = toolchain / "bin" / ("clang++.exe" if WINDOWS else "clang++")
+        compile_env = dict(env, LD_LIBRARY_PATH=str(toolchain / "lib"))
+        subprocess.run([clang, *flags, "-c", source, "-o", libraries / "runtime.o"],
+                       env=compile_env, cwd=scratch, check=True)
+
+    def prepare(build_id, *, opt=True, clang=True, pch=True, cpp=0, shadow=False,
+                fallback=False, date_macro=False, all_stages=False, expected_builds):
+        # Generate a distinct kit identity without touching the relocated kit's
+        # manifest. The cache code independently fingerprints its files on disk.
+        with patch("pipeline.json.loads", return_value={**manifest, "build_id": build_id}):
+            pipeline = Pipeline(program, profile, dict(env, SOTC_BUILD_CLANG=str(int(clang)),
+                                                       SOTC_BUILD_PCH=str(int(pch))))
+        stage = pipeline.work / "gamecore"
+        commands = []
+        real_run = pipeline.run
+
+        def run(command, cwd=None, env=None):
+            if Path(command[0]) == pipeline.tool("ps2_recomp"):
+                output = Path(cwd) / "output"
+                output.mkdir()
+                (output / "ps2_recompiled_functions.h").write_text("constexpr int generated_function = 1;\n",
+                                                                   encoding="utf-8")
+                (output / "ps2_recompiled_stubs.h").write_text("constexpr int generated_stub = -1;\n",
+                                                               encoding="utf-8")
+                if shadow:
+                    (output / "sotc-guest-cache-ci.hpp").write_text(
+                        "inline int header_value() { return 7; }\n", encoding="utf-8")
+                (output / "fixture.cpp").write_text(GENERATED_HEADER_PREFIX + '''
+#include <cstdio>
+#include <sotc-guest-cache-ci.hpp>
+#include "ps2_recompiled_functions.h"
+#include "ps2_recompiled_stubs.h"
+extern "C" int runtime_value();
+int main() {
+#ifdef __OPTIMIZE__
+    constexpr int optimized = 1;
+#else
+    constexpr int optimized = 0;
+#endif
+    const int value = runtime_value() + CPP_MARKER + generated_function + generated_stub;
+    std::printf("%d %d %d\\n%s\\n", value, header_value(), optimized, __FILE__);
+}
+'''.replace("CPP_MARKER", str(cpp)) + ('\nconst char *build_date = __DATE__;\n' if date_macro else ""),
+                    encoding="utf-8")
+                return
+            commands.append(command)
+            if fallback and "-c" in command and "-include-pch" in command:
+                raise subprocess.CalledProcessError(1, command)
+            real_run(command, cwd=cwd, env=env)
+
+        def stages(disc, precompiled, final_header=None, *, compile_inputs=None):
+            assert compile_inputs, "Shared cache did not verify the actual compiler inputs"
+            if all_stages:
+                for step, name in enumerate(("boot", "kernel", "manager"), 1):
+                    folder = pipeline.work / name
+                    folder.mkdir()
+                    pipeline.stage(folder, step=step, precompiled=precompiled, compile_inputs=compile_inputs)
+            stage.mkdir()
+            pipeline.stage(stage, step=STAGE_COUNT if opt else STAGE_COUNT - 1, precompiled=final_header,
+                           compile_inputs=compile_inputs)
+
+        with patch.object(pipeline, "run", side_effect=run), patch.object(pipeline, "prepare_stages", side_effect=stages):
+            game = pipeline.prepare(scratch)
+        compiled = [command for command in commands if "-c" in command]
+        assert len(compiled) == expected_builds, pipeline.log.read_text(encoding="utf-8")
+        if compiled:
+            assert Path(compiled[0][0]).name.startswith("clang++" if clang else "g++"), compiled
+        links = [command for command in commands if "-static-libgcc" in command]
+        headers = [command for command in commands if "c++-header" in command]
+        assert len(links) == (STAGE_COUNT if all_stages else 1), commands
+        if all_stages:
+            assert len(headers) == 2 and "-O0" in headers[0] and "-O2" in headers[1], headers
+        if shadow and pch:
+            assert len(headers) == 1 and Path(headers[0][-1]).parent.name == "output", headers
+        assert game.parent == stage
+        assert json.loads((pipeline.work / "complete.json").read_text())["build_id"] == build_id
+        return subprocess.check_output([game], env=env, text=True, encoding="utf-8").splitlines()
+
+    build_runtime(10)
+    first = prepare("fixture-a", expected_builds=1)
+    assert first[0] == "10 1 1", first
+
+    build_runtime(20)
+    second = prepare("fixture-b", expected_builds=0)
+    assert second == ["20 1 1", first[1]], second
+
+    # Modify a live include while preserving the packaging metadata. This
+    # catches an unsafe cache implementation trusting the manifest alone.
+    runtime_header.write_text("inline int header_value() { return 2; }\n", encoding="utf-8")
+    assert prepare("fixture-header", expected_builds=1) == ["20 2 1", first[1]]
+    assert prepare("fixture-flags", opt=False, expected_builds=1) == ["20 2 0", first[1]]
+
+    cached = profile / "guest-objects-v1/scus/clang/gamecore/objects/batch-0000.o"
+    cached.write_bytes(b"damaged object")
+    assert prepare("fixture-repair", opt=False, expected_builds=1) == ["20 2 0", first[1]]
+    assert prepare("fixture-no-pch", opt=False, pch=False, expected_builds=1) == ["20 2 0", first[1]]
+
+    assert prepare("fixture-cpp", opt=False, pch=False, cpp=1, expected_builds=1) == ["21 2 0", first[1]]
+    assert prepare("fixture-shadow", opt=False, cpp=1, shadow=True,
+                   expected_builds=1) == ["21 7 0", first[1]]
+    assert prepare("fixture-fallback", fallback=True, expected_builds=2) == ["20 2 1", first[1]]
+    assert prepare("fixture-pch-retry", expected_builds=1) == ["20 2 1", first[1]]
+
+    try:
+        prepare("fixture-date", pch=False, date_macro=True, expected_builds=1)
+    except subprocess.CalledProcessError:
+        assert "date-time" in (profile / "last-prepare.log").read_text(encoding="utf-8")
+        assert not (profile / "builds/fixture-date/complete.json").exists()
+    else:
+        raise AssertionError("A time-dependent object was accepted for cross-kit reuse")
+
+    gcc = prepare("fixture-gcc", opt=False, clang=False, pch=False, expected_builds=1)
+    assert gcc[0] == "20 2 0", gcc
+    assert prepare("fixture-gcc-warm", opt=False, clang=False, pch=False, expected_builds=0) == gcc
+    assert prepare("fixture-four-stages", cpp=2, all_stages=True, expected_builds=STAGE_COUNT) == ["22 2 1", first[1]]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--program", type=Path, required=True)
+    program = parser.parse_args().program.resolve()
+    runtime_header = (program / "compiler/source/PS2Recomp/ps2xRuntime/include/sotc-guest-cache-ci.hpp")
+    with (tempfile.TemporaryDirectory(prefix="sotc-cache-edição-") as temporary,
+          tempfile.TemporaryDirectory(prefix=".sotc-cache-ci-", dir=program / "compiler/lib") as libraries):
+        try:
+            with runtime_header.open("x", encoding="utf-8") as stream:
+                stream.write("inline int header_value() { return 1; }\n")
+        except FileExistsError:
+            raise ValueError(f"The test requires an unused fixture header path: {runtime_header}") from None
+        try:
+            check_cache(program, Path(temporary), runtime_header, Path(libraries))
+        finally:
+            runtime_header.unlink()
+    print("Real guest object cache, relink, invalidation and corruption checks passed")
+
+
+if __name__ == "__main__":
+    main()

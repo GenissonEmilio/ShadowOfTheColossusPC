@@ -372,13 +372,13 @@ void register_code_generator_tests()
         const std::string generated = gen.generateFunction(func, {makeNop(func.start)}, true);
         const std::string registration = gen.generateFunctionRegistration({func}, {});
 
-        t.IsTrue(generated.find("#include <ps2_recompiled_functions.h>") != std::string::npos,
+        t.IsTrue(generated.find("#include \"ps2_recompiled_functions.h\"") != std::string::npos,
                  "function sources must resolve declarations through the configured include path");
-        t.IsTrue(generated.find("#include <ps2_recompiled_stubs.h>") != std::string::npos,
+        t.IsTrue(generated.find("#include \"ps2_recompiled_stubs.h\"") != std::string::npos,
                  "function sources must resolve stub declarations through the configured include path");
-        t.IsTrue(registration.find("#include <ps2_recompiled_functions.h>") != std::string::npos,
+        t.IsTrue(registration.find("#include \"ps2_recompiled_functions.h\"") != std::string::npos,
                  "the registration source must use the same unambiguous declaration header");
-        t.IsTrue(registration.find("#include <ps2_recompiled_stubs.h>") != std::string::npos,
+        t.IsTrue(registration.find("#include \"ps2_recompiled_stubs.h\"") != std::string::npos,
                  "the registration source must use the same unambiguous stub header");
     });
 
