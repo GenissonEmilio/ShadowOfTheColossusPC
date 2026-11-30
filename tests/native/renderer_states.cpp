@@ -3,12 +3,19 @@
 #define GLFW_INCLUDE_NONE
 #include "GLFW/glfw3.h"
 #include "raylib.h"
+#include "rlgl.h"
+#include "runtime/desktop_video.h"
+#include "runtime/host_menu.h"
 #include "runtime/native_renderer.h"
 #include "runtime/native_tuning.h"
+#include "desktop_frame_pacing.h"
 #include "native/native_history_state.h"
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <string_view>
 #include <utility>
@@ -21,6 +28,79 @@ namespace {
         if (!ok) { std::fprintf(stderr, "FAIL: %s\n", message); std::fflush(nullptr); std::_Exit(1); }
     }
     void check(bool ok, const std::string &message) { check(ok, message.c_str()); }
+
+    void checkPresentationFilters()
+    {
+        using desktop_video::FrameSource;
+        using desktop_video::PresentedFrame;
+        constexpr int width = 32, height = 16;
+        Image source = GenImageColor(width, height, RED);
+        const Texture2D texture = LoadTextureFromImage(source);
+        UnloadImage(source);
+        check(texture.id != 0, "presentation filter input texture");
+        const auto upload = [&](Color color) {
+            std::array<Color, width * height> pixels;
+            pixels.fill(color);
+            UpdateTexture(texture, pixels.data());
+        };
+        const auto present = [&](PresentedFrame frame, bool fsr, hostmenu::ScreenMode mode = hostmenu::kScreenFit) {
+            BeginDrawing();
+            ClearBackground(BLACK);
+            desktop_video::draw(texture, width, height, false, mode, frame, fsr, true);
+            rlDrawRenderBatchActive();
+            Image shown = LoadImageFromScreen();
+            check(shown.data, "read filtered window pixels");
+            const Color center = GetImageColor(shown, shown.width / 2, shown.height / 2);
+            UnloadImage(shown);
+            EndDrawing();
+            return center;
+        };
+        check(desktop_video::fxaaAvailable(), "initialize presentation FXAA");
+        check(present({FrameSource::Native, 1}, false).r > 200, "filter the first native picture");
+        // A held frame keeps its revision; a new upload can reuse a texture
+        // name. Use different sentinels to tell reuse from rerendering.
+        upload(GREEN);
+        check(present({FrameSource::Native, 1}, false).r > 200, "reuse a held offscreen FXAA result");
+        check(present({FrameSource::Native, 2}, false).g > 200, "a new revision reruns FXAA");
+        upload(BLUE);
+        check(present({FrameSource::Generated, 2}, false).b > 200, "a different frame source reruns FXAA");
+        upload(RED);
+        check(present({FrameSource::Generated, 2}, true).r > 200, "changing FSR reruns the built-in filters");
+        upload(GREEN);
+        check(present({FrameSource::Generated, 2}, true, hostmenu::kScreenWidescreen).g > 200,
+              "a new viewport invalidates the previous FSR output");
+
+        const auto shaderPath = std::filesystem::temp_directory_path() /
+            ("sotc-presentation-time-" + std::to_string(native_renderer::nowUs()) + ".frag");
+        {
+            std::ofstream shader(shaderPath);
+            shader << R"GLSL(#version 330
+in vec2 fragTexCoord;
+uniform sampler2D texture0;
+uniform float time;
+uniform int fsrSharpened;
+out vec4 finalColor;
+void main()
+{
+    vec2 rg = texture(texture0, fragTexCoord).rg;
+    finalColor = vec4(rg, float(fsrSharpened) * 0.5 + fract(time) * 0.5, 1.0);
+})GLSL";
+            check(static_cast<bool>(shader), "write temporal shader fixture");
+        }
+        std::string error;
+        const auto shaderName = shaderPath.string();
+        const bool loaded = desktop_video::loadShader(shaderName.c_str(), error);
+        std::filesystem::remove(shaderPath);
+        check(loaded, error);
+        const auto first = present({FrameSource::Native, 3}, true);
+        upload(RED);
+        WaitTime(0.05);
+        const auto repeated = present({FrameSource::Native, 3}, true);
+        check(first.g > 200 && repeated.g > 200 && first.b >= 127 && repeated.b >= 127 && first.b != repeated.b,
+              "a held FSR picture keeps its filtered RGB while the imported shader time advances");
+        UnloadTexture(texture);
+        desktop_video::shutdown();
+    }
 }
 int main(int argc, char **argv) {
     bool oldBloom = false, tryShared = false, failedShared = false;
@@ -310,6 +390,7 @@ int main(int argc, char **argv) {
     native_renderer::shutdownGl();
     glfwDestroyWindow(worker);
     if (unshared) glfwDestroyWindow(unshared);
+    checkPresentationFilters();
     CloseWindow();
     std::printf("PASS: %u native GPU state checks, %s bloom, %s presentation\n",
                 checks, oldBloom ? "legacy" : "GS", shared ? "shared" : failedShared ? "CPU fallback" : "CPU");

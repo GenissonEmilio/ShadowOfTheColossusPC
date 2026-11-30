@@ -574,27 +574,37 @@ void GS::queuePresentation()
         m_backend->QueuePresent(request);
 }
 
-void GS::latchHostPresentationFrame(uint64_t targetTick)
+bool GS::latchHostPresentationFrame(uint64_t targetTick, bool waitForCapture)
 {
+    const auto lockForPresentation = [waitForCapture](auto &mutex) {
+        return waitForCapture ? std::unique_lock(mutex) : std::unique_lock(mutex, std::try_to_lock);
+    };
     GSPresentationRequest request{};
     {
-        std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+        const auto lock = lockForPresentation(m_stateMutex);
+        if (!lock)
+            return false;
         if (!m_backend || !m_privRegs)
         {
+            if (!waitForCapture)
+                return false;
             std::lock_guard<std::mutex> presentationLock(m_presentationMutex);
             m_hostPresentationFrame.clear();
             m_hasHostPresentationFrame = false;
             m_hostPresentationWidth = m_hostPresentationHeight = 0u;
-            return;
+            return false;
         }
         request = buildPresentationRequestUnlocked();
     }
     if (targetTick != UINT64_MAX)
         request.vsyncTick = targetTick; // the newest capture at or before this vsync
+    request.waitForCapture = waitForCapture;
 
     PresentationFrame frame{};
     {
-        std::lock_guard<std::mutex> backendLock(m_backendLifetimeMutex);
+        const auto backendLock = lockForPresentation(m_backendLifetimeMutex);
+        if (!backendLock)
+            return false;
         if (m_backend)
         {
             m_backend->Flush();
@@ -604,14 +614,18 @@ void GS::latchHostPresentationFrame(uint64_t targetTick)
     }
 
     const bool hasFrame = static_cast<bool>(frame);
+    if (!hasFrame && !waitForCapture)
+        return false;
     const uint32_t displayFbp = frame.displayFbp;
     const uint32_t sourceFbp = frame.sourceFbp;
     const uint32_t width = frame.width;
     const uint32_t height = frame.height;
     const bool usedPreferred = frame.usedPreferred;
-    m_hostPresentationTick.store(frame.vsyncTick, std::memory_order_relaxed);
     {
-        std::lock_guard<std::mutex> presentationLock(m_presentationMutex);
+        const auto presentationLock = lockForPresentation(m_presentationMutex);
+        if (!presentationLock)
+            return false;
+        m_hostPresentationTick.store(frame.vsyncTick, std::memory_order_relaxed);
         m_hostPresentationFrame = std::move(frame.pixels);
         m_hostPresentationWidth = width;
         m_hostPresentationHeight = height;
@@ -623,9 +637,11 @@ void GS::latchHostPresentationFrame(uint64_t targetTick)
 
     if (hasFrame)
     {
-        std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
-        recordPresentDebugEventUnlocked(displayFbp, sourceFbp, width, height, usedPreferred);
+        const auto lock = lockForPresentation(m_stateMutex);
+        if (lock)
+            recordPresentDebugEventUnlocked(displayFbp, sourceFbp, width, height, usedPreferred);
     }
+    return hasFrame;
 }
 
 bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,

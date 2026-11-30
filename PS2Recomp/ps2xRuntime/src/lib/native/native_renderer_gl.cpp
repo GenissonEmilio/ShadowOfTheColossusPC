@@ -53,6 +53,7 @@ extern "C" unsigned int _newlib_heap_size_user;      // ps2_vita_runtime.cpp
 
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
 #define PS2X_NATIVE_GL_SHARED 1
+#include "../desktop_frame_pacing.h"
 #endif
 
 #include "ThreadNaming.h"
@@ -1175,6 +1176,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             Target target;
             GLsync ready = nullptr;  // producer finished writing
             GLsync sampled = nullptr; // presenter finished reading
+            uint64_t revision = 0;
+            uint64_t publishedAt = 0;
             bool leased = false;
         };
         // The presenter can keep the current and previous frames for
@@ -1183,7 +1186,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         int sharedLatest = -1;
         std::condition_variable sharedFramePublished;
         uint64_t pixelRevision = 0;
+        uint64_t bufferedAfter = 0;
         bool sharePresentation = false;
+        const bool bufferPresentation = [] {
+            const char *value = std::getenv("SOTC_NATIVE_SHARED_BUFFER");
+            return value && std::strcmp(value, "1") == 0;
+        }();
 #endif
 #if defined(__ANDROID__)
         uint64_t readbackUs = 0;
@@ -1698,9 +1706,13 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 for (size_t i = 0; i < sharedSlots.size(); ++i)
                     if (static_cast<int>(i) != sharedLatest && !sharedSlots[i].leased)
                     {
-                        index = static_cast<int>(i);
-                        break;
+                        if (index < 0 || sharedSlots[i].revision < sharedSlots[index].revision)
+                            index = static_cast<int>(i);
+                        if (!bufferPresentation)
+                            break;
                     }
+                if (index >= 0)
+                    sharedSlots[index].revision = 0; // unavailable before its resources change
             }
             if (index < 0)
                 return false;
@@ -1744,7 +1756,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 sharedLatest = index;
                 output.width = w;
                 output.height = h;
-                ++output.revision;
+                slot.revision = ++output.revision;
+                if (bufferPresentation)
+                    slot.publishedAt = native_renderer::nowUs();
             }
             sharedFramePublished.notify_one();
             return true;
@@ -1905,6 +1919,13 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             }
             bloomHistory = state.bloom; gsBloomHistory = state.gsBloom;
             boundFbo = boundProgram = ~0u; cache = {};
+#ifdef PS2X_NATIVE_GL_SHARED
+            if (bufferPresentation)
+            {
+                const std::lock_guard lock(output.mutex);
+                bufferedAfter = output.revision;
+            }
+#endif
             return true;
 #else
             (void)state; error = "Temporal history snapshots require desktop OpenGL on Windows or Linux."; return false;
@@ -3954,7 +3975,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 frame = {};
                 // Both loops can run at 60 Hz with slightly different phases.
                 // Give an imminent frame time to arrive before repeating one.
-                if (allowWait && waitForFreshFrame && r->sharedLatest >= 0 && r->output.revision == revision)
+                if (allowWait && !r->bufferPresentation && waitForFreshFrame && r->sharedLatest >= 0 && r->output.revision == revision)
                 {
                     const auto start = native_renderer::nowUs();
                     const bool arrived = r->sharedFramePublished.wait_for(lock, std::chrono::milliseconds(2), [&] {
@@ -3966,15 +3987,31 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 }
                 if (r->sharedLatest < 0)
                     return r->output.readLocked(rgba, frame.width, frame.height, &revision);
-                auto &slot = r->sharedSlots[r->sharedLatest];
-                frame.texture = slot.target.texture;
-                frame.width = slot.target.width;
-                frame.height = slot.target.height;
-                if (revision == r->output.revision && slot.leased)
+                auto *slot = &r->sharedSlots[r->sharedLatest];
+                if (r->bufferPresentation && waitForFreshFrame && revision != 0 &&
+                    slot->revision - 1 > std::max(revision, r->bufferedAfter))
+                {
+                    // Preserve one fresh frame when two arrived between host
+                    // swaps. Keeping that cushion absorbs the next late frame
+                    // without waiting or building a multi-frame queue.
+                    const uint64_t now = native_renderer::nowUs();
+                    for (auto &candidate : r->sharedSlots)
+                        if (!candidate.leased && desktop_video::canBufferFrame(candidate.revision, slot->revision, revision,
+                                                                               r->bufferedAfter, now - candidate.publishedAt) &&
+                            candidate.target.width == slot->target.width && candidate.target.height == slot->target.height)
+                        {
+                            slot = &candidate;
+                            break;
+                        }
+                }
+                frame.texture = slot->target.texture;
+                frame.width = slot->target.width;
+                frame.height = slot->target.height;
+                if (revision == slot->revision && slot->leased)
                     return FrameRead::Unchanged;
-                slot.leased = true;
-                ready = std::exchange(slot.ready, nullptr);
-                revision = r->output.revision;
+                slot->leased = true;
+                ready = std::exchange(slot->ready, nullptr);
+                revision = slot->revision;
             }
             if (ready)
             {

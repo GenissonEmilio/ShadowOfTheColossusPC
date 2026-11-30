@@ -6,6 +6,7 @@
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
+#include "runtime/gs/gs_async_backend.h"
 #include "runtime/native_renderer.h"
 #include "runtime/ps2_stats.h"
 #include "runtime/save_state_archive.h"
@@ -20,6 +21,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <thread>
 #if defined(_WIN32)
@@ -62,6 +64,85 @@ namespace
         const int result = value ? setenv(name, value, 1) : unsetenv(name);
 #endif
         check(result == 0, "set fixture environment");
+    }
+
+    class HeldCaptureBackend final : public GSRasterBackend
+    {
+    public:
+        HeldCaptureBackend(std::promise<void> &captureStarted, std::future<void> releaseCapture)
+            : m_captureStarted(captureStarted), m_releaseCapture(std::move(releaseCapture)) {}
+
+        PresentationFrame Present(const GSPresentationRequest &request) override
+        {
+            if (!m_notified)
+            {
+                m_notified = true;
+                m_captureStarted.set_value();
+            }
+            m_releaseCapture.wait();
+            PresentationFrame frame;
+            frame.pixels = {0x10, 0x20, 0x30, 0xff};
+            frame.width = frame.height = 1;
+            frame.vsyncTick = request.vsyncTick;
+            return frame;
+        }
+
+        void Initialize(uint8_t *, uint32_t) override {}
+        void Reset() override {}
+        void Submit(const GSPrimitiveBatch &) override {}
+        void LoadClut(const GSTex0Reg &, const GSTexClutReg &) override {}
+        void BeginTransfer(const GSTransferCommand &) override {}
+        void UploadImage(const uint8_t *, uint32_t) override {}
+        void Flush() override {}
+        void TextureFlush() override {}
+        void Sync(GSSyncReason) override {}
+        bool ClearFramebuffer(const GSContext &, uint32_t) override { return false; }
+        uint32_t ConsumeLocalToHostBytes(uint8_t *, uint32_t) override { return 0; }
+        uint32_t ReadVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) const override { return 0; }
+        void WriteVram(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) override {}
+        void SnapshotVram(std::vector<uint8_t> &) const override {}
+        GSTransferSnapshot GetTransferSnapshot() const override { return {}; }
+
+    private:
+        std::promise<void> &m_captureStarted;
+        std::future<void> m_releaseCapture;
+        bool m_notified = false;
+    };
+
+    void pollWhileGsCaptureIsHeld()
+    {
+        using namespace std::chrono_literals;
+        std::promise<void> captureStarted, releaseCapture;
+        auto captureStartedFuture = captureStarted.get_future();
+        auto backend = std::make_unique<GSAsyncBackend>(
+            std::make_unique<HeldCaptureBackend>(captureStarted, releaseCapture.get_future()));
+        auto &async = *backend;
+        GSRegisters registers{};
+        GS gs;
+        gs.setRasterBackend(std::move(backend));
+        gs.init(nullptr, 0, &registers);
+        registers.vsyncTick.store(42, std::memory_order_relaxed);
+        gs.queuePresentation();
+        check(captureStartedFuture.wait_for(3s) == std::future_status::ready, "GS worker started the capture");
+
+        auto hostPoll = std::async(std::launch::async, [&gs] { return gs.latchHostPresentationFrame(42, false); });
+        const bool returned = hostPoll.wait_for(1s) == std::future_status::ready;
+        releaseCapture.set_value();
+        check(returned, "host returns while the first GS capture is still blocked");
+        check(!hostPoll.get(), "host has no partial frame to display");
+
+        async.Sync(GSSyncReason::DebugReadback);
+        check(gs.latchHostPresentationFrame(42, false), "host retries the same tick when capture is ready");
+        check(gs.hostPresentationTick() == 42, "presented capture keeps the guest vsync tick");
+        uint32_t width = 0, height = 0;
+        std::vector<uint8_t> pixels;
+        check(gs.copyLatchedHostPresentationFrame(pixels, width, height) && width == 1 && height == 1 &&
+                  pixels == std::vector<uint8_t>{0x10, 0x20, 0x30, 0xff},
+              "completed capture reaches the window without changing its pixels");
+
+        gs.init(nullptr, 0, &registers);
+        check(gs.latchHostPresentationFrame(43), "blocking callers can still take a synchronous capture without a queued frame");
+        check(gs.hostPresentationTick() == 43, "synchronous capture keeps the requested tick");
     }
 
     bool captureNative(PS2Runtime &, std::vector<uint8_t> &out, std::string &error)
@@ -362,6 +443,7 @@ int main(int argc,char **argv)
     PS2Runtime::IoPaths paths;
     paths.elfPath=folder/"disc"/"fixture.elf"; paths.elfDirectory=paths.hostRoot=paths.cdRoot=folder/"disc"; paths.mcRoot=folder/"cards";
     PS2Runtime::setIoPaths(paths);
+    pollWhileGsCaptureIsHeld();
     std::vector<uint8_t> golden;
     roundTripAndFiles(folder,golden);
     newOwnerAndGates(folder,golden);

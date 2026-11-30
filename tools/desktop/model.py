@@ -14,7 +14,7 @@ from import_disc import PROFILES, import_disc, validate_disc
 from language import PREFERENCES, preferences, translate as tr
 from pipeline import CompilationError, PAL_BOOT, Pipeline, PROCESS_FLAGS, WINDOWS, compiler_tool, executable_name
 
-VERSION = "1.2.17"
+VERSION = "1.2.18"
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 APPLICATION_ID = "io.github.GenissonEmilio.ShadowOfTheColossusPC"
 PORTABLE_MARKER_NAME = "portable.ini"
@@ -388,6 +388,14 @@ class Library:
         mapping = self.directory / "controllers/gamecontrollerdb.txt"
         if mapping.is_file():
             environment["PS2X_GAMEPAD_MAPPINGS"] = str(mapping)
+        elif WINDOWS and not environment.get("PS2X_GAMEPAD_MAPPINGS"):
+            # GLFW's built-in database predates some Windows controllers, such
+            # as DualSense Edge. Use the same shipped database as the launcher.
+            for mapping in (assets_directory() / "gamecontrollerdb.txt",
+                            self.program / "PS2Recomp/ps2xRuntime/third_party/gamecontrollerdb/gamecontrollerdb.txt"):
+                if mapping.is_file():
+                    environment["PS2X_GAMEPAD_MAPPINGS"] = str(mapping)
+                    break
         # The native backend supplies the same defaults when no profile exists.
         from controls import Controls
         environment["PS2X_DESKTOP_INPUT"] = str(Controls(self).path)

@@ -38,6 +38,13 @@ extern "C"
     bool IsMouseButtonPressed(int button) { return button == MOUSE_BUTTON_LEFT && fixture::mousePress; }
     Vector2 GetMousePosition() { return fixture::pointer; }
     double GetTime() { return fixture::clock; }
+    bool WindowShouldClose() { return false; }
+    int GetScreenWidth() { return fixture::width; }
+    int GetScreenHeight() { return fixture::height; }
+    void BeginDrawing() {}
+    void EndDrawing() {}
+    void ClearBackground(Color) {}
+    void DrawRectangleRec(Rectangle, Color) {}
     int MeasureText(const char *text, int size)
     {
         int glyphs = 0;
@@ -131,6 +138,25 @@ namespace fixture
             assert(rectangle.x >= 0 && rectangle.y >= 0 && rectangle.x + rectangle.width <= width && rectangle.y + rectangle.height <= height);
         }
     }
+
+    void rowColumns()
+    {
+        for (const auto &[rectangle, item] : hostmenu::g_rowRects)
+        {
+            (void)item;
+            std::vector<Text> row;
+            for (const auto &text : drawn)
+                if (!text.value.empty() && text.y >= rectangle.y && text.y < rectangle.y + rectangle.height &&
+                    text.x >= rectangle.x && text.x < rectangle.x + rectangle.width)
+                {
+                    assert(text.x + MeasureText(text.value.c_str(), text.size) <= rectangle.x + rectangle.width);
+                    row.push_back(text);
+                }
+            std::sort(row.begin(), row.end(), [](const Text &a, const Text &b) { return a.x < b.x; });
+            for (size_t i = 1; i < row.size(); ++i)
+                assert(row[i - 1].x + MeasureText(row[i - 1].value.c_str(), row[i - 1].size) <= row[i].x);
+        }
+    }
 }
 
 int main()
@@ -222,4 +248,22 @@ int main()
     hostmenu::change(hostmenu::kFrameGeneration, 1);
     assert(!hostmenu::settings().frameGeneration.load());
     std::puts("PASS: compatibility renderer reports generation unavailable and preserves the native preference");
+
+    key(KEY_F1);
+    hostmenu::g_stateConfirm = false;
+    hostmenu::g_help = false;
+    nativePicture = false; // long 'Requires native renderer' value
+    for (const int language : {1, 2})
+        for (const auto &[w, h] : {std::pair{640, 480}, std::pair{1024, 720}, std::pair{640, 1080}, std::pair{1920, 1080}})
+            for (const int tab : {0, 1, 2, 3, 4, 5})
+            {
+                hostmenu::settings().language = language; width = w; height = h;
+                hostmenu::g_tab = tab;
+                for (int selected = 0; selected < hostmenu::itemCount(tab); ++selected)
+                {
+                    hostmenu::g_item = selected;
+                    frame(); rowColumns();
+                }
+            }
+    std::puts("PASS: settings labels and values stay inside separate columns in PT/EN and narrow/tall windows");
 }

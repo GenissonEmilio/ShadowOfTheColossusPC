@@ -161,7 +161,8 @@ public:
     void setDebugHistoryPaused(bool paused);
     bool getPreferredDisplaySource(GSFrameReg &outSource, uint32_t &outDestFbp) const;
     // Latches the newest captured frame at or before targetTick (default: newest).
-    void latchHostPresentationFrame(uint64_t targetTick = UINT64_MAX);
+    // A poll leaves the previous image in place if an async capture is unavailable.
+    bool latchHostPresentationFrame(uint64_t targetTick = UINT64_MAX, bool waitForCapture = true);
     uint64_t hostPresentationTick() const { return m_hostPresentationTick.load(std::memory_order_relaxed); }
     // Called at guest vsync: asks the raster backend to capture the display
     // at this point of the command stream (only when the shown frame changed).

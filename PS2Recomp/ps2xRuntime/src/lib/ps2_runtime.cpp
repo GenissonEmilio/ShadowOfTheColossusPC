@@ -537,7 +537,17 @@ static bool UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
     const bool needsLatch = !s_hasLatchedInitialFrame || currentTick != s_lastPresentationTick;
     if (needsLatch)
     {
+#ifdef PS2X_DESKTOP_VIDEO
+        // An empty or busy GS capture queue must not hold up the window or F1.
+        if (!rt->gs().latchHostPresentationFrame(currentTick, false))
+        {
+            outWidth = s_lastWidth ? s_lastWidth : FB_WIDTH;
+            outHeight = s_lastHeight ? s_lastHeight : DEFAULT_DISPLAY_HEIGHT;
+            return false;
+        }
+#else
         rt->gs().latchHostPresentationFrame(currentTick);
+#endif
         s_lastPresentationTick = currentTick;
         s_hasLatchedInitialFrame = true;
     }
@@ -3051,6 +3061,17 @@ void PS2Runtime::run()
 #ifdef PS2X_DESKTOP_VIDEO
     desktop_video::FrameCounts presentation;
     desktop_video::FrameCounts lastFpsPresentation;
+    desktop_video::PresentedFrame hostFrame;
+    const bool tracePresentationStalls = std::getenv("SOTC_PRESENT_STALL_TRACE") != nullptr;
+    const auto tracePresentation = [&](const char *stage, uint64_t start) -> uint64_t {
+        if (!tracePresentationStalls) return 0;
+        const auto now = native_renderer::nowUs();
+        if (start && desktop_video::presentationStalled(now - start))
+            std::fprintf(stderr, "[present-stall] stage=%s ms=%.2f lastSource=%d lastRevision=%llu\n", stage,
+                         (now - start) / 1000.0, static_cast<int>(hostFrame.source),
+                         static_cast<unsigned long long>(hostFrame.revision));
+        return now;
+    };
     int videoFps = 0, generatedFps = 0;
 #endif
     std::function<void(const Texture2D &, uint32_t, uint32_t)> drawHostFrame = [&](const Texture2D &shown, uint32_t presentWidth, uint32_t presentHeight)
@@ -3063,8 +3084,10 @@ void PS2Runtime::run()
                 (!video.widescreenActive.load(std::memory_order_relaxed) || ps2_stubs::mpegPlaybackActive()))
                 screenMode = hostmenu::kScreenFit;
 #ifdef PS2X_DESKTOP_VIDEO
+            const auto filterStart = tracePresentation(nullptr, 0);
             desktop_video::draw(shown, std::max(1u, presentWidth), std::max(1u, presentHeight), hostFrameFlipY,
-                                screenMode, video.upscaleFsr, native_renderer::tuning().fxaa);
+                                screenMode, hostFrame, video.upscaleFsr, native_renderer::tuning().fxaa);
+            const auto overlayStart = tracePresentation("filters", filterStart);
 #else
             const float srcWidth = static_cast<float>(std::max<uint32_t>(1u, presentWidth));
             const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
@@ -3165,7 +3188,13 @@ void PS2Runtime::run()
                     presentationCaptured = true;
                 }
 #endif
+#ifdef PS2X_DESKTOP_VIDEO
+            const auto swapStart = tracePresentation("overlays", overlayStart);
+#endif
             EndDrawing();
+#ifdef PS2X_DESKTOP_VIDEO
+            tracePresentation("flush-swap-poll", swapStart);
+#endif
     };
 #if defined(__vita__) && defined(PS2X_VITA_SDL2_SHIM)
     // The GS thread puts its frames on screen as soon as they are ready (one
@@ -3447,7 +3476,9 @@ void PS2Runtime::run()
         uint32_t retiredSharedTexture = 0;
         if (!nativeRequested && sharedNative.texture)
         {
+            const auto releaseStart = tracePresentation(nullptr, 0);
             native_renderer::releasePresentationFrame(sharedNative.texture);
+            tracePresentation("release", releaseStart);
             sharedNative = {};
             nativeRevision = 0;
         }
@@ -3459,10 +3490,11 @@ void PS2Runtime::run()
 #ifdef PS2X_DESKTOP_VIDEO
             native_renderer::PresentationFrame frame{};
             const uint64_t lastRevision = nativeRevision;
-            const uint64_t readStart = logStats ? native_renderer::nowUs() : 0;
+            const uint64_t readStart = logStats || tracePresentationStalls ? native_renderer::nowUs() : 0;
             const auto frameRead = presentingPair ? native_renderer::FrameRead::Unchanged :
                 native_renderer::readPresentationFrame(frame, nativePixels, nativeRevision,
                     !frameGeneration && !hostmenu::isOpen() && !savestates::busy());
+            tracePresentation("read", readStart);
             if (logStats && frame.wait != native_renderer::PresentationWait::NotRequested)
             {
                 ++displayTiming.sharedWaits;
@@ -3615,7 +3647,12 @@ void PS2Runtime::run()
             if (midpoint.id)
                 realFrameSlot = hostFrames + midpointSlots;
         }
-        native_renderer::releasePresentationFrame(retiredSharedTexture);
+        if (retiredSharedTexture)
+        {
+            const auto releaseStart = tracePresentation(nullptr, 0);
+            native_renderer::releasePresentationFrame(retiredSharedTexture);
+            tracePresentation("release", releaseStart);
+        }
 #else
         const Texture2D &picture = nativeTex;
 #endif
@@ -4047,6 +4084,9 @@ void PS2Runtime::run()
         }
 #else
 #ifdef PS2X_DESKTOP_VIDEO
+        hostFrame = nativeOnScreen ? desktop_video::PresentedFrame{
+            midpoint.id ? desktop_video::FrameSource::Generated : desktop_video::FrameSource::Native, nativeRevision}
+            : gsPresentation;
         if (midpoint.id)
         {
             hostFrameFlipY = true; // The midpoint comes from an OpenGL framebuffer.
@@ -4061,12 +4101,7 @@ void PS2Runtime::run()
         // Count the picture submitted by EndDrawing. A held picture can be
         // swapped several times while the window and overlay keep updating.
         const uint64_t previousRealFrames = presentation.real;
-        if (midpoint.id)
-            presentation.submit({desktop_video::FrameSource::Generated, nativeRevision});
-        else if (nativeOnScreen)
-            presentation.submit({desktop_video::FrameSource::Native, nativeRevision});
-        else
-            presentation.submit(gsPresentation);
+        presentation.submit(hostFrame);
         if (statsEnabled && presentation.real != previousRealFrames)
         {
             const double now = GetTime();

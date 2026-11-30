@@ -385,7 +385,11 @@ PresentationFrame GSAsyncBackend::Present(const GSPresentationRequest &request)
     {
         // The newest capture taken at or before the requested vsync (the
         // window paces frames by their guest vsync).
-        std::lock_guard<std::mutex> lock(m_presentMutex);
+        std::unique_lock lock(m_presentMutex, std::defer_lock);
+        if (request.waitForCapture)
+            lock.lock();
+        else if (!lock.try_lock())
+            return {};
         if (!m_frames.empty())
         {
             for (auto it = m_frames.rbegin(); it != m_frames.rend(); ++it)
@@ -394,6 +398,8 @@ PresentationFrame GSAsyncBackend::Present(const GSPresentationRequest &request)
             return m_frames.front();
         }
     }
+    if (!request.waitForCapture)
+        return {};
     // Nothing captured yet (start-up): render one synchronously.
     drain();
     return m_inner->Present(request);

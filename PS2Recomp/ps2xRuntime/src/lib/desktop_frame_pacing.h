@@ -23,6 +23,16 @@ namespace desktop_video
         return consecutive && swaps >= 2 && period > 0.0 && period <= 0.080 ? swaps / 2 : 0;
     }
 
+    constexpr bool presentationStalled(uint64_t durationUs) { return durationUs >= 100000u; }
+
+    // A catch-up frame can cushion the next host swap if it is new to the
+    // presenter, immediately precedes the latest frame and is still fresh.
+    constexpr bool canBufferFrame(uint64_t previous, uint64_t latest, uint64_t shown, uint64_t restored, uint64_t ageUs)
+    {
+        return shown != 0 && previous > std::max(shown, restored) && latest > previous &&
+               latest - previous == 1 && ageUs <= 25000u;
+    }
+
     enum class FrameSource { Blank, Gs, Native, Generated };
 
     struct PresentedFrame
