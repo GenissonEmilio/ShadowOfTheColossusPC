@@ -209,16 +209,16 @@ before overwriting or deleting a slot. Files are stored in `player/savestates`.
 The launcher displays the shortcuts and opens the folder from **My saves**.
 
 Save states capture execution state, memory, audio, and native services. They
-require the same runtime executable and disc edition. The loader rejects
-states from other builds and incomplete files before touching the running game.
-Writes are atomic. Save states support the launcher's default native mode on
-Windows and Linux. If the game reports an unsupported save point, wait for the
-video or loading operation to finish. Rendering caches are rebuilt on load.
+can carry across updates of the same disc edition when the state schema and
+saved execution points are supported. Loading a legacy state preserves its
+original file. The loader checks the state before touching the running game,
+and writes are atomic. Save states support the launcher's default native mode
+on Windows and Linux. If the game reports an unsupported save point, wait for
+the video or loading operation to finish. Rendering caches are rebuilt on load.
 
-Keep saving at shrines. The memory card is how you carry progress between
-versions. Loading a state preserves the memory card file. If the card changed
-since the state was captured, the loader rejects the state to protect persistent
-saves.
+Keep saving at shrines for persistent progress on the memory card. Loading a
+state preserves the memory card file. If the card changed since the state was
+captured, the loader rejects the state to protect persistent saves.
 
 ## Full screen and shaders
 

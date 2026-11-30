@@ -75,8 +75,11 @@ jobs:
           build/windows/ps2xRuntime/sotc-windows-state-file-test.exe \
             "$(cygpath -am "$RUNNER_TEMP")/sotc-state-file-check"
           if [[ -z "$COMPILER_VERSION" ]]; then
+            legacy_fixture="$(cygpath -am "$RUNNER_TEMP")/sotc-state-v1.2.18.sotcstate"
+            python -c 'import gzip, hashlib, pathlib, sys; data = gzip.decompress(pathlib.Path(sys.argv[1]).read_bytes()); assert hashlib.sha256(data).hexdigest() == "a882da7a308e87e063d645406d0ced9f65d2428390877bc213d1fdb10283c8b3"; pathlib.Path(sys.argv[2]).write_bytes(data)' \
+              tests/native/fixtures/v1.2.18-windows-runtime-state.sotcstate.gz "$legacy_fixture"
             build/windows/ps2xRuntime/sotc-runtime-state-test.exe \
-              "$(cygpath -am "$RUNNER_TEMP")/sotc-runtime-state-check"
+              "$(cygpath -am "$RUNNER_TEMP")/sotc-runtime-state-check" "$legacy_fixture"
             build/windows/ps2xRuntime/sotc-controller-profile-test.exe
             build/windows/ps2xRuntime/sotc-vif1-unpack-test.exe
             for mode in 0 1; do

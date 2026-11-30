@@ -8,8 +8,8 @@
 #include <type_traits>
 #include <vector>
 
-// Internal same-core state chunks. The outer file must check core identity,
-// endian/ABI and integrity before applying them. Never pass host pointers,
+// Internal versioned state chunks. The outer file must check the machine
+// schema, guest identity, endian/ABI and integrity before applying them. Never pass host pointers,
 // atomics, locks, handles or owning C++ objects to pod(). Structs containing
 // bool need field-wise visits so malformed bool representations are rejected.
 namespace ps2state

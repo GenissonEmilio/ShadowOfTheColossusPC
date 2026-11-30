@@ -12,7 +12,6 @@
 #include <stdexcept>
 
 namespace fs = std::filesystem;
-using ps2state::windows_file::currentExecutable;
 using ps2state::windows_file::writeAtomic;
 
 static void require(bool passed, const std::string &message)
@@ -37,7 +36,6 @@ int wmain(int argc, wchar_t **argv)
     try
     {
         require(argc == 2, "Expected a private test directory");
-        require(fs::is_regular_file(currentExecutable()), "Could not identify the current executable");
         const auto root = fs::path(argv[1]) / L"Estados do Eud\u00e1sio \u6587\u5b57";
         require(!fs::exists(root), "Expected a fresh test directory");
         const auto slot = root / L"R\u00e1pido \u6587\u5b57.sotcstate";
