@@ -393,15 +393,15 @@ int main(int argc, char **argv) {
         native_renderer::uploadTexture(borrowedTexture, 2, 2, source.data(), 2);
     }
     tuning.asyncBuilds = true;
-    auto decoded = std::make_shared<std::vector<uint8_t>>();
-    const std::weak_ptr producer = decoded;
-    check(native_renderer::buildAsync({ownedTexture}, [decoded, &mipChain] { *decoded = mipChain; }, [decoded] {
-        const auto *inputAllocation = decoded->data();
-        const bool exactCapacity = decoded->capacity() == decoded->size();
-        native_renderer::uploadOwnedTexture(ownedTexture, 2, 2, std::move(*decoded), 2);
-        check(!exactCapacity || decoded->data() != inputAllocation, "the upload queue takes ownership of the original allocation");
+    auto textureProducer = std::make_shared<std::vector<uint8_t>>();
+    const std::weak_ptr producer = textureProducer;
+    check(native_renderer::buildAsync({ownedTexture}, [textureProducer, &mipChain] { *textureProducer = mipChain; }, [textureProducer] {
+        const auto *inputAllocation = textureProducer->data();
+        const bool exactCapacity = textureProducer->capacity() == textureProducer->size();
+        native_renderer::uploadOwnedTexture(ownedTexture, 2, 2, std::move(*textureProducer), 2);
+        check(!exactCapacity || textureProducer->data() != inputAllocation, "the upload queue takes ownership of the original allocation");
     }), "schedule the mip chain on the resource worker");
-    decoded.reset();
+    textureProducer.reset();
     check(native_renderer::hasTexture(ownedTexture), "the pending build keeps its texture key");
     check(native_renderer::stateBarrier(error), error);
     check(producer.expired() && native_renderer::hasTexture(ownedTexture),
