@@ -38,6 +38,15 @@ namespace
     {
         return static_cast<uint8_t>(1u << (3u - component));
     }
+
+    bool packedFmacEnabled()
+    {
+        static const bool enabled = [] {
+            const char *value = std::getenv("PS2X_VU1_PACKED_NORMALIZE");
+            return value && std::strcmp(value, "1") == 0;
+        }();
+        return enabled;
+    }
 }
 
 void VU1Interpreter::addVfRead(InstructionUsage &usage, uint8_t reg, uint8_t lanes)
@@ -571,6 +580,15 @@ void VU1Interpreter::normalizeResultsOnly(float *result, uint8_t dest)
 
 void VU1Interpreter::cheapFmacFlags(float *result, uint8_t dest, uint8_t laneFlags[4])
 {
+    if (dest == 0xFu && packedFmacEnabled())
+    {
+        const auto flags = vu1detail::cheapFmacFlags4(result);
+        const auto normalized = vu1detail::normalizeOperands4(result);
+        std::memcpy(result, normalized.data(), 4u * sizeof(float));
+        for (uint32_t component = 0; component < 4u; ++component)
+            laneFlags[component] = static_cast<uint8_t>(flags[component]);
+        return;
+    }
     // Z/S/U/O from the rounded-toward-zero result. Overflow under RTZ lands on
     // +-FLT_MAX instead of infinity, so that magnitude is reported as O.
     for (uint32_t component = 0; component < 4u; ++component)
@@ -635,11 +653,7 @@ namespace
     {
         if (dest != 0xFu)
             return false;
-        static const bool enabled = [] {
-            const char *value = std::getenv("PS2X_VU1_PACKED_NORMALIZE");
-            return value && std::strcmp(value, "1") == 0;
-        }();
-        if (!enabled)
+        if (!packedFmacEnabled())
             return false;
 
         const auto normalized = vu1detail::normalizeOperands4(result);

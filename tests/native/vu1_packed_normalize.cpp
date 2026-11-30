@@ -75,7 +75,7 @@ namespace
             Bits{0x7F800000u, 0xFF800000u, 0x7FC12345u, 0xFF800001u},
             Bits{0x00800000u, 0x80800000u, 0x3F800000u, 0xFF7FFFFFu},
         };
-        const auto compare = [&vu](const Bits &bits)
+        const auto compare = [&vu](const Bits &bits, bool allMasks = false)
         {
             const auto raw = std::bit_cast<Lanes>(bits);
             Bits expected{};
@@ -93,9 +93,29 @@ namespace
             vu.applyFmacDestAcc(result.data(), kAllLanes);
             check(matchesBits(vu.state().acc, expected) && matchesBits(result.data(), expected),
                   "ACC writeback or its temporary differs from scalar normalization");
+
+            for (uint8_t mask = allMasks ? 0u : kAllLanes; mask <= kAllLanes; ++mask)
+            {
+                Bits flagExpected = bits;
+                std::array<uint8_t, 4> expectedFlags{}, actualFlags{};
+                for (size_t lane = 0; lane < raw.size(); ++lane)
+                {
+                    if ((mask & (8u >> lane)) == 0u)
+                        continue;
+                    uint32_t flags = 0u;
+                    flagExpected[lane] = std::bit_cast<uint32_t>(vu.normalizeResult(raw[lane], flags));
+                    if ((flagExpected[lane] & 0x7FFFFFFFu) == 0x7F7FFFFFu)
+                        flags |= 8u;
+                    expectedFlags[lane] = static_cast<uint8_t>(flags);
+                }
+                result = raw;
+                vu.cheapFmacFlags(result.data(), mask, actualFlags.data());
+                check(matchesBits(result.data(), flagExpected) && actualFlags == expectedFlags,
+                      "Live Z/S/U/O or masked result differs from scalar normalization");
+            }
         };
         for (const auto &bits : inputs)
-            compare(bits);
+            compare(bits, true);
 
         uint32_t randomBits = 0x3A7C5E19u;
         for (uint32_t sample = 0; sample < 65'536u; ++sample)
@@ -190,6 +210,46 @@ namespace
               "Full-mask FMAC must still update live MAC and STATUS flags at cycle four");
         digestVu(hash, vu, memory);
     }
+
+    void checkFlagConflictProgram(uint64_t &hash, bool acc)
+    {
+        PS2Memory memory;
+        check(memory.initialize(), "Could not initialize PS2 memory");
+        GS gs;
+        const auto flagImmediate = [](uint32_t opcode, uint32_t it, uint32_t imm) {
+            return (opcode << 25) | (it << 16) | ((imm & 0x800u) << 10) | (imm & 0x7FFu);
+        };
+        pair(memory, 0, upper(acc ? 0x1BCu : 0x28u, kAllLanes, 2, 1, acc ? 0 : 3),
+             flagImmediate(0x15u, 0, 0xA80u)); // FSSET co-issued with full VF/ACC FMAC
+        for (uint32_t address = 8; address < 32; address += 8)
+            pair(memory, address, kNop);
+        pair(memory, 32, kNop, flagImmediate(0x16u, 4, 0x3Fu)); // FSAND current flags only
+        pair(memory, 40, kNop | kEnd);
+        pair(memory, 48, kNop);
+        VU1Interpreter vu;
+        auto &state = vu.state();
+        setBits(state.vf[1], {0x3F800000u, 0x3F800000u, 0xC0400000u, 0x3F800000u});
+        setBits(state.vf[2], {0xBF800000u, 0x3F800000u, 0x3F800000u, 0x3F800000u});
+        state.vi[4] = 0xFFFF;
+        uint8_t *code = memory.getVU1Code(), *data = memory.getVU1Data();
+        vu.execute(code, PS2_VU1_CODE_SIZE, data, PS2_VU1_DATA_SIZE, gs, &memory, 0, 0, 0, 1);
+        check(vu.m_macStatusFlagsLive && !vu.m_stickyFlagsLive,
+              "FSSET fixture must exercise live flags without sticky analysis");
+        for (uint32_t cycle = 1; cycle <= 5; ++cycle)
+        {
+            check(state.cycles == cycle, "Single-cycle FMAC continuation budget changed");
+            if (cycle < 4)
+                check(state.mac == 0 && state.status == 0, "Flags committed before four cycles");
+            else
+                check(state.mac == (acc ? 0xD0u : 0x28u) && state.status == 0xA80u,
+                      "FSSET must override STATUS while retaining the co-issued MAC result");
+            if (cycle == 5)
+                check(state.vi[4] == 0, "FSAND must read the committed current STATUS bits");
+            digestVu(hash, vu, memory);
+            if (cycle < 5)
+                vu.resume(code, PS2_VU1_CODE_SIZE, data, PS2_VU1_DATA_SIZE, gs, &memory, 0, 0, 1);
+        }
+    }
 }
 
 int main()
@@ -198,5 +258,7 @@ int main()
     uint64_t hash = 1469598103934665603ull;
     checkFlagFreeProgram(hash);
     checkFlagProgram(hash);
+    checkFlagConflictProgram(hash, false);
+    checkFlagConflictProgram(hash, true);
     std::cout << "VU1 normalization fixture passed, state/GIF digest " << std::hex << hash << '\n';
 }
