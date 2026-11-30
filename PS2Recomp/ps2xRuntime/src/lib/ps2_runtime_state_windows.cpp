@@ -11,15 +11,6 @@
 
 namespace ps2state::windows_file
 {
-    std::filesystem::path currentExecutable()
-    {
-        std::wstring path(32768, L'\0');
-        const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-        if (!length || length >= path.size()) return {};
-        path.resize(length);
-        return path;
-    }
-
     bool writeAtomic(const std::filesystem::path &path, const std::vector<uint8_t> &bytes, std::string &error)
     {
         const auto directory = path.parent_path();

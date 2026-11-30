@@ -12,6 +12,9 @@ import sys
 from compiler_key import compiler_key
 from stage_source import stage_source
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'desktop'))
+from compile_inputs import guest_compile_inputs, guest_generator_metadata
+
 ROOT=Path(__file__).resolve().parents[2]
 BUILD=ROOT / 'build/cmake'
 OUT=ROOT / 'artifacts/compiler'
@@ -131,5 +134,10 @@ copy('/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2',tc / 'sysroot/lib64/ld-lin
 for doc in Path('/usr/share/doc').iterdir():
     if (doc / 'copyright').is_file():copy(doc / 'copyright',OUT / 'licenses' / (doc.name+'.copyright'))
 (OUT / 'packages.txt').write_text(subprocess.check_output(['dpkg-query','-W'],text=True))
-(OUT / 'manifest.json').write_text(json.dumps({'build_id':compiler_key(OUT), 'link_inputs':link_inputs},indent=2)+'\n')
+(OUT / 'manifest.json').write_text(json.dumps({
+    'build_id': compiler_key(OUT), 'link_inputs': link_inputs,
+    'guest_compile_inputs': guest_compile_inputs(OUT),
+    'guest_generator': guest_generator_metadata(OUT / 'bin/ps2_recomp'),
+    'pal_vu1_aot': 1,
+}, indent=2)+'\n')
 print('Compiler staged:',OUT,flush=True)

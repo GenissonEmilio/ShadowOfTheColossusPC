@@ -368,7 +368,8 @@ bool EeScheduler::captureState(std::vector<uint8_t> &bytes, std::string &error) 
     }
 }
 
-bool EeScheduler::decodeState(const std::vector<uint8_t> &bytes, SavedState &state, std::string &error) const
+bool EeScheduler::decodeState(const std::vector<uint8_t> &bytes, SavedState &state, std::string &error,
+                              bool checkContinuations) const
 {
     try
     {
@@ -392,6 +393,17 @@ bool EeScheduler::decodeState(const std::vector<uint8_t> &bytes, SavedState &sta
         auto require = [](bool condition, const char *message)
         {
             if (!condition) throw std::runtime_error(message);
+        };
+        const auto validateContinuation = [&](uint32_t pc)
+        {
+            // The dispatcher resumes by exact guest PC in the current host's
+            // function table. PC zero already means thread/invocation return.
+            if (checkContinuations && pc != 0u && !m_runtime.hasFunction(pc))
+            {
+                char message[96];
+                std::snprintf(message, sizeof(message), "No recompiled continuation for saved EE PC 0x%08x.", pc);
+                throw std::runtime_error(message);
+            }
         };
         require(state.nextThread >= kFirstThreadId && state.nextThread <= kLastThreadId && state.nextInvocationThread < 0 &&
                 state.nextInvocationThread > -65536 && state.nextSemaphore > 0 && state.nextFlag > 0 && state.nextAlarm > 0 &&
@@ -465,6 +477,8 @@ bool EeScheduler::decodeState(const std::vector<uint8_t> &bytes, SavedState &sta
             object.handler = reader.u32(); object.argument = reader.u32(); object.gp = reader.u32(); object.sp = reader.u32();
             require(object.id > 0 && ticks <= 65535u && object.handler != 0u && (object.handler & 3u) == 0u &&
                     state.alarms.emplace(object.id, object).second, "Invalid/duplicate EE alarm");
+            // SetAlarm requires a compiled handler when it schedules the event.
+            validateContinuation(object.handler);
         }
         const auto readHandlers = [&](auto &handlers)
         {
@@ -528,6 +542,7 @@ bool EeScheduler::decodeState(const std::vector<uint8_t> &bytes, SavedState &sta
         const auto validateInvocation = [&](const GuestInvocation &invocation)
         {
             require(invocation.sequence != 0u && invocation.sequence <= state.invocationSequence, "Invalid EE invocation sequence");
+            validateContinuation(invocation.context.pc);
         };
         for (const auto &[id, object] : state.threads)
         {
@@ -543,6 +558,7 @@ bool EeScheduler::decodeState(const std::vector<uint8_t> &bytes, SavedState &sta
                 require(waiterIds.contains(id), "Missing EE waiter entry");
             if (object.status == EeThreadStatus::WaitingSuspended || object.status == EeThreadStatus::Suspended)
                 require(object.suspendCount > 0, "Missing EE suspension count");
+            if (object.status != EeThreadStatus::Dormant) validateContinuation(object.context.pc);
             for (const auto &invocation : object.invocations) validateInvocation(invocation);
         }
         require((state.currentThread == 0 && runningCount == 0) || (state.currentThread != 0 && runningCount == 1), "Missing EE running thread");
@@ -557,10 +573,10 @@ bool EeScheduler::decodeState(const std::vector<uint8_t> &bytes, SavedState &sta
     }
 }
 
-bool EeScheduler::validateState(const std::vector<uint8_t> &bytes, std::string &error) const
+bool EeScheduler::validateState(const std::vector<uint8_t> &bytes, std::string &error, bool checkContinuations) const
 {
     SavedState state;
-    return decodeState(bytes, state, error);
+    return decodeState(bytes, state, error, checkContinuations);
 }
 
 bool EeScheduler::restoreState(const std::vector<uint8_t> &bytes, std::string &error)

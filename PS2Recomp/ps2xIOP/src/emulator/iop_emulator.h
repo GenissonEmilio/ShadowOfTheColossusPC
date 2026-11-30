@@ -32,6 +32,8 @@ namespace ps2x::iop::detail
         void runEeCycles(uint64_t eeCycles) noexcept;
         // Interleaved stereo 48 kHz frames produced by the SPU2 (any thread).
         size_t readAudio(int16_t *destination, size_t frames) noexcept;
+        size_t readAudio(int16_t *destination, size_t frames, AudioDeviceTiming timing) noexcept;
+        void finishAudioDeviceBuffer() noexcept;
         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request);
         // From now on no IOP code runs (threads, interrupts, RPC servers);
         // the clock goes on for the native mixer.

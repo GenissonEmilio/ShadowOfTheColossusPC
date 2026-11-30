@@ -4,6 +4,7 @@
 #include "runtime/host_state.h"
 #include "Kernel/Syscalls/HostState.h"
 #include <array>
+#include <bit>
 #include <cerrno>
 #if defined(__linux__)
 #include <fcntl.h>
@@ -12,6 +13,24 @@
 #elif defined(_WIN32)
 #include "ps2_runtime_state_windows.h"
 #endif
+
+namespace {
+    // This identifies the ordered component codecs and their guest semantics.
+    // Keep the existing reader (or a migration) when introducing a new schema.
+    constexpr uint32_t kMachineStateSchema=0x31504353; // SCP1
+
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    // SCP1 includes the raw EE context in both the runtime and scheduler chunks.
+    // A layout change needs a new codec, even when it preserves the total size.
+    static_assert(std::endian::native==std::endian::little && sizeof(int)==4);
+    static_assert(std::is_trivially_copyable_v<R5900Context> && sizeof(R5900Context)==1648 &&
+                  offsetof(R5900Context,pc)==512 && offsetof(R5900Context,vu0_vf)==576 &&
+                  offsetof(R5900Context,cop0_index)==1276 && offsetof(R5900Context,in_delay_slot)==1372 &&
+                  offsetof(R5900Context,branch_pc)==1376 && offsetof(R5900Context,fcr31)==1640,
+                  "The SCP1 save-state reader requires the original EE context layout.");
+    static_assert(sizeof(PS2Runtime::EeExitHandlerRegistration)==8);
+#endif
+}
 
 bool PS2Runtime::captureRuntimeState(std::vector<uint8_t> &out, std::string &error)
 {
@@ -106,7 +125,7 @@ bool PS2Runtime::decodeRuntimeState(const std::vector<uint8_t> &blob,bool apply,
 
 bool PS2Runtime::decodeMachineState(const std::vector<uint8_t> &blob,MachineStateChunks &chunks,std::string &error) {
     ps2state::Reader r(blob,error); uint32_t magic=0,count=0; r.pod(magic); r.pod(count);
-    if (!r.good() || magic!=0x31504353 || count!=chunks.size()) { error="Unsupported machine-state layout."; return false; }
+    if (!r.good() || magic!=kMachineStateSchema || count!=chunks.size()) { error="Unsupported machine-state layout."; return false; }
     for (auto &chunk:chunks) if (!r.vector(chunk,ps2state::DefaultLimit)) return false;
     return r.finish();
 }
@@ -139,7 +158,7 @@ bool PS2Runtime::captureMachineChunks(MachineStateChunks &chunks, std::string &e
     return true;
 }
 bool PS2Runtime::encodeMachineState(const MachineStateChunks &chunks, std::vector<uint8_t> &out, std::string &error) {
-    ps2state::Writer w(out,error); w.pod(uint32_t{0x31504353}); w.pod(uint32_t(chunks.size()));
+    ps2state::Writer w(out,error); w.pod(kMachineStateSchema); w.pod(uint32_t(chunks.size()));
     for (const auto &b:chunks) w.vector(b);
     return w.finish();
 }
@@ -151,7 +170,7 @@ bool PS2Runtime::validateMachineChunks(const MachineStateChunks &chunks,std::str
     if (!m_stateValidateHook) { error="No native state decoder."; return false; }
     const auto &paths=getIoPaths(); const PS2VfsMounts mounts{paths.hostRoot,paths.cdRoot,paths.mcRoot};
     { const auto &b=chunks[0]; auto &e=error; if (!(decodeRuntimeState(b,false,e))) { error="Runtime: "+error; return false; } }
-    { const auto &b=chunks[1]; auto &e=error; if (!(m_eeScheduler->validateState(b,e))) { error="EE: "+error; return false; } }
+    { const auto &b=chunks[1]; auto &e=error; if (!(m_eeScheduler->validateState(b,e,true))) { error="EE: "+error; return false; } }
     { const auto &b=chunks[2]; auto &e=error; if (!(m_memory.validateState(b,e))) { error="Memory: "+error; return false; } }
     { const auto &b=chunks[3]; auto &e=error; if (!(m_vu0.validateState(b,e))) { error="VU0: "+error; return false; } }
     { const auto &b=chunks[4]; auto &e=error; if (!(m_vu1.validateState(b,e))) { error="VU1: "+error; return false; } }
@@ -197,25 +216,19 @@ bool PS2Runtime::applyMachineChunks(const MachineStateChunks &chunks,std::string
 
 namespace {
     constexpr uint64_t kStateFileMagic=0x31545343544f5355ull;
-    constexpr uint32_t kStateFileVersion=1;
-    bool stateCoreIdentity(const std::filesystem::path &elfPath, uint32_t &core,uint64_t &coreBytes,uint32_t &game,std::string &error) {
-#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
-        static uint32_t cachedCore=0; static uint64_t cachedSize=0;
-        if (!cachedSize) {
-#if defined(_WIN32)
-            const auto executable=ps2state::windows_file::currentExecutable();
-#else
-            const std::filesystem::path executable="/proc/self/exe";
-#endif
-            std::error_code ec; cachedSize=std::filesystem::file_size(executable,ec);
-            if (ec || !computeFileCrc32(executable,cachedCore)) { error="Cannot identify the current runtime."; cachedSize=0; return false; }
-        }
-        core=cachedCore; coreBytes=cachedSize;
-        if (!computeFileCrc32(elfPath,game)) { error="Cannot identify the game disc."; return false; }
+    constexpr uint32_t kLegacyStateFileVersion=1;
+    constexpr uint32_t kStateFileVersion=2;
+    constexpr uint32_t kStateFileEndian=0x12345678;
+    constexpr size_t kStateFileHeaderBytes=52;
+    constexpr size_t kStateFileLimit=ps2state::DefaultLimit+kStateFileHeaderBytes;
+
+    bool stateGameIdentity(const std::filesystem::path &elfPath,uint32_t &elfCrc,uint64_t &elfBytes,std::string &error) {
+        // The boot ELF comes from the game disc. Its bytes are independent of
+        // the recompiler, generated host function table and launcher release.
+        std::error_code ec;
+        elfBytes=std::filesystem::file_size(elfPath,ec);
+        if (ec || !computeFileCrc32(elfPath,elfCrc)) { error="Não foi possível identificar a edição do jogo."; return false; }
         return true;
-#else
-        error="Save states are currently supported on native Linux."; return false;
-#endif
     }
     bool atomicStateFile(const std::filesystem::path &path,const std::vector<uint8_t> &bytes,std::string &error) {
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -249,22 +262,47 @@ namespace {
         error="Save states are currently supported on native Linux."; return false;
 #endif
     }
-    bool readStateFile(const std::filesystem::path &path,std::vector<uint8_t> &payload,std::string &error) {
+    bool readStateFile(const std::filesystem::path &path,const std::filesystem::path &elfPath,
+                       std::vector<uint8_t> &payload,std::string &error) {
         std::error_code ec; const uint64_t size=std::filesystem::file_size(path,ec);
         if (ec) { error="Este slot ainda está vazio."; return false; }
-        if (size<48 || size>ps2state::DefaultLimit+4096) { error="Invalid save-state file size."; return false; }
+        if (size<kStateFileHeaderBytes || size>kStateFileLimit) { error="Invalid save-state file size."; return false; }
         std::ifstream input(path,std::ios::binary); std::vector<uint8_t> data(static_cast<size_t>(size));
         if (!input.read(reinterpret_cast<char *>(data.data()),data.size())) { error="Cannot read the save state."; return false; }
-        ps2state::Reader r(data,error,ps2state::DefaultLimit+4096);
-        uint64_t magic=0,coreBytes=0; uint32_t version=0,endian=0,context=0,core=0,game=0,crc=0; uint64_t stamp=0;
-        r.pod(magic); r.pod(version); r.pod(endian); r.pod(context); r.pod(core); r.pod(coreBytes); r.pod(game); r.pod(stamp); r.pod(crc); r.vector(payload);
-        if (!r.finish() || magic!=kStateFileMagic || version!=kStateFileVersion || endian!=0x12345678 || context!=sizeof(R5900Context))
-        { error="Unsupported or damaged save-state format."; return false; }
+        ps2state::Reader r(data,error,kStateFileLimit);
+        uint64_t magic=0;
+        uint32_t version=0,endian=0,context=0;
+        if (!r.pod(magic) || !r.pod(version) || !r.pod(endian) || !r.pod(context) ||
+            magic!=kStateFileMagic || endian!=kStateFileEndian || context!=sizeof(R5900Context) ||
+            std::endian::native!=std::endian::little ||
+            (version!=kLegacyStateFileVersion && version!=kStateFileVersion)) {
+            error="Formato de estado incompatível ou danificado.";
+            return false;
+        }
+        uint64_t elfBytes=0;
+        if (version==kLegacyStateFileVersion) {
+            // All released v1 archives contain SCP1. The historical host CRC
+            // and byte count are obsolete. The payload and its components still
+            // have to pass schema, integrity and continuation checks.
+            if (!r.skip(sizeof(uint32_t)+sizeof(uint64_t))) return false;
+        } else {
+            uint32_t schema=0;
+            if (!r.pod(schema) || schema!=kMachineStateSchema) {
+                error="Esquema de estado incompatível.";
+                return false;
+            }
+            if (!r.pod(elfBytes)) return false;
+        }
+        uint32_t elfCrc=0,crc=0;
+        if (!r.pod(elfCrc) || !r.skip(sizeof(uint64_t)) || !r.pod(crc) || !r.vector(payload) || !r.finish()) return false;
         if (savestates::checksum(payload)!=crc) { error="Save-state checksum failed. No game data was changed."; return false; }
-        uint32_t currentCore=0,currentGame=0; uint64_t currentSize=0;
-        if (!stateCoreIdentity(PS2Runtime::getIoPaths().elfPath,currentCore,currentSize,currentGame,error)) return false;
-        if (core!=currentCore || coreBytes!=currentSize || game!=currentGame)
-        { error="Este estado pertence a outra versão do runtime ou do disco. Use o save normal do jogo."; return false; }
+        uint32_t currentElfCrc=0;
+        uint64_t currentElfBytes=0;
+        if (!stateGameIdentity(elfPath,currentElfCrc,currentElfBytes,error)) return false;
+        if (elfCrc!=currentElfCrc || (version==kStateFileVersion && elfBytes!=currentElfBytes)) {
+            error="Este estado pertence a outra edição do jogo.";
+            return false;
+        }
         return true;
     }
 }
@@ -307,9 +345,9 @@ void PS2Runtime::processStateRequest()
                 const auto writeStarted = Clock::now();
                 try {
                     std::string error;
-                    uint32_t core=0,game=0;
-                    uint64_t coreBytes=0;
-                    if (!stateCoreIdentity(elfPath,core,coreBytes,game,error)) {
+                    uint32_t elfCrc=0;
+                    uint64_t elfBytes=0;
+                    if (!stateGameIdentity(elfPath,elfCrc,elfBytes,error)) {
                         savestates::complete(error);
                         return;
                     }
@@ -320,9 +358,9 @@ void PS2Runtime::processStateRequest()
                     }
                     chunks = {};
                     std::vector<uint8_t> file;
-                    ps2state::Writer w(file,error,ps2state::DefaultLimit+4096);
-                    w.pod(kStateFileMagic); w.pod(kStateFileVersion); w.pod(uint32_t{0x12345678}); w.pod(uint32_t(sizeof(R5900Context)));
-                    w.pod(core); w.pod(coreBytes); w.pod(game); w.pod(timestamp); w.pod(savestates::checksum(payload)); w.vector(payload);
+                    ps2state::Writer w(file,error,kStateFileLimit);
+                    w.pod(kStateFileMagic); w.pod(kStateFileVersion); w.pod(kStateFileEndian); w.pod(uint32_t(sizeof(R5900Context)));
+                    w.pod(kMachineStateSchema); w.pod(elfBytes); w.pod(elfCrc); w.pod(timestamp); w.pod(savestates::checksum(payload)); w.vector(payload);
                     if (!w.finish() || !atomicStateFile(path,file,error)) {
                         savestates::complete("Não foi possível salvar: "+error);
                         return;
@@ -341,7 +379,7 @@ void PS2Runtime::processStateRequest()
             {
                 // File I/O, checksum and archive parsing don't access live machine state.
                 std::vector<uint8_t> payload;
-                if (!readStateFile(path,payload,error) || !decodeMachineState(payload,chunks,error)) {
+                if (!readStateFile(path,getIoPaths().elfPath,payload,error) || !decodeMachineState(payload,chunks,error)) {
                     savestates::complete("Não foi possível carregar: "+error);
                     return;
                 }

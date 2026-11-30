@@ -42,6 +42,7 @@ namespace
     std::string g_stateMessage;
     double g_lastSelect = -1.0;
 #ifdef PS2X_DESKTOP_VIDEO
+    std::atomic<bool> g_widescreenAvailable{false};
     bool g_campaignTranslationAvailable = false;
     enum CampaignPreference { AskForLanguage, FollowSystemLanguage, English, PortugueseBrazil, CampaignPreferenceCount };
     int g_campaignPreference = AskForLanguage;
@@ -150,6 +151,9 @@ namespace
             {"Stretch", "Esticar"},
             {"Sharp (whole scale)", "Nítido (escala inteira)"},
             {"Widescreen (16:9)", "Tela larga (16:9)"},
+            {"16:9 unavailable (showing 4:3)", "16:9 indisponível (imagem em 4:3)"},
+            {"Choose 4:3, stretch, or whole-pixel scaling. Widescreen (16:9) is unavailable in this game.",
+             "Escolha 4:3, tela esticada ou escala inteira. Tela larga (16:9) está indisponível neste jogo."},
             {"Automatic", "Automático"},
             {"Confirm again to return", "Confirme de novo para sair"},
             {"L/R: tab   D-pad: choose   X: change   Triangle: help   O: close",
@@ -338,6 +342,30 @@ namespace
         return i < static_cast<int>(rows.size()) ? rows[i] : -1;
     }
 
+    bool canChangeTuning(int index)
+    {
+#ifdef PS2X_DESKTOP_VIDEO
+        if (native_renderer::shown())
+            return true;
+        if (index < 0)
+            return false;
+        using native_renderer::Tuning;
+        const auto toggle = native_renderer::tuningItems()[index].toggle;
+        if (toggle == &Tuning::fxaa || toggle == &Tuning::frameCap30)
+            return true;
+        if (toggle == &Tuning::showNative && g_widescreenAvailable.load(std::memory_order_relaxed))
+        {
+            // Allow switching back after choosing the GS picture in the USA game.
+            const char *mode = std::getenv("SOTC_NATIVE");
+            return mode && std::atoi(mode) != 2;
+        }
+        return false;
+#else
+        (void)index;
+        return true;
+#endif
+    }
+
     const char *rendererLabel(int i)
     {
         const int k = tuningIndex(i);
@@ -350,6 +378,8 @@ namespace
     const char *rendererHelp(int i)
     {
         const int k = tuningIndex(i);
+        if (!canChangeTuning(k))
+            return T("Requires native renderer");
         if (k < 0)
             return portuguese() ? "Volta todos os ajustes do renderer aos valores padrão." : "Puts every renderer adjustment back to its default.";
         const auto &item = native_renderer::tuningItems()[k];
@@ -364,8 +394,10 @@ namespace
         return portuguese() ? item.helpPt : item.help;
     }
 
-    std::string rendererValue(int i)
+    std::string rendererValue(int i, bool enabled)
     {
+        if (!enabled)
+            return T("Requires native renderer");
         const int k = tuningIndex(i);
         if (k < 0)
             return "";
@@ -376,6 +408,15 @@ namespace
         if (!native_renderer::tuningApplies(item)) // listed, but this renderer ignores it
             v += portuguese() ? (item.backends == 1 ? " (só Metal)" : " (só OpenGL)") : (item.backends == 1 ? " (Metal only)" : " (OpenGL only)");
         return v;
+    }
+
+    const char *itemHelp(const Item &item)
+    {
+#ifdef PS2X_DESKTOP_VIDEO
+        if (item.id == kScreen && !g_widescreenAvailable.load(std::memory_order_relaxed))
+            return T("Choose 4:3, stretch, or whole-pixel scaling. Widescreen (16:9) is unavailable in this game.");
+#endif
+        return T(item.help);
     }
 
     std::string valueText(ItemId id)
@@ -401,7 +442,12 @@ namespace
         case kScreen:
         {
             static const char *modes[kScreenModeCount] = {"Fit (4:3)", "Stretch", "Sharp (whole scale)", "Widescreen (16:9)"};
-            return T(modes[std::clamp(g_settings.screenMode.load(), 0, kScreenModeCount - 1)]);
+            const int mode = std::clamp(g_settings.screenMode.load(), 0, kScreenModeCount - 1);
+#ifdef PS2X_DESKTOP_VIDEO
+            if (mode == kScreenWidescreen && !g_widescreenAvailable.load(std::memory_order_relaxed))
+                return T("16:9 unavailable (showing 4:3)");
+#endif
+            return T(modes[mode]);
         }
         case kVolume:
         {
@@ -472,7 +518,16 @@ namespace
             g_settings.frameGeneration = !g_settings.frameGeneration;
             break;
 #endif
-        case kScreen: g_settings.screenMode = (g_settings.screenMode + kScreenModeCount + dir) % kScreenModeCount; break;
+        case kScreen:
+        {
+            int modeCount = kScreenModeCount;
+#ifdef PS2X_DESKTOP_VIDEO
+            if (!g_widescreenAvailable.load(std::memory_order_relaxed))
+                modeCount = kScreenWidescreen;
+#endif
+            g_settings.screenMode = (g_settings.screenMode + modeCount + dir) % modeCount;
+            break;
+        }
         case kVolume: g_settings.volume = std::clamp(g_settings.volume + dir, 0, 10); break;
         case kLanguage: g_settings.language = (g_settings.language + 3 + dir) % 3; break;
 #ifdef PS2X_DESKTOP_VIDEO
@@ -673,8 +728,8 @@ namespace
         {
             DrawText(T("States"), boxX + pad, listY, size, accent);
             const char *help = portuguese()
-                ? "Estados retomam a sessão exatamente no ponto salvo e são compatíveis com a mesma versão do núcleo e do jogo. F5 salva no espaço rápido; F8 carrega esse espaço diretamente. Use os cinco espaços manuais para manter outros pontos. Carregar pelo menu, substituir e excluir pedem confirmação. O cartão de memória continua separado: se ele mudar, estados anteriores podem deixar de ser compatíveis."
-                : "States resume the session at its saved position and require the same core and game version. F5 saves the quick slot; F8 loads it directly. Keep other positions in the five manual slots. Menu loads, overwrites and deletions require confirmation. The memory card stays separate: changing it can make an older state incompatible.";
+                ? "Estados retomam a sessão exatamente no ponto salvo e continuam compatíveis após atualizar o app se a edição do jogo for a mesma. F5 salva no espaço rápido; F8 carrega esse espaço diretamente. Use os cinco espaços manuais para manter outros pontos. Carregar pelo menu, substituir e excluir pedem confirmação. O cartão de memória continua separado: se ele mudar, estados anteriores podem deixar de ser compatíveis."
+                : "States resume the session at its saved position and remain compatible after app updates with the same game edition. F5 saves the quick slot; F8 loads it directly. Keep other positions in the five manual slots. Menu loads, overwrites and deletions require confirmation. The memory card stays separate: changing it can make an older state incompatible.";
             drawWrapped(help, boxX + pad, listY + size * 2, boxW - 2 * pad, small, text, small / 3);
             if (!drawInputHints(HintRow::Back, boxX + pad, boxY + boxH - size * 3 / 2, boxW - 2 * pad, small, dim))
                 DrawText(T("Triangle / O: back"), boxX + pad, boxY + boxH - size * 3 / 2, small, dim);
@@ -773,8 +828,18 @@ namespace
 Settings &settings() { return g_settings; }
 void saveSettings() { save(); }
 
+#ifdef PS2X_DESKTOP_VIDEO
+void enableWidescreen()
+{
+    g_widescreenAvailable.store(true, std::memory_order_relaxed);
+}
+#endif
+
 void load()
 {
+#ifdef PS2X_DESKTOP_VIDEO
+    g_widescreenAvailable.store(false, std::memory_order_relaxed);
+#endif
     if (const char *open = std::getenv("PS2X_SETTINGS_OPEN")) // development: open at start on tab N
     {
         g_open = true;
@@ -996,6 +1061,8 @@ void update()
         if (dir != 0)
         {
             const int k = tuningIndex(g_item);
+            if (!canChangeTuning(k))
+                return;
             if (k < 0)
                 native_renderer::tuning() = native_renderer::defaultTuning();
             else
@@ -1106,7 +1173,7 @@ void draw(int screenWidth, int screenHeight)
     if (g_help && itemCount(g_tab) > 0)
     {
         DrawText(renderer ? rendererLabel(g_item) : T(tab.items[g_item].label), boxX + pad, listY, size, accent);
-        drawWrapped(renderer ? rendererHelp(g_item) : T(tab.items[g_item].help), boxX + pad, listY + size * 2, boxW - 2 * pad, small, text, small / 2);
+        drawWrapped(renderer ? rendererHelp(g_item) : itemHelp(tab.items[g_item]), boxX + pad, listY + size * 2, boxW - 2 * pad, small, text, small / 2);
         if (!drawInputHints(HintRow::Back, boxX + pad, boxY + boxH - size * 3 / 2, boxW - 2 * pad, small, dim))
             DrawText(T("Triangle / O: back"), boxX + pad, boxY + boxH - size * 3 / 2, small, dim);
         return;
@@ -1135,11 +1202,12 @@ void draw(int screenWidth, int screenHeight)
             if (i == g_item)
                 DrawRectangle(boxX + pad / 2, y - size / 4, boxW - pad, size * 3 / 2, highlight);
             const int valueX = boxX + boxW * 11 / 20;
+            const bool enabled = !renderer || canChangeTuning(tuningIndex(i));
             drawFittedRowText(renderer ? rendererLabel(i) : T(tab.items[i].label), boxX + pad, y,
-                              valueX - boxX - pad - size / 2, size, i == g_item ? text : dim);
-            const std::string value = renderer ? rendererValue(i) : valueText(tab.items[i].id);
+                              valueX - boxX - pad - size / 2, size, i == g_item && enabled ? text : dim);
+            const std::string value = renderer ? rendererValue(i, enabled) : valueText(tab.items[i].id);
             drawFittedRowText(value.c_str(), valueX, y, boxX + boxW - pad - small - valueX,
-                              size, i == g_item ? accent : dim);
+                              size, i == g_item && enabled ? accent : dim);
         }
         if (first > 0)
             DrawText("^", boxX + boxW - pad, listY, small, dim);
@@ -1147,7 +1215,7 @@ void draw(int screenWidth, int screenHeight)
             DrawText("v", boxX + boxW - pad, listY + (rows - 1) * size * 3 / 2, small, dim);
         DrawRectangle(boxX + pad, helpY - size / 2, boxW - 2 * pad, 1, line);
         // The help in the space above the controls line, smaller when long.
-        const char *help = renderer ? rendererHelp(g_item) : T(tab.items[g_item].help);
+        const char *help = renderer ? rendererHelp(g_item) : itemHelp(tab.items[g_item]);
         const int helpRoom = boxY + boxH - size * 3 / 2 - helpY;
         int helpSize = small;
         while (helpSize > 10 && drawWrapped(help, 0, 0, boxW - 2 * pad, helpSize, dim, helpSize / 3, false) * (helpSize + helpSize / 3) > helpRoom)

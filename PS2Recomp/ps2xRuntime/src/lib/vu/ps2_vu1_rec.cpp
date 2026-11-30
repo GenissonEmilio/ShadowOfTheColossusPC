@@ -15,6 +15,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -156,20 +157,34 @@ VU1Interpreter::RecompiledFn VU1Interpreter::findRecompiled(const uint8_t *vuCod
 // ---------------------------------------------------------------------------
 // PS2X_VU1_REC_VERIFY: run the interpreter on a copy first and compare.
 // ---------------------------------------------------------------------------
+namespace
+{
+    using RecKickTiming = std::array<uint64_t, 3>;
+    thread_local std::vector<RecKickTiming> *g_recKickTimings = nullptr;
+}
+
 struct VU1Interpreter::RecVerify
 {
     std::unique_ptr<VU1Interpreter> reference;
     std::vector<uint8_t> referenceData;
     std::vector<uint8_t> referenceGif;
     std::vector<uint8_t> recompiledGif;
+    std::vector<RecKickTiming> referenceTimings;
+    std::vector<RecKickTiming> recompiledTimings;
     uint32_t startPc = 0;
 };
+
+void VU1Interpreter::recordRecVerifyKick() const
+{
+    if (g_recKickTimings)
+        g_recKickTimings->push_back({m_xgkick.issueCycle, m_xgkickDue, m_xgkick.totalBytes});
+}
 
 VU1Interpreter::RecVerify *VU1Interpreter::beginRecVerify(uint8_t *vuCode, uint32_t codeSize, uint8_t *vuData,
                                                           uint32_t dataSize, GS &gs, PS2Memory *memory,
                                                           uint32_t maxCycles)
 {
-    static RecVerify verify;
+    static thread_local RecVerify verify;
     if (!verify.reference)
         verify.reference = std::make_unique<VU1Interpreter>(m_unit);
     verify.startPc = m_state.pc;
@@ -178,11 +193,15 @@ VU1Interpreter::RecVerify *VU1Interpreter::beginRecVerify(uint8_t *vuCode, uint3
     verify.referenceData.assign(vuData, vuData + dataSize);
     verify.referenceGif.clear();
     verify.recompiledGif.clear();
+    verify.referenceTimings.clear();
+    verify.recompiledTimings.clear();
     verify.reference->m_gifCapture = &verify.referenceGif;
     verify.reference->m_gifCaptureOnly = true;
     const int rounding = std::fegetround();
+    g_recKickTimings = &verify.referenceTimings;
     verify.reference->run(vuCode, codeSize, verify.referenceData.data(), dataSize, gs, memory, maxCycles);
     std::fesetround(rounding);
+    g_recKickTimings = &verify.recompiledTimings;
     m_gifCapture = &verify.recompiledGif;
     m_gifCaptureOnly = false;
     return &verify;
@@ -191,8 +210,9 @@ VU1Interpreter::RecVerify *VU1Interpreter::beginRecVerify(uint8_t *vuCode, uint3
 void VU1Interpreter::endRecVerify(RecVerify *verify, const uint8_t *vuData, uint32_t dataSize)
 {
     m_gifCapture = nullptr;
-    static uint64_t checks = 0;
-    static uint64_t failures = 0;
+    g_recKickTimings = nullptr;
+    static thread_local uint64_t checks = 0;
+    static thread_local uint64_t failures = 0;
     ++checks;
     const VU1Interpreter &ref = *verify->reference;
     std::ostringstream diff;
@@ -238,6 +258,8 @@ void VU1Interpreter::endRecVerify(RecVerify *verify, const uint8_t *vuData, uint
     }
     if (verify->referenceGif != verify->recompiledGif)
         diff << " gif(" << verify->recompiledGif.size() << "/" << verify->referenceGif.size() << ")";
+    if (verify->referenceTimings != verify->recompiledTimings)
+        diff << " gif-timing";
     if (!diff.str().empty())
     {
         ++failures;
@@ -1255,6 +1277,11 @@ int VU1Interpreter::generateRecompiled(const char *dumpDir, const char *outDir)
         constexpr uint8_t kNoLaterWriter = 0;
         std::vector<bool> flagsNeeded(0x800, false);
         uint32_t writers = 0, needed = 0;
+        // A scheduled slice can end while a flag is architecturally visible,
+        // before the next compiled reader or overwrite. Preserve those values
+        // when generating code for cycle-by-cycle comparison or save states.
+        const char *keepFlags = std::getenv("PS2X_VU1_GEN_KEEP_FLAGS");
+        const bool preserveFlags = keepFlags && std::strcmp(keepFlags, "1") == 0;
         for (uint32_t p = 0; p < 0x800u; ++p)
         {
             if (!reachable[p] || !flagWriter[p])
@@ -1262,6 +1289,12 @@ int VU1Interpreter::generateRecompiled(const char *dumpDir, const char *outDir)
             ++writers;
             if (!flagsLive)
                 continue;
+            if (preserveFlags)
+            {
+                flagsNeeded[p] = true;
+                ++needed;
+                continue;
+            }
             // state: 0 = no later writer yet, 1..3 = pairs since a later writer
             std::vector<uint8_t> seen(0x800, 0);
             std::vector<std::pair<uint32_t, uint8_t>> stack;
@@ -1310,6 +1343,9 @@ int VU1Interpreter::generateRecompiled(const char *dumpDir, const char *outDir)
           << "    uint64_t stallCycles = 0;\n"
           << "    int result = vu1rec::Budget;\n"
           << "    (void)vuData; (void)dataSize; (void)gs; (void)memory;\n"
+          << "    // Each pair commits the cycle in which the next pair executes.\n"
+          << "    if (I.m_cycle < budgetEnd && !I.m_stopRequested)\n"
+          << "        I.commitReadyPipelines();\n"
           << "    for (;;)\n    {\n        switch (S.pc)\n        {\n";
 
         uint32_t compiled = 0;
@@ -1322,7 +1358,6 @@ int VU1Interpreter::generateRecompiled(const char *dumpDir, const char *outDir)
             const std::string in = "            ";
             o << "        case " << hex(pc, 4) << ":\n        {\n";
             o << in << "if (I.m_cycle >= budgetEnd || I.m_stopRequested)\n" << in << "    goto out;\n";
-            o << in << "I.commitReadyPipelines();\n";
             if (d.upperUsage.reserved || d.lowerUsage.reserved)
             {
                 o << in << "I.reportReservedInstruction(" << (d.upperUsage.reserved ? "true" : "false") << ", "
@@ -1432,6 +1467,34 @@ int VU1Interpreter::generateRecompiled(const char *dumpDir, const char *outDir)
                     const std::string target = op.toAcc ? "S.acc" : "S.vf[" + std::to_string(fd) + "]";
                     if (op.minmax || !flagsNeeded[pc / 8u])
                     {
+                        // Only independent, full-width arithmetic uses SIMD.
+                        // Keep the same input and output normalization as the
+                        // scalar code and leave flag-writing pairs untouched.
+                        const std::string_view expr(op.expr);
+                        bool vectorOp = !op.minmax && !op.cross && dest == 0xFu &&
+                                        expr.size() == 3 && expr[0] == 's';
+                        if (vectorOp)
+                        {
+                            const std::string ftReg = "S.vf[" + std::to_string(ft) + "]";
+                            std::string rhs;
+                            switch (expr[2])
+                            {
+                            case 't': rhs = "vu1rec::normVector(_mm_loadu_ps(" + ftReg + "))"; break;
+                            case 'b': rhs = "_mm_set1_ps(vu1rec::norm(" + ftReg + "[" + std::to_string(bc) + "]))"; break;
+                            case 'q': rhs = "_mm_set1_ps(vu1rec::norm(S.q))"; break;
+                            case 'i': rhs = "_mm_set1_ps(vu1rec::norm(S.i))"; break;
+                            default: vectorOp = false; break;
+                            }
+                            if (vectorOp)
+                            {
+                                const char *intrinsic = expr[1] == '+' ? "_mm_add_ps" :
+                                                        expr[1] == '-' ? "_mm_sub_ps" : "_mm_mul_ps";
+                                upper << "#if defined(__SSE2__)\n"
+                                      << in << "    _mm_storeu_ps(" << target << ", vu1rec::normVector(" << intrinsic
+                                      << "(vu1rec::normVector(_mm_loadu_ps(S.vf[" << int(fs) << "])), " << rhs << ")));\n"
+                                      << "#else\n";
+                            }
+                        }
                         for (uint32_t c = 0; c < 4u; ++c)
                         {
                             if (!(dest & laneBit(c)))
@@ -1441,6 +1504,8 @@ int VU1Interpreter::generateRecompiled(const char *dumpDir, const char *outDir)
                             else
                                 upper << in << "    " << target << "[" << c << "] = vu1rec::norm(" << expressions[c] << ");\n";
                         }
+                        if (vectorOp)
+                            upper << "#endif\n";
                     }
                     else
                     {
@@ -1535,7 +1600,7 @@ int VU1Interpreter::generateRecompiled(const char *dumpDir, const char *outDir)
             else
             {
                 o << in << "if (__builtin_expect(S.branchPending | S.haltAfterDelaySlot | S.ebit, 0))\n" << endTail;
-                o << in << "I.advanceOneCycle();\n";
+                o << in << "I.stepPipelineCycle();\n";
                 if (next == 0u || !reachable[next / 8u])
                     o << in << "continue;\n";
             }

@@ -92,6 +92,7 @@ public:
     RecVerify *beginRecVerify(uint8_t *vuCode, uint32_t codeSize, uint8_t *vuData,
                               uint32_t dataSize, GS &gs, PS2Memory *memory, uint32_t maxCycles);
     void endRecVerify(RecVerify *verify, const uint8_t *vuData, uint32_t dataSize);
+    void recordRecVerifyKick() const;
 
     enum Pipeline : uint8_t
     {
@@ -345,6 +346,14 @@ public:
     // of whether the kick is still active, or the end of run()).
     uint64_t m_xgkickDue = 0;
     void progressXgkick() { m_xgkickDue = m_cycle; }
+    void stepPipelineCycle()
+    {
+        ++m_cycle;
+        m_state.cycles = m_cycle;
+        // LSU writes become visible before PATH1 can consume the next qword.
+        commitReadyPipelines();
+        progressXgkick();
+    }
     uint64_t cycles() const { return m_cycle; }
     void catchUpXgkick()
     {

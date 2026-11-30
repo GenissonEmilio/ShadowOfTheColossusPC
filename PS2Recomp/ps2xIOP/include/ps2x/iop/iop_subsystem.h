@@ -32,6 +32,9 @@ namespace ps2x::iop
         void runEeCycles(uint64_t eeCycles) noexcept;
         // Interleaved stereo 48 kHz frames produced by the SPU2 (any thread).
         size_t readAudio(int16_t *destination, size_t frames) noexcept;
+        size_t readAudio(int16_t *destination, size_t frames, AudioDeviceTiming timing) noexcept;
+        // Pair timed source reads with one completion per host device buffer.
+        void finishAudioDeviceBuffer() noexcept;
 
         [[nodiscard]] RpcAbi selectRpcAbi(const RpcAbiRequest &request) const;
         [[nodiscard]] bool canBindRpc(uint32_t sid) const noexcept;

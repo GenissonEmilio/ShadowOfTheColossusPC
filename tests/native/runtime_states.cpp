@@ -44,6 +44,10 @@ namespace
     constexpr uint32_t kMarker = 0x1A0000u;
     constexpr uint32_t kSavedMarker = 0x11223344u;
     constexpr uint32_t kSavedPc = 0x300000u;
+    constexpr uint32_t kAlteredPc = 0x300040u;
+    constexpr uint32_t kRollbackPc = 0x3000A0u;
+    constexpr uint32_t kAlarmPc = 0x300100u;
+    constexpr uint64_t kSavedFrame = 32132;
 
     void check(bool condition, const char *message)
     {
@@ -192,6 +196,26 @@ namespace
         check(output.good(),"write fixture file");
     }
 
+    void sourceContinuation(uint8_t *,R5900Context *,PS2Runtime *)
+    {
+        check(false,"a restored state must dispatch through the destination owner");
+    }
+
+    void destinationContinuation(uint8_t *,R5900Context *context,PS2Runtime *runtime)
+    {
+        check(context->pc==kSavedPc && runtime->memory().read32(kMarker)==kSavedMarker,
+              "guest continuation sees the restored PC and RAM");
+        check(getRegU32(context,8)==0x98765432u,"guest continuation sees the restored registers");
+        auto &memory=runtime->memory();
+        memory.write32(kMarker,kSavedMarker+1u);
+        constexpr uint32_t tag=0x25000u, vif1=0x10009000u;
+        memory.write32(tag,0x70000001u); // END tag with one quadword of VIF NOPs
+        check(memory.writeIORegister(vif1+0x30u,tag) && memory.writeIORegister(vif1,0x104u),
+              "restored guest submits its next VIF1 DMA chain");
+        memory.processPendingTransfers();
+        runtime->requestStop();
+    }
+
     std::unique_ptr<PS2Runtime> machine()
     {
         auto runtime=std::make_unique<PS2Runtime>();
@@ -202,6 +226,8 @@ namespace
         context.r[8]=_mm_set_epi64x(0x1234567890ABCDEFll,0x0FEDCBA098765432ll);
         runtime->cpu()=context;
         runtime->eeScheduler().reset(runtime->memory().getRDRAM(),context);
+        for (const uint32_t pc : {kSavedPc,kAlteredPc,kRollbackPc,kAlarmPc})
+            check(runtime->registerFunction(pc,sourceContinuation),"register synthetic guest continuation");
         // The native driver identifies this small synthetic buffer by its
         // own public loader. No proprietary IRX code is present or executed.
         std::array<uint8_t,128> image{};
@@ -251,8 +277,18 @@ namespace
         runtime.vu0().state().q=2.5f;
         runtime.eeScheduler().accountCycles(321);
         runtime.eeScheduler().createSemaphore(3,5,0x11,0x22);
+        check(runtime.eeScheduler().setAlarm(60000u,kAlarmPc,0u,0u,0u)>0,"schedule a deferred guest callback");
         nativeValue=0x55667788u;
     }
+
+    void saveFixture(PS2Runtime &runtime)
+    {
+        writeSavedMachine(runtime);
+        ps2_stats::vif1Chains.store(kSavedFrame,std::memory_order_relaxed);
+        operation(runtime,savestates::Action::Save);
+        check(saved(),"Save reports success only after a complete file is written");
+    }
+
     void checkSavedMachine(PS2Runtime &runtime)
     {
         check(runtime.memory().read32(kMarker)==kSavedMarker,"RAM marker returns to the saved timeline");
@@ -270,12 +306,12 @@ namespace
     {
         writeBytes(file,invalid);
         runtime.memory().write32(kMarker,0xDEADBEEFu);
-        runtime.eeScheduler().thread(1)->context.pc=0x300040u;
+        runtime.eeScheduler().thread(1)->context.pc=kAlteredPc;
         nativeValue=0xCAFEBABEu;
         const unsigned before=nativeRestores;
         operation(runtime,savestates::Action::Load);
         check(!loaded(),reason);
-        check(runtime.memory().read32(kMarker)==0xDEADBEEFu && runtime.eeScheduler().thread(1)->context.pc==0x300040u,
+        check(runtime.memory().read32(kMarker)==0xDEADBEEFu && runtime.eeScheduler().thread(1)->context.pc==kAlteredPc,
               "invalid file does not mutate RAM or CPU context");
         check(nativeValue==0xCAFEBABEu && nativeRestores==before,"invalid file never enters native commit");
         check(!runtime.isStopRequested(),"preflight rejection leaves the current runtime usable");
@@ -284,10 +320,7 @@ namespace
     void roundTripAndFiles(const std::filesystem::path &folder,std::vector<uint8_t> &golden)
     {
         auto runtime=machine();
-        writeSavedMachine(*runtime);
-        ps2_stats::vif1Chains.store(32132, std::memory_order_relaxed);
-        operation(*runtime,savestates::Action::Save);
-        check(saved(),"Save reports success only after a complete file is written");
+        saveFixture(*runtime);
         const auto file=savestates::directory()/"quick.sotcstate";
         golden=readBytes(file);
         check(golden.size()>PS2_RAM_SIZE,"real memory and subsystem chunks are present");
@@ -310,7 +343,7 @@ namespace
         operation(*runtime,savestates::Action::Load);
         check(loaded(),"Load succeeds through the coordinator");
         checkSavedMachine(*runtime);
-        check(ps2_stats::vif1Chains.load(std::memory_order_relaxed) == 32132,
+        check(ps2_stats::vif1Chains.load(std::memory_order_relaxed) == kSavedFrame,
               "Load restores the frame index used by replay and game hooks");
         check(ps2_stats::vif1Submissions.load(std::memory_order_relaxed) == previousSubmissions,
               "Loading a later frame index leaves the FPS counter unchanged");
@@ -322,20 +355,29 @@ namespace
         failedLoadPreservesMachine(*runtime,file,bad,"truncated full state is rejected");
         bad=golden; bad[44]^=0x80; // checksum field, not the checksum implementation
         failedLoadPreservesMachine(*runtime,file,bad,"incorrect payload CRC is rejected");
-        bad=golden; bad[20]^=0x80; // executable/core identity field
-        failedLoadPreservesMachine(*runtime,file,bad,"different executable/core identity is rejected");
+        bad=golden; bad[20]^=0x80; // machine schema field
+        failedLoadPreservesMachine(*runtime,file,bad,"unknown machine schema is rejected");
+
+        const auto elf=folder/"disc"/"fixture.elf";
+        const auto originalElf=readBytes(elf);
+        auto differentElf=originalElf;
+        differentElf.back()^=0x80;
+        writeBytes(elf,differentElf);
+        failedLoadPreservesMachine(*runtime,file,golden,"a different game ELF of the same size is rejected");
+        check(savestates::status().find("outra edição do jogo")!=std::string::npos,"disc mismatch is diagnosed separately");
+        writeBytes(elf,originalElf);
         writeBytes(file,golden);
 
         // Fail AFTER RAM was applied, then prove that the production global
         // rollback really reconstructs the earlier machine from its archive.
         runtime->memory().write32(kMarker,0x13572468u);
-        runtime->eeScheduler().thread(1)->context.pc=0x3000A0u;
+        runtime->eeScheduler().thread(1)->context.pc=kRollbackPc;
         nativeValue=0x24681357u;
         failNativeRestoreOnce=true;
         const unsigned before=nativeRestores;
         operation(*runtime,savestates::Action::Load);
         check(!loaded() && nativeRestores==before+2,"failed native commit invokes a successful rollback");
-        check(runtime->memory().read32(kMarker)==0x13572468u && runtime->eeScheduler().thread(1)->context.pc==0x3000A0u &&
+        check(runtime->memory().read32(kMarker)==0x13572468u && runtime->eeScheduler().thread(1)->context.pc==kRollbackPc &&
               nativeValue==0x24681357u && !runtime->isStopRequested(),"rollback restores RAM/context/native owner and keeps runtime usable");
 
 #if defined(_WIN32)
@@ -367,6 +409,93 @@ namespace
         savestates::bind(nullptr);
         check(readBytes(exitSlot).size()>PS2_RAM_SIZE,"shutdown waits for an in-flight save to commit");
         std::puts("PASS: coordinator Save/Load, full memory/context, malformed file gates, rollback and failed-write preservation");
+    }
+
+    void checkLegacyResume(PS2Runtime &runtime,int slot)
+    {
+        operation(runtime,savestates::Action::Load,slot);
+        check(loaded(),"legacy archive with a foreign host identity restores into a new owner");
+        checkSavedMachine(runtime);
+        const uint64_t submissions=ps2_stats::vif1Submissions.load(std::memory_order_relaxed);
+        runtime.eeScheduler().run();
+        check(runtime.memory().read32(kMarker)==kSavedMarker+1u,"the restored guest resumes in the current function table");
+        check(ps2_stats::vif1Submissions.load(std::memory_order_relaxed)==submissions+1 &&
+              ps2_stats::vif1Chains.load(std::memory_order_relaxed)==kSavedFrame+1u,
+              "the first new frame advances both live FPS accounting and the restored game timeline");
+    }
+
+    void loadLegacyAndResume(const std::filesystem::path &folder,const std::vector<uint8_t> &golden)
+    {
+        auto runtime=machine();
+        const auto file=savestates::directory()/"quick.sotcstate";
+        const auto card=folder/"cards"/"Mcd001.ps2";
+        const auto cardBefore=readBytes(card);
+        auto legacy=golden;
+        // Reconstruct the released v1 header over the unchanged SCP1 payload.
+        // Its two host identity fields emulate a different compiled runtime.
+        const uint32_t legacyVersion=1;
+        const uint32_t oldHostCrc=0x6B37EB0Au;
+        const uint64_t oldHostBytes=10000123u;
+        std::memcpy(legacy.data()+8,&legacyVersion,sizeof(legacyVersion));
+        std::memcpy(legacy.data()+20,&oldHostCrc,sizeof(oldHostCrc));
+        std::memcpy(legacy.data()+24,&oldHostBytes,sizeof(oldHostBytes));
+
+        check(runtime->registerFunction(kSavedPc,nullptr),"remove saved continuation from the destination function table");
+        failedLoadPreservesMachine(*runtime,file,legacy,"a missing recompiled continuation rejects legacy state before commit");
+        check(savestates::status().find("continuation for saved EE PC")!=std::string::npos,"missing saved continuation is diagnosed");
+        check(readBytes(file)==legacy && readBytes(card)==cardBefore,"preflight preserves the legacy state and memory card");
+
+        check(runtime->registerFunction(kSavedPc,destinationContinuation),"install continuation from the destination build");
+        check(runtime->registerFunction(kAlarmPc,nullptr),"remove deferred alarm callback from the destination function table");
+        failedLoadPreservesMachine(*runtime,file,legacy,"a missing scheduled alarm handler rejects legacy state before commit");
+        check(savestates::status().find("0x00300100")!=std::string::npos,"missing alarm continuation is diagnosed");
+        check(runtime->registerFunction(kAlarmPc,sourceContinuation),"restore the deferred alarm callback");
+
+        checkLegacyResume(*runtime,0);
+        check(readBytes(file)==legacy && readBytes(card)==cardBefore,"loading legacy state preserves its original bytes and memory card");
+        savestates::bind(nullptr);
+        writeBytes(file,golden);
+        std::puts("PASS: legacy state crosses host build identities, resumes in the current guest dispatcher and preserves files");
+    }
+
+    void checkVersionOne(const std::vector<uint8_t> &archive)
+    {
+        uint32_t archiveVersion=0;
+        check(archive.size()>PS2_RAM_SIZE,"historical fixture contains a complete machine archive");
+        std::memcpy(&archiveVersion,archive.data()+8,sizeof(archiveVersion));
+        check(std::memcmp(archive.data(),"USOTCST1",8)==0 && archiveVersion==1u,
+              "the historical fixture must be written by a v1 runtime");
+    }
+
+    void produceLegacyFixture()
+    {
+        auto runtime=machine();
+        saveFixture(*runtime);
+        savestates::bind(nullptr);
+        checkVersionOne(readBytes(savestates::directory()/"quick.sotcstate"));
+        std::puts("PASS: captured a complete synthetic archive with the v1 writer");
+    }
+
+    void loadHistoricalArchive(const std::filesystem::path &folder,const std::filesystem::path &fixture)
+    {
+        const auto historical=readBytes(fixture);
+        checkVersionOne(historical);
+
+        constexpr int slot=2;
+        const auto file=savestates::directory()/"slot-2.sotcstate";
+        const auto card=folder/"cards"/"Mcd001.ps2";
+        const auto cardBefore=readBytes(card);
+        writeBytes(file,historical);
+
+        auto runtime=machine();
+        runtime->memory().write32(kMarker,0x13572468u);
+        nativeValue=0;
+        check(runtime->registerFunction(kSavedPc,destinationContinuation),"historical state uses the destination guest continuation");
+        checkLegacyResume(*runtime,slot);
+        check(readBytes(file)==historical,"loading does not rewrite the staged historical archive");
+        check(readBytes(card)==cardBefore,"loading the historical archive preserves the memory card");
+        savestates::bind(nullptr);
+        std::puts("PASS: immutable historical v1 archive restores and submits a new VIF1 frame");
     }
 
     void newOwnerAndGates(const std::filesystem::path &folder,const std::vector<uint8_t> &golden)
@@ -412,8 +541,10 @@ int wmain(int argc, wchar_t **argv)
 int main(int argc,char **argv)
 #endif
 {
-    check(argc==2,"provide an isolated fixture folder");
-    const auto folder=std::filesystem::absolute(argv[1]);
+    check(argc==2 || argc==3,"provide a fixture folder and optionally an expanded archive, or --produce-legacy-fixture <new-folder>");
+    const bool produceLegacy=argc==3 && std::filesystem::path(argv[1])=="--produce-legacy-fixture";
+    const auto folder=std::filesystem::absolute(argv[produceLegacy ? 2 : 1]);
+    if (produceLegacy) check(std::filesystem::create_directory(folder),"legacy fixture requires a fresh output directory");
     std::filesystem::create_directories(folder/"disc");
     std::filesystem::create_directories(folder/"cards");
     std::filesystem::create_directories(folder/"states");
@@ -443,9 +574,15 @@ int main(int argc,char **argv)
     PS2Runtime::IoPaths paths;
     paths.elfPath=folder/"disc"/"fixture.elf"; paths.elfDirectory=paths.hostRoot=paths.cdRoot=folder/"disc"; paths.mcRoot=folder/"cards";
     PS2Runtime::setIoPaths(paths);
+    if (produceLegacy) {
+        produceLegacyFixture();
+        return 0;
+    }
     pollWhileGsCaptureIsHeld();
     std::vector<uint8_t> golden;
     roundTripAndFiles(folder,golden);
+    loadLegacyAndResume(folder,golden);
+    if (argc==3) loadHistoricalArchive(folder,argv[2]);
     newOwnerAndGates(folder,golden);
     std::printf("PASS: %u full-runtime/file checks; synthetic VM, no ROM, window, GPU context or personal files\n",checks);
     return 0;

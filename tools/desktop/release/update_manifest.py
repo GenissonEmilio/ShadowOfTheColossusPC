@@ -18,6 +18,7 @@ def main():
     args = parser.parse_args()
     tag = f"v{VERSION}"
     allowed = {
+        f"{NAME}-{VERSION}-linux-x86_64.AppImage",
         f"{NAME}-{VERSION}-linux-x86_64.tar.gz",
         f"{NAME}-{VERSION}-windows-x86_64.zip",
     }

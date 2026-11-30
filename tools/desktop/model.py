@@ -14,7 +14,7 @@ from import_disc import PROFILES, import_disc, validate_disc
 from language import PREFERENCES, preferences, translate as tr
 from pipeline import CompilationError, PAL_BOOT, Pipeline, PROCESS_FLAGS, WINDOWS, compiler_tool, executable_name
 
-VERSION = "1.2.18"
+VERSION = "1.2.19"
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 APPLICATION_ID = "io.github.GenissonEmilio.ShadowOfTheColossusPC"
 PORTABLE_MARKER_NAME = "portable.ini"
@@ -44,6 +44,16 @@ def data_directory():
     if not base.is_absolute():
         base = Path.home() / ".local/share"
     return base / "ShadowOfTheColossusPC"
+
+
+def running_appimage(program):
+    if not sys.platform.startswith("linux") or not getattr(sys, "frozen", False):
+        return None
+    mount = os.environ.get("APPDIR")
+    image = Path(os.environ.get("APPIMAGE", ""))
+    if mount and image.is_absolute() and Path(mount).resolve() == program:
+        return image
+    return None
 
 
 def check_portable_path(path, kind):
@@ -151,8 +161,12 @@ def copy_completed_builds(program, source, target):
 class Library:
     def __init__(self, directory=None, program=None):
         self.program = Path(program or program_directory()).resolve()
+        self.appimage = running_appimage(self.program)
         self.portable_marker = self.program / PORTABLE_MARKER_NAME
         self.portable_directory = self.program / PORTABLE_DATA_NAME
+        if self.appimage:
+            self.portable_marker = self.appimage.with_name(self.appimage.name + ".portable.ini")
+            self.portable_directory = self.appimage.with_name(self.appimage.name + ".data")
         self.has_data_override = directory is not None
         self.packaged = (self.program / "release.json").is_file()
         self.portable_error = None
@@ -200,12 +214,12 @@ class Library:
         if check_portable_path(self.portable_marker, stat.S_IFREG):
             value = self.portable_marker.read_text(encoding="utf-8-sig", errors="replace")
             return value.strip().lower() != PORTABLE_DISABLED
-        return self.packaged
+        return self.packaged and self.appimage is None
 
     def initialize_portable(self):
         if not check_portable_path(self.portable_directory, stat.S_IFDIR):
             legacy = data_directory().resolve()
-            with tempfile.TemporaryDirectory(prefix=".sotc-profile-", dir=self.program) as temporary:
+            with tempfile.TemporaryDirectory(prefix=".sotc-profile-", dir=self.portable_directory.parent) as temporary:
                 staged = Path(temporary) / PORTABLE_DATA_NAME
                 staged.mkdir()
                 if self.packaged and legacy.is_dir():
@@ -364,6 +378,10 @@ class Library:
         if pal:
             environment["PS2X_NATIVE_IOP_BOOT"] = "0"
             environment.setdefault("PS2X_GS_HW", "1")
+            if sys.platform == "linux":
+                # The verified PAL VU1 programs preserve GIF timing. The
+                # experimental native loops skip cycles and can intercept them.
+                environment.setdefault("PS2X_VU1_NATIVE", "0")
         elif boot is not None:
             # Native SG2 streams follow the scene when a slow frame stalls EE progress.
             environment.setdefault("PS2X_AUDIO_STREAM_GUEST_CLOCK", "1")
@@ -535,7 +553,23 @@ class Library:
             os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "applications"
         destination.mkdir(parents=True, exist_ok=True)
         icon = assets_directory() / "icon.png"
-        if getattr(sys, "frozen", False):
+        if self.appimage:
+            command = [str(self.appimage)]
+            # The type-2 runtime uses this directory prefix for extraction.
+            if self.program.name.startswith("appimage_extracted_"):
+                command.append("--appimage-extract-and-run")
+            icon_directory = data_directory() / "desktop"
+            icon_directory.mkdir(parents=True, exist_ok=True)
+            icon_target = icon_directory / "icon.png"
+            with tempfile.NamedTemporaryFile(dir=icon_directory, delete=False) as temporary:
+                temporary_path = Path(temporary.name)
+            try:
+                shutil.copyfile(icon, temporary_path)
+                temporary_path.replace(icon_target)
+            finally:
+                temporary_path.unlink(missing_ok=True)
+            icon = icon_target
+        elif getattr(sys, "frozen", False):
             executable = Path(sys.executable).resolve()
             command = [str(executable)]
             canonical = Path.home() / ".local/opt/ShadowOfTheColossusPC"

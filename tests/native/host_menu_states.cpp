@@ -7,6 +7,7 @@
 
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <tuple>
 #include <vector>
@@ -72,12 +73,37 @@ namespace native_renderer
     Tuning *g_tuning = nullptr;
     Tuning &tuningFirst() { static Tuning value; g_tuning = &value; return value; }
     Tuning defaultTuning() { return {}; }
-    const std::vector<TuningItem> &tuningItems() { static const std::vector<TuningItem> items; return items; }
-    std::string tuningValueText(const TuningItem &, bool) { return {}; }
+    const std::vector<TuningItem> &tuningItems()
+    {
+        static const std::vector<TuningItem> items = {
+            {.key = "render_scale", .label = "Resolution", .labelPt = "Resolução", .help = "", .helpPt = "",
+             .number = &Tuning::renderScale, .step = 0.5f, .quality = true},
+            {.key = "fxaa", .label = "FXAA", .labelPt = "FXAA", .help = "", .helpPt = "",
+             .toggle = &Tuning::fxaa, .quality = true},
+            {.key = "cap30", .label = "Cap at 30 FPS", .labelPt = "Limitar a 30 FPS", .help = "", .helpPt = "",
+             .toggle = &Tuning::frameCap30},
+            {.key = "dbg_show_native", .label = "Show native picture", .labelPt = "Mostrar imagem nativa", .help = "", .helpPt = "",
+             .toggle = &Tuning::showNative, .debug = true},
+        };
+        return items;
+    }
+    std::string tuningValueText(const TuningItem &item, bool)
+    {
+        if (item.toggle)
+            return tuning().*item.toggle ? "On" : "Off";
+        return std::to_string(tuning().*item.number);
+    }
     bool tuningApplies(const TuningItem &) { return true; }
     const char *backendName() { return "OpenGL"; }
     bool shown() { return fixture::nativePicture; }
-    void tuningStep(const TuningItem &, int) {}
+    void tuningStep(const TuningItem &item, int direction)
+    {
+        Tuning &values = tuning();
+        if (item.toggle)
+            values.*item.toggle = !(values.*item.toggle);
+        else
+            values.*item.number += direction * item.step;
+    }
     bool tuningRestore(const char *, float) { return false; }
 }
 namespace savestates
@@ -156,6 +182,54 @@ namespace fixture
             for (size_t i = 1; i < row.size(); ++i)
                 assert(row[i - 1].x + MeasureText(row[i - 1].value.c_str(), row[i - 1].size) <= row[i].x);
         }
+    }
+
+    void rendererCapabilities()
+    {
+        auto &values = native_renderer::tuning();
+        values.renderScale = 2.5f;
+        values.showNative = false;
+        nativePicture = false;
+        hostmenu::settings().screenMode = hostmenu::kScreenFit;
+        key(KEY_F1);
+        click(hostmenu::g_tabRects[hostmenu::kQualityTab]);
+        key(KEY_ENTER);  // Native resolution
+        click(action(2));  // Reset to defaults
+        assert(values.renderScale == 2.5f && !values.showNative);
+        click(action(1));  // FXAA applies to the GS picture
+        assert(values.fxaa && values.renderScale == 2.5f);
+        click(hostmenu::g_tabRects[hostmenu::kRendererTab]);
+        pad(GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
+        assert(values.frameCap30);
+        click(hostmenu::g_tabRects[hostmenu::kDebugTab]);
+        key(KEY_ENTER);
+        assert(!values.showNative);
+
+        click(hostmenu::g_tabRects[0]);
+        key(KEY_DOWN);
+        key(KEY_DOWN);
+        key(KEY_LEFT);
+        assert(hostmenu::settings().screenMode == hostmenu::kScreenInteger);
+        hostmenu::settings().screenMode = hostmenu::kScreenFit;
+        hostmenu::enableWidescreen();
+        key(KEY_LEFT);
+        assert(hostmenu::settings().screenMode == hostmenu::kScreenWidescreen);
+
+        // A supported USA session must be able to return from GS to native rendering.
+#ifdef _WIN32
+        const int envResult = _putenv_s("SOTC_NATIVE", "1");
+#else
+        const int envResult = setenv("SOTC_NATIVE", "1", 1);
+#endif
+        assert(envResult == 0);
+        click(hostmenu::g_tabRects[hostmenu::kDebugTab]);
+        click(action(0));
+        assert(values.showNative);
+        nativePicture = true;
+        click(hostmenu::g_tabRects[hostmenu::kQualityTab]);
+        key(KEY_RIGHT);
+        assert(values.renderScale == 3.0f);
+        key(KEY_F1);
     }
 }
 
@@ -248,6 +322,9 @@ int main()
     hostmenu::change(hostmenu::kFrameGeneration, 1);
     assert(!hostmenu::settings().frameGeneration.load());
     std::puts("PASS: compatibility renderer reports generation unavailable and preserves the native preference");
+
+    rendererCapabilities();
+    std::puts("PASS: F1 checks GS controls and restores USA widescreen and native presentation");
 
     key(KEY_F1);
     hostmenu::g_stateConfirm = false;

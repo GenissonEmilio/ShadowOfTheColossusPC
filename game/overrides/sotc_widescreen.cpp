@@ -304,6 +304,9 @@ namespace
         // same corrected sprite positions.
         hook<kGsReg>(runtime, gsReg);
         hook<kFtoi4>(runtime, fontCoordinates);
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+        hostmenu::enableWidescreen();
+#endif
     }
 }
 

@@ -71,11 +71,17 @@ jobs:
             -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src:z" sotc-linux-builder \
             python3 tools/linux/test_compiler.py --program /src/artifacts/compiler-check
           python3 tools/desktop/release/package_linux.py
+      - name: Build the Linux AppImage
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends squashfs-tools
+          python3 tools/desktop/release/appimage.py
       - name: Check compiler relocation
         run: |
           LD_LIBRARY_PATH="$PWD/artifacts/compiler/lib" artifacts/compiler/bin/ps2_recomp --help
           test -f artifacts/compiler/manifest.json
           python3 tools/desktop/release/test_recomplauncher.py --program dist/ShadowOfTheColossusPC
+          python3 tools/linux/test_guest_object_cache.py --program dist/ShadowOfTheColossusPC
       - name: Execute EE branch, video timing and IOP audio checks (no ROM)
         run: |
           # Test/analyzer setup fetches its pinned JSON dependency; execution is offline.
@@ -92,6 +98,11 @@ jobs:
               PS2X_VU1_EXACT=1 PS2X_PAL_PROFILE=1 build/cmake/ps2xTest/ps2x_tests --vu1
               PS2X_AUDIO_PULL=1 ctest --test-dir build/cmake/ps2xIOP -R "^ps2_iop_(emulator|native_sound_mixer)_tests$" --output-on-failure --no-tests=error
             '
+      - name: VIF1 unpack correctness (no ROM)
+        run: |
+          docker run --rm --init --cpus=1 --memory=1000m --memory-swap=1000m --network=none \
+            -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src:z" \
+            sotc-linux-builder bash tools/linux/test_vif1_unpack.sh
       - name: Native fidelity, vector contexts and callback stacks (no ROM)
         run: |
           docker run --rm --init --cpus=2 --memory=1600m --memory-swap=1600m --network=none \
@@ -121,10 +132,16 @@ jobs:
             sotc-linux-builder bash tools/linux/test_assists.sh
       - name: Save-state round trips, failure handling and temporal graphics (no ROM)
         run: |
+          mkdir -p artifacts/state-fixtures
+          python3 -c 'import gzip, hashlib, pathlib; data = gzip.decompress(pathlib.Path("tests/native/fixtures/v1.2.18-linux-runtime-state.sotcstate.gz").read_bytes()); assert hashlib.sha256(data).hexdigest() == "0578a9881009043ced02554e0f812e90efd248681c4d572d930ff127ab2cb625"; pathlib.Path("artifacts/state-fixtures/legacy-linux-v1.sotcstate").write_bytes(data)'
           for check in test_host_menu_states test_save_state_components test_subsystem_states test_renderer_states test_runtime_states; do
+            fixture_args=()
+            if [[ "$check" == test_runtime_states ]]; then
+              fixture_args=(artifacts/compiler /src/artifacts/state-fixtures/legacy-linux-v1.sotcstate)
+            fi
             docker run --rm --init --cpus=2 --memory=1600m --memory-swap=1600m --network=none \
               -u "$(id -u):$(id -g)" -e HOME=/tmp -e LP_NUM_THREADS=2 -v "$PWD:/src:z" \
-              sotc-linux-builder bash "tools/linux/${check}.sh"
+              sotc-linux-builder bash "tools/linux/${check}.sh" "${fixture_args[@]}"
           done
       - name: Keyboard and mouse profile editor (frozen GTK, no ROM)
         run: |
@@ -286,6 +303,22 @@ jobs:
           test -f "dist/${package_archive}"
           cd dist
           sha256sum -c "${package_archive}.sha256"
+          sha256sum -c "ShadowOfTheColossusPC-${package_version}-linux-x86_64.AppImage.sha256"
+      - name: AppImage launcher and installed shortcut (no ROM, without FUSE)
+        run: |
+          package_version=$(python3 -c 'import sys; sys.path.insert(0, "tools/desktop"); from model import VERSION; print(VERSION)')
+          appimage="/src/dist/ShadowOfTheColossusPC-${package_version}-linux-x86_64.AppImage"
+          docker run --rm --init --cpus=2 --memory=1200m --memory-swap=1200m --network=none \
+            -u "$(id -u):$(id -g)" -e HOME=/tmp -e SDL_AUDIODRIVER=dummy -e GSETTINGS_BACKEND=memory -v "$PWD:/src:z" \
+            sotc-launcher-clean xvfb-run -a -s '-screen 0 1920x1080x24' \
+            python3 tools/linux/test_appimage.py "$appimage" artifacts/appimage-ci
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-appimage-smoke
+          path: artifacts/appimage-ci/
+          retention-days: 7
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         # Keep the exact candidate available for diagnosing a later test failure.
         # Publication still requires a completely successful workflow.
@@ -295,5 +328,6 @@ jobs:
           retention-days: 7
           path: |
             dist/*.tar.gz
+            dist/*.AppImage
             dist/*.sha256
           if-no-files-found: ignore

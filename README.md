@@ -40,7 +40,7 @@ and in the port’s in-game settings menu.** The two settings are independent.
 
 | Where | How to change the language |
 | --- | --- |
-| Launcher | Open **Settings → Launcher language** (**Configurações → Idioma do launcher**), choose **English** or **Português**, and select **Apply** (**Aplicar**). The launcher also offers **Español** and **日本語**. It initially uses the system language if supported, with English as the fallback. |
+| Launcher | New profiles open in English. Open **Settings → Launcher language** (**Configurações → Idioma do launcher**), choose **English**, **Português**, **Español**, or **日本語**, and select **Apply** (**Aplicar**). The launcher keeps your selection for future launches. |
 | In-game settings | Choose **Settings → F1 settings language** in the launcher, or **System → Language** in the F1 menu. Choose **English**, **Português**, or **Automatic** to follow the system language. With a controller, press **Select/Back** twice quickly to open the F1 menu. |
 
 After importing your disc, open **Settings → Campaign language** in the desktop launcher. The USA edition (SCUS-97472) offers English and **Português (Brasil)**. The Linux and Windows packages include the Brazilian Portuguese translation, and the launcher applies it offline when you select it and play. [Original translation release](https://www.retro-jogos.com/ps2-shadow-of-the-colossus/)
@@ -89,8 +89,9 @@ cards are outside the count. Results apply to the Linux versions listed.
 ## Play
 
 1. Download the package for your system from [Releases](https://github.com/GenissonEmilio/ShadowOfTheColossusPC/releases).
-2. Extract the entire package and open `ShadowOfTheColossusPC` on Linux or
-   `ShadowOfTheColossusPC.exe` on Windows.
+2. On Linux, make the `.AppImage` executable and open it, or extract the
+   `.tar.gz` and open `ShadowOfTheColossusPC`. On Windows, extract the entire
+   ZIP and open `ShadowOfTheColossusPC.exe`.
 3. Choose your SCUS-97472 (USA) or SCES-53326 (PAL) disc image
    (`.iso`, `.7z`, `.zip`, or `.rar`).
 4. Wait for the first build. On later launches, select **Play**.
@@ -138,9 +139,12 @@ settings such as `DRI_PRIME=0` take priority. On Windows, the launcher requests
 high performance for the compiled `game.exe` and respects an existing preference
 in Windows graphics settings.
 
-The active GPU appears in `last-game.log` under `Renderer:`. The `[stats]`
-lines report new game pictures (`realFps`), generated pictures and window
-refreshes. The `[display]` lines record frame copies, uploads and the longest
+The active GPU appears in `last-game.log` under `Renderer:`. On desktop, the
+FPS overlay shows new game images as **new FPS**, with interpolated images
+listed separately as **FG** when frame generation is active. **Submit/s**
+counts display lists the game sends to the renderer. The `[stats]` lines record
+the corresponding rates as `realFps`, `generatedFps` and `gameFps`, along with
+window refreshes (`hostFps`). The `[display]` lines record frame copies, uploads and the longest
 gap between new pictures. Toggle the counter with **Graphics → Show FPS** in the
 launcher, **F1 → Video → Show FPS** during play, or **FPS display** in RecompLauncher.
 
@@ -173,8 +177,9 @@ the **Updates** panel appears below **Your game**. When a compatible version
 is available, the panel displays **Update**. Select **Check now** to check again
 and see whether the launcher is up to date.
 
-**Update** downloads the package, verifies the SHA-256 published by GitHub,
-updates the launcher in the same location, and opens the new version. The
+For the Linux tarball and Windows ZIP, **Update** downloads the package,
+verifies the SHA-256 published by GitHub, updates the launcher in the same
+location, and opens the new version. The
 updater preserves standard and portable profiles. Updates built with the same
 compiler kit reuse existing disc imports and compiled games. A changed game
 runtime or compiler kit needs a new build the first time you play that edition.
@@ -185,8 +190,8 @@ for new versions.
 
 ### Portable mode
 
-The standalone Windows and Linux launcher uses portable mode by default. Extract
-it to a writable folder. The imported disc, compiled game, saves, settings, and
+The Windows ZIP and Linux tarball use portable mode by default. Extract
+them to a writable folder. The imported disc, compiled game, saves, settings, and
 logs are stored in `data/` beside the executable. To move the installation to
 another folder or drive on the same OS, close the launcher and game, then move
 the whole folder, including `data/` and `portable.ini` if present.
@@ -200,6 +205,22 @@ launcher, close it and open the new executable normally to start the transfer.
 For memory-card transfers, use **More Options → My saves**. RecompLauncher
 continues to manage its own profile and cloud saves.
 
+### Linux AppImage
+
+Use `chmod +x ShadowOfTheColossusPC-*-linux-x86_64.AppImage` once, then open the
+file. On systems without working FUSE, run it with `--appimage-extract-and-run`.
+The AppImage has the same system requirements as the Linux tarball and uses
+the standard XDG data directory by default. **Settings → Portable mode**
+stores the profile next to the image as `<filename>.data/` with a
+`<filename>.portable.ini` settings file. Move those two paths along with the
+AppImage when using a portable profile.
+
+The launcher checks for newer AppImages. Its download button opens the
+GitHub download in your browser. Check the SHA-256 against the release's
+`.AppImage.sha256` file, close the launcher and any running game, and replace
+the old image at the same path. Keep that filename to retain portable data
+and the installed desktop shortcut. Make the replacement executable.
+
 ## Save states
 
 On Windows and Linux, press **F5** to quick save and **F8** to quick load. In **F1 → States**,
@@ -209,16 +230,16 @@ before overwriting or deleting a slot. Files are stored in `player/savestates`.
 The launcher displays the shortcuts and opens the folder from **My saves**.
 
 Save states capture execution state, memory, audio, and native services. They
-require the same runtime executable and disc edition. The loader rejects
-states from other builds and incomplete files before touching the running game.
-Writes are atomic. Save states support the launcher's default native mode on
-Windows and Linux. If the game reports an unsupported save point, wait for the
-video or loading operation to finish. Rendering caches are rebuilt on load.
+can carry across updates of the same disc edition when the state schema and
+saved execution points are supported. Loading a legacy state preserves its
+original file. The loader checks the state before touching the running game,
+and writes are atomic. Save states support the launcher's default native mode
+on Windows and Linux. If the game reports an unsupported save point, wait for
+the video or loading operation to finish. Rendering caches are rebuilt on load.
 
-Keep saving at shrines. The memory card is how you carry progress between
-versions. Loading a state preserves the memory card file. If the card changed
-since the state was captured, the loader rejects the state to protect persistent
-saves.
+Keep saving at shrines for persistent progress on the memory card. Loading a
+state preserves the memory card file. If the card changed since the state was
+captured, the loader rejects the state to protect persistent saves.
 
 ## Full screen and shaders
 
@@ -387,6 +408,10 @@ For development, install Docker and Python 3, then run the following commands.
 python3 -m unittest discover -s tests/linux -v
 tools/linux/build.sh
 ```
+
+To build the AppImage from the Linux package, install `squashfs-tools` and run
+`python3 tools/desktop/release/appimage.py`. This reuses the launcher and
+compiler kit already packaged under `dist/ShadowOfTheColossusPC`.
 
 This build runs **without a ROM** and produces the launcher, runtime libraries,
 and compilation kit. The packaging checks exclude disc images, PS2 executables,

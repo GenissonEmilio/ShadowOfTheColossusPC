@@ -287,7 +287,8 @@ public:
     // executor outside guest execution. No host pointers/functions are stored.
     // Unsupported completion closures fail explicitly instead of being lost.
     [[nodiscard]] bool captureState(std::vector<uint8_t> &bytes, std::string &error) const;
-    [[nodiscard]] bool validateState(const std::vector<uint8_t> &bytes, std::string &error) const;
+    [[nodiscard]] bool validateState(const std::vector<uint8_t> &bytes, std::string &error,
+                                     bool checkContinuations = false) const;
     [[nodiscard]] bool restoreState(const std::vector<uint8_t> &bytes, std::string &error);
     void postEvent(EeEvent event);
     [[nodiscard]] bool checkpointDue(uint32_t cycles = kGeneratedCheckpointCycles) noexcept;
@@ -405,7 +406,8 @@ public:
 private:
     struct SavedState;
     [[nodiscard]] bool stateAccessAllowed(std::string &error) const;
-    [[nodiscard]] bool decodeState(const std::vector<uint8_t> &bytes, SavedState &state, std::string &error) const;
+    [[nodiscard]] bool decodeState(const std::vector<uint8_t> &bytes, SavedState &state, std::string &error,
+                                   bool checkContinuations = false) const;
     struct ScheduledEvent
     {
         uint64_t deadlineCycle = 0;

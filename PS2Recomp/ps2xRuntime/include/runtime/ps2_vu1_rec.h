@@ -16,6 +16,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 namespace vu1rec
 {
@@ -55,6 +58,26 @@ namespace vu1rec
         std::memcpy(&value, &bits, sizeof(value));
         return value;
     }
+
+#if defined(__SSE2__)
+    inline __m128 normVector(__m128 value)
+    {
+#if defined(PS2X_VU1_TRUST_FPU)
+        return value;
+#else
+        const __m128i bits = _mm_castps_si128(value);
+        const __m128i signMask = _mm_set1_epi32(INT32_MIN);
+        const __m128i exponentMask = _mm_set1_epi32(0x7F800000);
+        const __m128i exponent = _mm_and_si128(bits, exponentMask);
+        const __m128i denormal = _mm_cmpeq_epi32(exponent, _mm_setzero_si128());
+        const __m128i invalid = _mm_cmpeq_epi32(exponent, exponentMask);
+        const __m128i magnitude = _mm_andnot_si128(_mm_or_si128(denormal, invalid),
+                                                   _mm_andnot_si128(signMask, bits));
+        const __m128i finalValue = _mm_or_si128(magnitude, _mm_and_si128(invalid, _mm_set1_epi32(0x7F7FFFFF)));
+        return _mm_castsi128_ps(_mm_or_si128(_mm_and_si128(bits, signMask), finalValue));
+#endif
+    }
+#endif
 
     template <class Ready>
     inline bool stall(VU1Interpreter &I, uint64_t ready, uint64_t budgetEnd,
@@ -120,7 +143,7 @@ namespace vu1rec
             I.m_pendingHaltD = dHalt;
             I.m_pendingHaltT = tHalt;
         }
-        I.advanceOneCycle();
+        I.stepPipelineCycle();
         return ended;
     }
 

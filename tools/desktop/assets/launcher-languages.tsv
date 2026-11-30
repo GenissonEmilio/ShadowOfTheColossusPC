@@ -154,7 +154,7 @@ Meus saves	My saves	Mis partidas	セーブデータ
 Fechar	Close	Cerrar	閉じる
 Leve sua aventura para outro PC	Move your save to another PC	Lleva tu partida a otro PC	別の PC にセーブデータを移す
 Importe seu cartão ou exporte uma cópia para usar em outro computador.\nDepois, escolha Carregar jogo no menu do próprio jogo.	Import your memory card or export a copy for another computer.\nThen choose Load Game from the game's menu.	Importa tu tarjeta de memoria o exporta una copia para otro equipo.\nDespués, elige Cargar partida en el menú del juego.	メモリーカードを読み込むか、別の PC 用にコピーを書き出します。\nその後、ゲームのメニューで「ロード」を選択します。
-Estados rápidos: F5 salva e F8 carrega durante o jogo.\nNo menu F1 → Estados, escolha o slot rápido ou um dos cinco slots manuais.\nEstados exigem a mesma versão do runtime e do disco. Continue salvando também nos altares.	During play, F5 quick saves and F8 quick loads.\nF1 → Save States offers one quick slot and five manual slots.\nSave states need the same runtime and disc version. Keep saving at shrines too.	Durante la partida, F5 guarda y F8 carga rápidamente.\nEn F1 → Estados, elige la ranura rápida o una de las cinco manuales.\nLos estados requieren la misma versión del juego y del disco. Guarda también en los altares.	プレイ中に F5 でクイックセーブ、F8 でクイックロードします。\nF1 → ステートでクイック枠または 5 つの手動枠を選べます。\nステートには同じランタイムとディスクのバージョンが必要です。祠でもセーブを続けてください。
+Estados rápidos: F5 salva e F8 carrega durante o jogo.\nNo menu F1 → Estados, escolha o slot rápido ou um dos cinco slots manuais.\nOs estados salvos continuam compatíveis após atualizações do aplicativo para a mesma edição do jogo. Continue salvando também nos altares.	During play, F5 quick saves and F8 quick loads.\nF1 → Save States offers one quick slot and five manual slots.\nSave states remain compatible after app updates when using the same edition of the game. Keep saving at shrines too.	Durante la partida, F5 guarda y F8 carga rápidamente.\nEn F1 → Estados, elige la ranura rápida o una de las cinco manuales.\nLos estados guardados siguen siendo compatibles tras actualizar la aplicación si usas la misma edición del juego. Guarda también en los altares.	プレイ中に F5 でクイックセーブ、F8 でクイックロードします。\nF1 → ステートでクイック枠または 5 つの手動枠を選べます。\n同じゲームの版なら、アプリの更新後もステートをロードできます。祠でもセーブを続けてください。
 Abrir pasta dos estados ↗	Open save state folder ↗	Abrir carpeta de estados ↗	ステートのフォルダーを開く ↗
 Não foi possível abrir a pasta	Could not open the folder	No se pudo abrir la carpeta	フォルダーを開けませんでした
 Cartão 1 disponível.	Memory card 1 is available.	La tarjeta de memoria 1 está disponible.	メモリーカード 1 を利用できます。
@@ -241,6 +241,7 @@ Alto (legado)	High (legacy)	Alto (anterior)	高（従来）
 Ultra (legado)	Ultra (legacy)	Ultra (anterior)	最高（従来）
 Personalizado (F1)	Custom (F1)	Personalizado (F1)	カスタム（F1）
 Equilibrado suaviza bordas. Aprimorado e Ultra aumentam a resolução e o detalhe da água. Ajuste cada opção no jogo em F1 → Qualidade.	Balanced smooths edges. Enhanced and Ultra raise resolution and water detail. Adjust individual options in F1 → Quality.	Equilibrado suaviza los bordes. Mejorado y Ultra aumentan la resolución y el detalle del agua. Ajusta cada opción en F1 → Calidad.	バランスは輪郭を滑らかにします。高画質と最高画質は解像度と水の描写を向上させます。個別の設定はゲーム内の F1 → 品質で変更できます。
+O perfil gráfico requer o renderizador nativo. Na edição PAL, o FXAA pode ser ajustado em F1 → Qualidade.	The graphics preset requires the native renderer. In the PAL edition, adjust FXAA in F1 → Quality.	El perfil gráfico requiere el renderizador nativo. En la edición PAL, ajusta FXAA en F1 → Calidad.	グラフィックプリセットにはネイティブレンダラーが必要です。PAL 版では F1 → 品質から FXAA を調整できます。
 O arquivo escolhido não foi encontrado.	The selected file was not found.	No se encontró el archivo seleccionado.	選択したファイルが見つかりませんでした。
 Lendo e validando o disco…	Reading and verifying the disc…	Leyendo y verificando el disco…	ディスクを読み込み、検証中…
 A compilação não terminou. Consulte {path}	Compilation did not finish. See {path}	La compilación no terminó. Consulta {path}	コンパイルが完了しませんでした。{path} を確認してください。
@@ -307,6 +308,7 @@ Pasta indisponível: {name}	Folder unavailable: {name}	Carpeta no disponible: {n
 Texturas originais	Original textures	Texturas originales	元のテクスチャ
 Escolha uma pasta com texturas PNG nomeadas pelo código do port.	Choose a folder with PNGs named with the port’s texture IDs.	Elige una carpeta con PNG nombrados con los identificadores del port.	このポートのテクスチャ ID の PNG があるフォルダーを選んでください。
 Widescreen 16:9 · câmera ampliada	Widescreen 16:9 · wider view	Pantalla panorámica 16:9 · vista ampliada	ワイド 16:9 · ワイドカメラ
+Widescreen 16:9 · indisponível no PAL	Widescreen 16:9 · unavailable in PAL	Pantalla panorámica 16:9 · no disponible en PAL	ワイド 16:9 · PAL 版では利用不可
 F11 alterna entre janela e tela cheia. Widescreen amplia a visão lateral e preserva o quadro 16:9 em outras proporções.	F11 toggles fullscreen. Widescreen expands the view horizontally and keeps a 16:9 frame on other displays.	F11 activa o desactiva la pantalla completa. El modo panorámico amplía la vista lateral y conserva el marco 16:9 en otras pantallas.	F11 で全画面を切り替えます。ワイドモードでは左右をより多く表示し、画面の比率に合わせて 16:9 を維持します。
 Mais opções	More Options	Más opciones	追加オプション
 Compilação local	Local compilation	Compilación local	ローカルコンパイル
@@ -353,3 +355,5 @@ A edição importada determina os idiomas. A escolha vale na próxima abertura d
 Não foi possível abrir a tradução integrada.	Could not open the bundled translation.	No se pudo abrir la traducción integrada.	同梱の翻訳を開けませんでした。
 Verificando a mídia original da campanha…	Verifying the original campaign disc…	Verificando el disco original de la campaña…	キャンペーンの元のディスクを確認中…
 Controle reconhecido automaticamente. Os botões padrão estão prontos para jogar.	Controller recognized automatically. The default buttons are ready to play.	Mando reconocido automáticamente. Los botones predeterminados están listos para jugar.	コントローラーを自動認識しました。標準のボタン設定でプレイできます。
+Pasta no modo portátil	Portable data folder	Carpeta de datos portátil	ポータブルデータのフォルダー
+Baixar AppImage {version}	Download AppImage {version}	Descargar AppImage {version}	AppImage {version} をダウンロード

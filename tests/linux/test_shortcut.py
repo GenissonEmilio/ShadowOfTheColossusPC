@@ -97,6 +97,48 @@ class ShortcutTests(unittest.TestCase):
         _, entry = self.entry(frozen=False)
         self.assertEqual(entry['Exec'], f'"{self.executable}" "{model.SOURCE_ROOT / "tools/desktop/main.py"}"')
 
+    def test_appimage_shortcut_points_to_image_and_persists_icon_after_unmount(self):
+        image = self.root / 'launcher.AppImage'
+        image.touch()
+        user_data = self.home / 'xdg'
+        with patch.dict(os.environ, APPIMAGE=str(image), APPDIR=str(self.program),
+                        XDG_DATA_HOME=str(user_data)):
+            _, entry = self.entry()
+        icon = Path(entry['Icon'])
+        self.assertEqual(entry['Exec'], f'"{image}"')
+        self.assertTrue(icon.is_relative_to(user_data))
+        self.assertEqual(icon.read_bytes(), (self.assets / 'icon.png').read_bytes())
+
+    def test_extracted_appimage_shortcut_keeps_fuse_fallback(self):
+        image = self.root / 'launcher.AppImage'
+        executable, assets = self.make_program(self.root / 'appimage_extracted_fixture')
+        with patch.dict(os.environ, APPIMAGE=str(image), APPDIR=str(executable.parent)):
+            _, entry = self.entry(executable, assets)
+        self.assertEqual(entry['Exec'], f'"{image}" "--appimage-extract-and-run"')
+
+    def test_appimage_uses_standard_profile_until_portable_mode_is_enabled(self):
+        image = self.root / 'launcher.AppImage'
+        image.touch()
+        (self.program / 'release.json').write_text('{}')
+        user_data = self.home / 'xdg'
+        standard = user_data / 'ShadowOfTheColossusPC'
+        standard.mkdir(parents=True)
+        preferences = standard / model.PREFERENCES
+        preferences.write_text('{"language": "en"}')
+        portable = self.root / 'launcher.AppImage.data'
+        with patch.object(model.sys, 'frozen', True, create=True), \
+             patch.dict(os.environ, APPIMAGE=str(image), APPDIR=str(self.program), XDG_DATA_HOME=str(user_data)):
+            library = model.Library.for_launch(program=self.program)
+            self.assertEqual(library.directory, standard)
+            self.assertFalse(library.portable)
+            library.set_portable(True)
+            library = model.Library.for_launch(program=self.program)
+            self.assertEqual(library.directory, portable)
+            self.assertTrue(library.portable)
+            self.assertEqual((portable / model.PREFERENCES).read_bytes(), preferences.read_bytes())
+            library.set_portable(False)
+            self.assertEqual(model.Library.for_launch(program=self.program).directory, standard)
+
     def test_canonical_exec_preserves_desktop_escaping(self):
         self.home = self.root / 'home space %$`"\\'
         self.canonical = self.home / '.local/opt/ShadowOfTheColossusPC'

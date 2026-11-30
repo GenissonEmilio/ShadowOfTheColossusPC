@@ -76,7 +76,7 @@ def check_module_paths(program, temporary):
                     f"{expected}: RAM path {ram!r} from {cwd} resolves to {actual_capture}, expected {expected_capture}"
                 )
 
-    def stage(folder, *, step, precompiled=None):
+    def stage(folder, *, step, precompiled=None, compile_inputs=None):
         result = folder / "game.exe"
         result.write_bytes(b"MZ synthetic helper-protocol fixture")
         return result
@@ -86,7 +86,8 @@ def check_module_paths(program, temporary):
         return pipeline.work / "captures" / (name.lower() + ".bin")
 
     with patch.object(pipeline, "helper", side_effect=helper), \
-         patch.object(pipeline, "stage", side_effect=stage), \
+         patch.object(pipeline, "generate"), \
+         patch.object(pipeline, "compile_generated", side_effect=stage), \
          patch.object(pipeline, "capture", side_effect=capture):
         pipeline.prepare(disc)
     assert [len(specs) for specs in calls] == [1, 2, 3], calls
