@@ -83,7 +83,8 @@ jobs:
               env -u PS2X_VU1_EXACT PS2X_VU1_PACKED_NORMALIZE="$mode" PS2X_PAL_PROFILE=0 \
                 build/windows/ps2xRuntime/sotc-vu1-normalize-test.exe > "$RUNNER_TEMP/sotc-vu1-normalize-$mode.log"
             done
-            diff -u "$RUNNER_TEMP/sotc-vu1-normalize-0.log" "$RUNNER_TEMP/sotc-vu1-normalize-1.log"
+            python -c 'from pathlib import Path; import sys; a, b = map(Path, sys.argv[1:]); sys.exit(0 if a.read_bytes() == b.read_bytes() else "Scalar and packed VU1 fixture outputs differ")' \
+              "$RUNNER_TEMP/sotc-vu1-normalize-0.log" "$RUNNER_TEMP/sotc-vu1-normalize-1.log"
             cat "$RUNNER_TEMP/sotc-vu1-normalize-1.log"
           fi
       - name: Package native launcher and compiler
