@@ -3,7 +3,7 @@
 ## Português
 
 - A apresentação reutiliza os resultados de filtros FXAA/FSR quando o jogo
-  repete a mesma imagem. O HUD, o menu e os shaders personalizados com animação
+  repete a mesma imagem. O indicador de FPS, o menu F1 e os shaders personalizados com animação
   continuam sendo atualizados. Trocas de imagem, resolução, orientação e opções
   invalidam o resultado anterior.
 - O fallback GS assíncrono deixa a janela continuar processando entrada e F1
@@ -42,7 +42,7 @@ testes sintéticos. Não foi adicionado um backend Vulkan.
 ## English
 
 - Presentation reuses existing FXAA/FSR offscreen results when the same game
-  image is repeated. HUD, menus and animated custom shaders keep updating.
+  image is repeated. The FPS overlay, F1 menu and animated custom shaders keep updating.
   New images, dimensions, orientation and filter settings invalidate the cache.
 - The asynchronous GS fallback no longer forces the window to wait for its
   first worker capture before processing input and F1.
