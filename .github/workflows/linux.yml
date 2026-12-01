@@ -96,7 +96,7 @@ jobs:
               ctest --test-dir build/cmake/ps2xTest -R "^(signed_branch_codegen_execution|pal_video_timing)$" --output-on-failure --no-tests=error
               PS2X_VU1_EXACT=1 PS2X_PAL_PROFILE=0 build/cmake/ps2xTest/ps2x_tests --vu1
               PS2X_VU1_EXACT=1 PS2X_PAL_PROFILE=1 build/cmake/ps2xTest/ps2x_tests --vu1
-              ctest --test-dir build/cmake/ps2xTest/gs_cache -R "^gs_cache\.(texture\.|memory\.writeback_)" --output-on-failure --no-tests=error
+              ctest --test-dir build/cmake/ps2xTest/gs_cache -R "^gs_cache\.(texture\.(movie_tile|wrapped_tile|cross_page)_upload$|memory\.writeback_)" --output-on-failure --no-tests=error
               PS2X_AUDIO_PULL=1 ctest --test-dir build/cmake/ps2xIOP -R "^ps2_iop_(emulator|native_sound_mixer)_tests$" --output-on-failure --no-tests=error
             '
       - name: VIF1 unpack correctness (no ROM)

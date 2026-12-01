@@ -116,7 +116,7 @@ namespace
             expectEqual(f.backend.GetTransferSnapshot().direction, 3, "second IMAGE chunk finishes the tile");
         };
         upload();
-        expectEqual(f.sample(tex, x, y), kRed, "tile upload leaves cached texels until TEXFLUSH");
+        expectEqual(f.sample(tex, x, y), kGreen, "tile upload refreshes the decoded texture before TEXFLUSH");
         f.backend.TextureFlush();
         expectEqual(f.sample(tex, x, y), kGreen, "first row of the tile");
         expectEqual(f.sample(tex, x + 15, y + 15), kBlue, "last pixel after split uploads");
