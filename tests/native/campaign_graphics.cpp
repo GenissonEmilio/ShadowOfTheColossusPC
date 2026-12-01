@@ -17,21 +17,38 @@ namespace {
         if (!value) ++failures;
     }
     struct Upload { uint64_t id; uint32_t width, height, levels; std::vector<uint8_t> rgba; };
+    struct Draw { std::array<float,16> clip; native_renderer::DrawState state; };
     std::vector<Upload> uploads;
-    std::vector<std::array<float,16>> clips;
+    std::vector<Draw> draws;
     void noop(uint8_t *, R5900Context *, PS2Runtime *) {}
 }
 
 // Observe the public renderer boundary without creating a GPU or modifying
-// product code with test-only taps. These are GNU ld --wrap symbol names.
-extern "C" void __wrap__ZN15native_renderer13uploadTextureEmjjPKhj(uint64_t id, uint32_t w, uint32_t h, const uint8_t *pixels, uint32_t levels) {
+// product code with test-only taps. GNU ld --wrap uses the platform's
+// uint64_t mangling (unsigned long long on Windows, unsigned long on Linux).
+#ifdef _WIN32
+#define SOTC_TEST_UINT64_MANGLE "y"
+#else
+#define SOTC_TEST_UINT64_MANGLE "m"
+#endif
+extern "C" void wrapUploadTexture(uint64_t, uint32_t, uint32_t, const uint8_t *, uint32_t)
+    asm("__wrap__ZN15native_renderer13uploadTextureE" SOTC_TEST_UINT64_MANGLE "jjPKhj");
+extern "C" bool wrapHasTexture(uint64_t)
+    asm("__wrap__ZN15native_renderer10hasTextureE" SOTC_TEST_UINT64_MANGLE);
+extern "C" void wrapDraw(uint64_t, const float *, const native_renderer::DrawState &)
+    asm("__wrap__ZN15native_renderer4drawE" SOTC_TEST_UINT64_MANGLE "PKfRKNS_9DrawStateE");
+#undef SOTC_TEST_UINT64_MANGLE
+
+extern "C" void wrapUploadTexture(uint64_t id, uint32_t w, uint32_t h, const uint8_t *pixels, uint32_t levels) {
     uploads.push_back({id,w,h,levels,std::vector<uint8_t>(pixels,pixels+size_t(w)*h*4u)});
 }
-extern "C" bool __wrap__ZN15native_renderer10hasTextureEm(uint64_t id) {
+extern "C" bool wrapHasTexture(uint64_t id) {
     return std::any_of(uploads.begin(),uploads.end(),[id](const auto &u){return u.id==id;});
 }
-extern "C" void __wrap__ZN15native_renderer4drawEmPKfRKNS_9DrawStateE(uint64_t, const float *clip, const native_renderer::DrawState &) {
-    std::array<float,16> copy;std::copy(clip,clip+16,copy.begin());clips.push_back(copy);
+extern "C" void wrapDraw(uint64_t, const float *clip, const native_renderer::DrawState &state) {
+    Draw &draw = draws.emplace_back();
+    std::copy_n(clip, draw.clip.size(), draw.clip.begin());
+    draw.state = state;
 }
 
 int main() {
@@ -81,9 +98,56 @@ int main() {
     g_cameraContext=camera;g_meshDisp=noop;g_requested=0;g_layers={18};g_haveViewLights=false;
     native_renderer::tuning().fastHooks=false;SET_GPR_U32(&ctx,4,object);
     meshDispHook(ram.data(),&ctx,nullptr);
-    check(clips.size()==1 && clips.back()==expected,"meshDisp draws the grid by projection times its own view");
+    check(draws.size()==1 && draws.back().clip==expected,"meshDisp draws the grid by projection times its own view");
     world=expected;world[12]=std::nextafter(world[12],100.0f);matrix(camera+0x5a0,world);
     meshDispHook(ram.data(),&ctx,nullptr);
-    check(clips.size()==2 && clips.back()==world,"equivalent cape view preserves the body's exact camera bits");
+    check(draws.size()==2 && draws.back().clip==world,"equivalent cape view preserves the body's exact camera bits");
+
+    // spriteDrawSprite writes ALPHA_1 with 0x80 in FIX even when C = As.
+    // Exercise the real GS register assembler and the renderer draw boundary.
+    constexpr uint32_t textureHeader = 0x9000u, spriteLayer = 26u;
+    put32(textureHeader, 0x324F544Eu);
+    put32(textureHeader + 0x14u, 0xA0u);
+    put32(textureHeader + 0x1Cu, 1u << 12u); // one 1x1 PSMCT32 mip level
+    put32(textureHeader + 0xA0u, 0x80808080u);
+    using native_renderer::Blend;
+    struct SpriteCase {
+        uint64_t alpha;
+        uint64_t prim;
+        Blend blend;
+        uint8_t vertexAlpha;
+        const char *message;
+    };
+    const SpriteCase cases[] = {
+        {0x8000000042u, 0x56u, Blend::Subtract, 0x30u, "textured sprite ALPHA 0x42 uses source-alpha subtraction"},
+        {0x8000000042u, 0x46u, Blend::Subtract, 0x30u, "untextured sprite ALPHA 0x42 uses source-alpha subtraction"},
+        {0x8000000044u, 0x46u, Blend::Normal, 0x30u, "sprite ALPHA 0x44 keeps normal blending"},
+        {0x8000000048u, 0x46u, Blend::Additive, 0x30u, "sprite ALPHA 0x48 keeps additive blending"},
+        {0x8000000054u, 0x46u, Blend::Normal, 0x30u, "sprite ALPHA 0x54 keeps its existing blend fallback"},
+        {0x4000000064u, 0x46u, Blend::Normal, 0x40u, "sprite ALPHA 0x64 keeps fixed-factor blending"},
+        {0x8000000042u, 0x06u, Blend::Opaque, 0x30u, "sprite with ABE clear remains opaque"},
+    };
+    bool spriteVerticesPreserved = true;
+    for (const SpriteCase &sprite : cases) {
+        g_2d = {};
+        const bool textured = (sprite.prim & 0x10u) != 0;
+        g_requested = textured ? textureHeader : 0u;
+        const auto write = [&](uint32_t address, uint64_t value) { feed2DAtLayer(address, value, spriteLayer, 0u); };
+        write(0x00u, sprite.prim);
+        write(0x42u, sprite.alpha);
+        write(0x01u, 0x3F80000030306090u);
+        write(0x05u, xy(48, 48));
+        write(0x05u, xy(96, 96));
+        spriteVerticesPreserved &= g_2d.batch.size() == 6 &&
+            std::all_of(g_2d.batch.begin(), g_2d.batch.end(), [&](const native_renderer::Vertex &v) {
+                return v.r == 0x90u && v.g == 0x60u && v.b == 0x30u && v.a == sprite.vertexAlpha;
+            });
+        const size_t before = draws.size();
+        flush2D();
+        check(draws.size() == before + 1 && draws.back().state.blend == sprite.blend &&
+              draws.back().state.screen && draws.back().state.order == spriteLayer &&
+              (draws.back().state.texture != 0) == textured, sprite.message);
+    }
+    check(spriteVerticesPreserved, "sprite expansion preserves vertex RGB, source alpha and fixed alpha");
     return failures ? 1 : 0;
 }

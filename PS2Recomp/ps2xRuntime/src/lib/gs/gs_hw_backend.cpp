@@ -1,6 +1,7 @@
 #include "runtime/gs/gs_hw_backend.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/gs/gs_direct_frame.h"
+#include "gs_writeback.h"
 #include "runtime/host_menu.h"
 #include "runtime/ps2_stats.h"
 #include "runtime/ps2_pal_profile.h"
@@ -1153,19 +1154,24 @@ struct GSHwBackend::Impl
                 for (uint32_t col = c0; col <= c1; ++col)
                 {
                     const uint32_t i = row * rt.cols + col;
-                    const uint64_t pb = rt.page(col, row) * 8192ull;
+                    const uint32_t page = rt.page(col, row);
+                    const uint64_t pb = page * 8192ull;
                     if (!rt.dirty[i] || !(pb < end && begin < pb + 8192ull))
                         continue;
-                    for (uint32_t y = 0; y < h; ++y)
-                        for (uint32_t x = (col - c0) * rt.pw; x < (col - c0 + 1) * rt.pw; ++x)
-                        {
-                            const uint8_t *p = pixels.data() + (static_cast<size_t>(y) * w + x) * 4u;
-                            const uint32_t alpha = std::min(255u, (static_cast<uint32_t>(p[3]) * 128u + 127u) / 255u);
-                            uint32_t value = p[0] | (p[1] << 8) | (p[2] << 16) | (alpha << 24);
-                            if (rt.psm == GS_PSM_CT16 || rt.psm == GS_PSM_CT16S)
-                                value = (p[0] >> 3) | ((p[1] >> 3) << 5) | ((p[2] >> 3) << 10) | (alpha >= 0x40 ? 0x8000u : 0u);
-                            shadow->WriteVramUnlocked(rt.psm, rt.fbp * 32u, rt.fbw, x0 + x, y0 + y, value);
-                        }
+                    const uint32_t localX = (col - c0) * rt.pw;
+                    if (!GSMem::WriteColorPageRgba8(vram, rt.psm, page, pixels.data() + localX * 4u, static_cast<size_t>(w) * 4u, h))
+                    {
+                        for (uint32_t y = 0; y < h; ++y)
+                            for (uint32_t x = localX; x < localX + rt.pw; ++x)
+                            {
+                                const uint8_t *p = pixels.data() + (static_cast<size_t>(y) * w + x) * 4u;
+                                const uint32_t alpha = std::min(255u, (static_cast<uint32_t>(p[3]) * 128u + 127u) / 255u);
+                                uint32_t value = p[0] | (p[1] << 8) | (p[2] << 16) | (alpha << 24);
+                                if (rt.psm == GS_PSM_CT16 || rt.psm == GS_PSM_CT16S)
+                                    value = (p[0] >> 3) | ((p[1] >> 3) << 5) | ((p[2] >> 3) << 10) | (alpha >= 0x40 ? 0x8000u : 0u);
+                                shadow->WriteVramUnlocked(rt.psm, rt.fbp * 32u, rt.fbw, x0 + x, y0 + y, value);
+                            }
+                    }
                     stats.writeBackPixels += static_cast<uint64_t>(rt.pw) * h;
                 }
             }

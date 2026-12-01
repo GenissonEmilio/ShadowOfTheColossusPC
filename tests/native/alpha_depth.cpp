@@ -207,6 +207,21 @@ int main() {
         overlap.triangles={Triangle{2,{128,0,0},96,1,128},Triangle{3,{0,128,0},96,.5f,64}};
         run("overlap-near-pass-far-fail-one-mesh",{overlap});
         std::reverse(overlap.triangles.begin(),overlap.triangles.end());run("overlap-far-fail-near-pass-one-mesh",{overlap});
+        Layer overwrites;
+        overwrites.textureKind=6;
+        overwrites.reference=128;
+        overwrites.triangles={Triangle{4,{0,0,128},128,.5f,100},
+                              Triangle{2,{0,128,0},128,1,200},
+                              Triangle{3,{128,0,0},128,.5f,100},
+                              Triangle{1.75f,{128,0,0},128,.5f,100}};
+        run("overlap-saturated-depth-writes",{overwrites});
+        overwrites.blend=B::Opaque;
+        run("overlap-opaque-depth-writes",{overwrites});
+        overwrites.blend=B::Normal;
+        overwrites.reference=64;
+        overwrites.triangles[1].u=.5f;
+        overwrites.triangles[1].sampledTextureAlpha=100;
+        run("overlap-translucent-depth-writes",{overwrites});
         Layer islands;
         islands.textureKind=1;
         const float locations[8][2]={{-.18f,-.18f},{-.9f,-.9f},{-.45f,-.9f},{.1f,-.9f},

@@ -1200,6 +1200,15 @@ namespace sotc_native
             state = std::getenv("SOTC_LOG_SURFACE_REGS") != nullptr;
         return state != 0;
     }
+    native_renderer::Blend blendFromGsAlpha(uint8_t mode)
+    {
+        switch (mode)
+        {
+        case 0x48u: return native_renderer::Blend::Additive;
+        case 0x42u: return native_renderer::Blend::Subtract;
+        default: return native_renderer::Blend::Normal;
+        }
+    }
     native_renderer::Blend surfaceBlend(uint32_t s, uint32_t reg = 0x42u)
     {
         // SOTC_LOG_SURFACE_REGS=1: the distinct GS registers of the surfaces' A+D packets.
@@ -1216,12 +1225,7 @@ namespace sotc_native
         }
         for (uint32_t q = s + 0x60u; q < s + 0xC0u; q += 16u)
             if (word(q + 8u) == reg)
-                switch (word(q) & 0xFFu)
-                {
-                case 0x48u: return native_renderer::Blend::Additive;
-                case 0x42u: return native_renderer::Blend::Subtract;
-                default: return native_renderer::Blend::Normal;
-                }
+                return blendFromGsAlpha(static_cast<uint8_t>(word(q)));
         return native_renderer::Blend::Normal;
     }
 
@@ -2152,7 +2156,6 @@ namespace sotc_native
         state.screenCopy = a.batchHeader == kScreenCopy && (a.batchPrim & 0x10u);
         state.previousFrame = a.batchHeader == kPreviousFrame && (a.batchPrim & 0x10u);
         state.texture = (a.batchPrim & 0x10u) && !state.screenCopy && !state.previousFrame ? texture(a.batchHeader) : 0;
-        const uint32_t mode = static_cast<uint32_t>(a.batchAlpha & 0xFFu);
         // SOTC_LOG_2D_ALPHA=1: the distinct ALPHA / PRIM pairs of the 2D draws.
         static const bool logAlpha = std::getenv("SOTC_LOG_2D_ALPHA") != nullptr;
         if (logAlpha)
@@ -2164,7 +2167,7 @@ namespace sotc_native
                              a.batch.size(), a.batch[0].r, a.batch[0].g, a.batch[0].b, a.batch[0].a);
         }
         state.blend = !(a.batchPrim & 0x40u) ? native_renderer::Blend::Opaque
-                      : (mode == 0x48u ? native_renderer::Blend::Additive : native_renderer::Blend::Normal);
+                      : blendFromGsAlpha(static_cast<uint8_t>(a.batchAlpha));
         state.order = a.batchLayer;
         static const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
         // (x w, y w, w) -> clip (x w, y w, -, w): the backends take depth from w.

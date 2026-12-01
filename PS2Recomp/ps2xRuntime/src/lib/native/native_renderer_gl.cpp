@@ -2514,6 +2514,13 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 }
         const bool softShadows = softOrder != 0;
         static const bool bgFog = std::getenv("SOTC_NATIVE_BGFOG") != nullptr;
+        const bool showBackdrop = fogOn && native_renderer::tuning().skyImage;
+#if defined(PS2X_NATIVE_VITA) || defined(__ANDROID__)
+        constexpr bool reuseBackdrop = false;
+#else
+        const bool reuseBackdrop = showBackdrop;
+#endif
+        Target &backdropTarget = reuseBackdrop ? color : background;
 
         auto pass = [&](Target &target, bool backgroundOnly, uint32_t fromOrder = 0, uint32_t toOrder = ~0u, bool load = false, bool mirror = false,
                         bool apart = false)
@@ -2538,16 +2545,29 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 glClearStencil(0);
                 glDepthMask(GL_TRUE);
                 glStencilMask(0xFF);
-                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+                const bool mainTarget = reuseBackdrop && &target == &color;
+                if (mainTarget)
+                    bindTexture(0, 0); // the backdrop copy may have bound this colour attachment
+                const bool keepBackdrop = mainTarget && !backgroundOnly;
+                glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT | (keepBackdrop ? 0 : GL_COLOR_BUFFER_BIT));
             }
             glDisable(GL_CULL_FACE);
-            if (!mirror && !backgroundOnly && !load && fogOn && native_renderer::tuning().skyImage)
+            if (!mirror && !backgroundOnly && !load && showBackdrop && !(reuseBackdrop && &target == &color))
             {
-                // The background as the PS2 shows it: bgEnd's reduced copy, stretched back.
                 glDisable(GL_STENCIL_TEST);
+#if defined(PS2X_NATIVE_VITA) || defined(__ANDROID__)
                 bindTexture(0, backgroundSmall.texture);
+#else
+                // A prefix replay into a separate target still needs the backdrop.
+                bindTexture(0, backdropTarget.texture);
+#endif
                 quad(target, 0, QuadBlend::None);
             }
+            // The old backdrop copy forced alpha to 1. Keep the cleared alpha
+            // while drawing layer 1 directly into the scene, for the same result.
+            const bool writeAlpha = !backgroundOnly || !reuseBackdrop;
+            if (!writeAlpha)
+                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
             useProgram(mainProgram);
             if (!backgroundOnly)
                 bindTexture(1, backgroundSmall.texture);
@@ -2932,6 +2952,32 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         };
                         const uint32_t triangles = m.count / 3u;
                         const int meshKind = classify({m.alphaMin, m.alphaMax});
+#if !defined(__ANDROID__)
+                        const bool depthWritersOverwrite = d.state.blend == native_renderer::Blend::Opaque ||
+                            (d.state.blend == native_renderer::Blend::Normal && d.state.alphaReference >= 128u);
+                        if (!meshKind && triangles > 1u && depthWritersOverwrite && alphaBatching())
+                        {
+                            // A closer depth write can only remove earlier colour
+                            // that it completely overwrites. At AREF >= 128 the
+                            // normal blend's alpha is saturated for depth writers.
+                            // Final depth can therefore reject those earlier
+                            // fragments while colour still uses submission order.
+                            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+                            alphaTest[2] = 1.0f;
+                            uniform4(uAlphaTest, alphaTest, 1);
+                            drawMesh(m, firstVertex);
+                            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                            glDepthMask(GL_FALSE);
+                            alphaTest[2] = 0.0f;
+                            uniform4(uAlphaTest, alphaTest, 1);
+                            drawMesh(m, firstVertex);
+                            glDepthMask(GL_TRUE);
+                            ++alphaRangeDraws;
+                            ++alphaDepthDraws;
+                            // Refractive/screen-copy draws never take this path.
+                            continue;
+                        }
+#endif
                         if (triangles)
                             bindMeshIndices(m);
 #if !defined(__ANDROID__)
@@ -3024,7 +3070,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                                 alphaTest[2] = 1.0f;
                                 uniform4(uAlphaTest, alphaTest, 1);
                                 drawMeshRange(m, firstVertex, i * 3u, (end - i) * 3u);
-                                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, writeAlpha ? GL_TRUE : GL_FALSE);
                                 alphaTest[2] = 0.0f;
                                 uniform4(uAlphaTest, alphaTest, 1);
                             }
@@ -3057,6 +3103,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
             }
             resolveShadows();
+            if (!writeAlpha)
+                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
             for (GLuint i = 1; i < 6; ++i)
                 glDisableVertexAttribArray(i);
         };
@@ -3065,8 +3113,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             pass(reflection, false, 0, ~0u, false, true);
         if (fogOn)
         {
-            pass(background, true);
-            copy(background, backgroundSmall); // bgEnd: reduced to 256 x 256
+            pass(backdropTarget, true);
+            copy(backdropTarget, backgroundSmall); // bgEnd: reduced to 256 x 256
         }
 #if defined(PS2X_NATIVE_VITA)
         const bool bloomOn = false; // the Mac's reads depth; the Vita's is vitaBloom

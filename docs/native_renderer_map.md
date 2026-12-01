@@ -261,9 +261,12 @@ waterRefraction*, drawFrontFog, 0x109e2a0 bloom).
 
 ## Distance fog (zFog, bgDraw)
 
-The sky (surfaces in layer 1, flag bit 14) is drawn into a separate
-background buffer, not over the scene: the dome is small and would hide the
-landscape. After the opaque world (layers 2-3), `zFog` (0x10ac0a8, layer 4)
+The game draws layer 1 (flag bit 14, usually the sky) into the main colour
+buffer. `bgEnd` (0x1084de8) copies it to a 256 × 256 texture and clears depth
+before the opaque world (layers 2–3). With the sky image enabled, desktop
+OpenGL draws layer 1 directly into the main target with opaque alpha, reduces
+a copy for fog, and clears depth and stencil while keeping the existing
+colour. `zFog` (0x10ac0a8, layer 4)
 writes a fog amount into the frame's alpha by depth: N + 1 full screen
 sprites at view depths far - margin - width + width x i / N (N, width,
 margin at 0x118c46c/70/74, far at 0x118c480), alpha i x 128 / N, Z test
