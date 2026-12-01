@@ -2,13 +2,17 @@
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
+#include "runtime/native_renderer.h"
 
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <string>
 #include <string_view>
+#include <vector>
 
 void installSotcPalNativeComparison(PS2Runtime &runtime);
+bool installSotcPalNativePreview(PS2Runtime &runtime);
 
 namespace
 {
@@ -21,6 +25,38 @@ namespace
     PS2Runtime::RecompiledFunction g_gamecoreEntry = nullptr;
     PS2Runtime::RecompiledFunction g_bootChooseLanguage = nullptr;
     bool g_gamecoreEntered = false;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    bool g_presentNativePreview = false;
+#endif
+
+    void startNativePreview(PS2Runtime &runtime)
+    {
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+        const char *requested = std::getenv("SOTC_PAL_NATIVE_PREVIEW");
+        if (!requested || std::getenv("PS2X_MODULE_CAPTURE"))
+            return;
+        const std::string_view mode = requested;
+        const bool present = mode == "present";
+        if (mode != "compare" && !present)
+            return;
+        if (present)
+        {
+            const char *noDraw = std::getenv("PS2X_GS_NODRAW");
+            const char *hidden = std::getenv("PS2X_HIDDEN_WINDOW");
+            if (!noDraw || std::strcmp(noDraw, "1") != 0 || !hidden || std::strcmp(hidden, "1") != 0)
+            {
+                std::cerr << "[sotc:pal-native] benchmark presentation requires PS2X_GS_NODRAW=1 and a hidden window\n";
+                return;
+            }
+        }
+        if (installSotcPalNativePreview(runtime))
+            g_presentNativePreview = present;
+        else
+            std::cerr << "[sotc:pal-native] preview unavailable\n";
+#else
+        (void)runtime;
+#endif
+    }
 
     uint32_t guestLanguageCode(std::string_view language)
     {
@@ -79,6 +115,7 @@ namespace
             g_gamecoreEntered = true;
             runtime->eeScheduler().enableHostClockSync();
             std::cerr << "[sotc] PAL GAMECORE entered\n";
+            startNativePreview(*runtime);
         }
         g_gamecoreEntry(rdram, ctx, runtime);
     }
@@ -89,6 +126,9 @@ namespace
             return;
 
         g_gamecoreEntered = false;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+        g_presentNativePreview = false;
+#endif
         g_gamecoreEntry = runtime.lookupFunction(kPalGamecoreEntry);
         runtime.registerFunction(kPalGamecoreEntry, enterGamecore);
         installSotcPalNativeComparison(runtime);
@@ -106,6 +146,40 @@ namespace
             runtime.registerFunction(kPalSyncPath, syncPath);
         }
     }
+}
+
+void onSotcPalNativePreviewFrame(PS2Runtime &runtime)
+{
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    if (!g_presentNativePreview)
+        return;
+
+    // Wait for the submitted model frame. The shared output can still refer
+    // to an earlier 2D frame while the OpenGL worker draws the first 3D one.
+    std::string error;
+    if (!native_renderer::stateBarrier(error))
+    {
+        std::cerr << "[sotc:pal-native] preview handoff deferred: " << error << '\n';
+        return;
+    }
+    if (!native_renderer::sharedFrameReady())
+    {
+        std::vector<uint8_t> pixels;
+        uint32_t width = 0, height = 0;
+        if (!native_renderer::latestFrame(pixels, width, height) || width == 0 || height == 0)
+            return;
+    }
+
+    // Publish a native frame before switching. The earlier language and video
+    // menus and outstanding VIF/GIF work still use the compatibility renderer.
+    runtime.memory().processPendingTransfers();
+    runtime.memory().syncVu1();
+    native_renderer::setShown(true);
+    g_presentNativePreview = false;
+    std::cerr << "[sotc:pal-native] presenting native preview\n";
+#else
+    (void)runtime;
+#endif
 }
 
 PS2_REGISTER_GAME_OVERRIDE("Shadow of the Colossus (PAL)", "SCES_533.26", 0x00100010u, 0x5DC13BBCu, applyPalOverrides)

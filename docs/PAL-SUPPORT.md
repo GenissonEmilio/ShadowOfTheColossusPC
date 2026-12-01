@@ -21,3 +21,20 @@ how often the game renders a new frame, open F1 and enable **Show FPS**.
 The counter shows the rate of new pictures and how often the game submits
 display lists. Use the memory card to save progress. Frame generation, quick
 save states, and the dedicated assist patches require the North American edition.
+
+## Native renderer development
+
+On desktop, `SOTC_PAL_NATIVE_PREVIEW=compare` draws the native preview alongside
+the compatibility renderer. The compatibility image remains on screen. The
+preview reads the PAL draw and scanout sizes, the game's cinematic bars and
+fade commands, and the PAL fog and bloom parameters. It also draws the title
+backdrop and regular sprites that use NTO2 textures. Fonts, HUD, subtitles,
+the projected solar flare and other scene effects still need their native
+implementations.
+
+For a hidden benchmark on a separate test profile, set
+`SOTC_PAL_NATIVE_PREVIEW=present`, `PS2X_HIDDEN_WINDOW=1` and
+`PS2X_GS_NODRAW=1`. The original renderer runs through startup and switches
+after the native renderer publishes a 3D frame. Run the same input route with
+and without the preview and count new frames. Take comparison captures in a
+separate run so readback stays out of the timing measurement.
