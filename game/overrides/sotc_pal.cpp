@@ -14,6 +14,10 @@
 void installSotcPalNativeComparison(PS2Runtime &runtime);
 bool installSotcPalNativePreview(PS2Runtime &runtime);
 
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+namespace ps2_stubs { bool mpegPlaybackActive(); }
+#endif
+
 namespace
 {
     constexpr uint32_t kPalSyncPath = 0x001BBD78u;
@@ -26,7 +30,26 @@ namespace
     PS2Runtime::RecompiledFunction g_bootChooseLanguage = nullptr;
     bool g_gamecoreEntered = false;
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
-    bool g_presentNativePreview = false;
+    constexpr uint32_t kPalMpegCreate = 0x01169D50u; // playPss calls the host MPEG stub here.
+    PS2Runtime::RecompiledFunction g_mpegCreate = nullptr;
+    enum class NativePresentation { Inactive, Benchmark, Play, Movie };
+    NativePresentation g_nativePresentation = NativePresentation::Inactive;
+
+    void mpegCreate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        g_mpegCreate(rdram, ctx, runtime);
+        if (g_nativePresentation == NativePresentation::Play && ps2_stubs::mpegPlaybackActive())
+        {
+            // The movie transfers decoded guest frames through the GS. Enable
+            // those transfers before returning to the PSS player.
+            if (native_renderer::shown())
+            {
+                native_renderer::setShown(false);
+                std::cerr << "[sotc:pal-native] using GS for PSS playback\n";
+            }
+            g_nativePresentation = NativePresentation::Movie;
+        }
+    }
 #endif
 
     void startNativePreview(PS2Runtime &runtime)
@@ -36,23 +59,44 @@ namespace
         if (!requested || std::getenv("PS2X_MODULE_CAPTURE"))
             return;
         const std::string_view mode = requested;
-        const bool present = mode == "present";
-        if (mode != "compare" && !present)
+        const bool play = mode == "play";
+        const bool benchmark = mode == "present";
+        if (mode != "compare" && !play && !benchmark)
             return;
-        if (present)
+        if (play || benchmark)
         {
             const char *noDraw = std::getenv("PS2X_GS_NODRAW");
-            const char *hidden = std::getenv("PS2X_HIDDEN_WINDOW");
-            if (!noDraw || std::strcmp(noDraw, "1") != 0 || !hidden || std::strcmp(hidden, "1") != 0)
+            if (!noDraw || std::strcmp(noDraw, "1") != 0)
             {
-                std::cerr << "[sotc:pal-native] benchmark presentation requires PS2X_GS_NODRAW=1 and a hidden window\n";
+                std::cerr << "[sotc:pal-native] native presentation requires PS2X_GS_NODRAW=1\n";
                 return;
             }
+            if (benchmark)
+            {
+                const char *hidden = std::getenv("PS2X_HIDDEN_WINDOW");
+                if (!hidden || std::strcmp(hidden, "1") != 0)
+                {
+                    std::cerr << "[sotc:pal-native] benchmark presentation requires a hidden window\n";
+                    return;
+                }
+            }
         }
-        if (installSotcPalNativePreview(runtime))
-            g_presentNativePreview = present;
-        else
-            std::cerr << "[sotc:pal-native] preview unavailable\n";
+        if ((play && !runtime.hasFunction(kPalMpegCreate)) || !installSotcPalNativePreview(runtime))
+        {
+            std::cerr << "[sotc:pal-native] native renderer unavailable; using GS\n";
+            return;
+        }
+        if (play)
+        {
+            if (const auto original = runtime.lookupFunction(kPalMpegCreate); original != mpegCreate)
+            {
+                g_mpegCreate = original;
+                runtime.registerFunction(kPalMpegCreate, mpegCreate);
+            }
+            g_nativePresentation = NativePresentation::Play;
+        }
+        else if (benchmark)
+            g_nativePresentation = NativePresentation::Benchmark;
 #else
         (void)runtime;
 #endif
@@ -127,7 +171,7 @@ namespace
 
         g_gamecoreEntered = false;
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
-        g_presentNativePreview = false;
+        g_nativePresentation = NativePresentation::Inactive;
 #endif
         g_gamecoreEntry = runtime.lookupFunction(kPalGamecoreEntry);
         runtime.registerFunction(kPalGamecoreEntry, enterGamecore);
@@ -151,7 +195,18 @@ namespace
 void onSotcPalNativePreviewFrame(PS2Runtime &runtime)
 {
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
-    if (!g_presentNativePreview)
+    if (g_nativePresentation == NativePresentation::Inactive)
+        return;
+    if (g_nativePresentation == NativePresentation::Movie)
+    {
+        // sceMpegDelete closes the active decoder. Discard this handoff since
+        // syncFrame may have just submitted draws recorded before the movie.
+        if (!ps2_stubs::mpegPlaybackActive())
+            g_nativePresentation = NativePresentation::Play;
+        return;
+    }
+    if (g_nativePresentation == NativePresentation::Play &&
+        (native_renderer::shown() || ps2_stubs::mpegPlaybackActive()))
         return;
 
     // Wait for the submitted model frame. The shared output can still refer
@@ -175,8 +230,11 @@ void onSotcPalNativePreviewFrame(PS2Runtime &runtime)
     runtime.memory().processPendingTransfers();
     runtime.memory().syncVu1();
     native_renderer::setShown(true);
-    g_presentNativePreview = false;
-    std::cerr << "[sotc:pal-native] presenting native preview\n";
+    std::cerr << (g_nativePresentation == NativePresentation::Play
+        ? "[sotc:pal-native] presenting native PAL\n"
+        : "[sotc:pal-native] presenting native preview\n");
+    if (g_nativePresentation == NativePresentation::Benchmark)
+        g_nativePresentation = NativePresentation::Inactive;
 #else
     (void)runtime;
 #endif

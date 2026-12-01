@@ -1,6 +1,8 @@
 #include "game_overrides.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
+#include "ps2_stubs.h"
+#include "runtime/native_renderer.h"
 
 #include <array>
 #include <cassert>
@@ -8,6 +10,8 @@
 #include <cstring>
 #include <memory>
 #include <vector>
+
+void onSotcPalNativePreviewFrame(PS2Runtime &runtime);
 
 void installSotcPalNativeComparison(PS2Runtime &) {}
 static unsigned previewCalls = 0;
@@ -23,6 +27,7 @@ namespace
     constexpr uint32_t kBootChooseLanguage = 0x0138C2A8u;
     constexpr uint32_t kBootReturn = 0x01361954u;
     constexpr uint32_t kLanguageChosen = 0x01477F3Cu;
+    constexpr uint32_t kMpegCreate = 0x01169D50u;
 
     unsigned originalCalls = 0;
 
@@ -41,6 +46,12 @@ namespace
         ++originalCalls;
         SET_GPR_U64(ctx, 2, 0);
         ctx->pc = GPR_U32(ctx, 31);
+    }
+
+    void originalMpegCreate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        ctx->pc = GPR_U32(ctx, 31);
+        ps2_stubs::sceMpegCreate(rdram, ctx, runtime);
     }
 
     void check(PS2Runtime &runtime, const char *language, bool capture, uint32_t expectedLanguage)
@@ -65,7 +76,8 @@ namespace
         assert(words[2] == (expectedLanguage ? expectedLanguage : 0x9A9A9A9Au));
     }
 
-    void checkPreview(PS2Runtime &runtime, const char *mode, bool capture, bool noDraw, bool hidden, bool expected)
+    void checkPreview(PS2Runtime &runtime, const char *mode, bool capture, bool noDraw, bool hidden, bool expected,
+                      bool haveMpegStub = true)
     {
         setTestEnvironment("SOTC_PAL_NATIVE_PREVIEW", mode);
         setTestEnvironment("PS2X_MODULE_CAPTURE", capture ? "1" : nullptr);
@@ -73,6 +85,7 @@ namespace
         setTestEnvironment("PS2X_HIDDEN_WINDOW", hidden ? "1" : nullptr);
 
         assert(runtime.registerFunction(kGamecoreEntry, original));
+        assert(runtime.registerFunction(kMpegCreate, haveMpegStub ? originalMpegCreate : nullptr));
         ps2_game_overrides::applyMatching(runtime, "SCES_533.26", 0x00100010u, 0x5DC13BBCu, true);
         const auto entries = runtime.lookupFunction(kGamecoreEntry);
         assert(entries && entries != original);
@@ -86,6 +99,47 @@ namespace
         assert(previewCalls == before + expected);
         assert(originalCalls == originalBefore + 2);
         assert(ctx.pc == kBootReturn);
+        if (haveMpegStub)
+        {
+            const bool play = expected && mode && std::strcmp(mode, "play") == 0;
+            assert((runtime.lookupFunction(kMpegCreate) != originalMpegCreate) == play);
+        }
+    }
+
+    void checkPssHandoff(PS2Runtime &runtime)
+    {
+        checkPreview(runtime, "play", false, true, false, true);
+        std::vector<uint8_t> ram(PS2_RAM_SIZE);
+        R5900Context ctx{};
+        const auto createMovie = [&](uint32_t bufferSize)
+        {
+            SET_GPR_U32(&ctx, 31, kBootReturn);
+            SET_GPR_U32(&ctx, 4, 0x1000u);
+            SET_GPR_U32(&ctx, 5, 0x4000u);
+            SET_GPR_U32(&ctx, 6, bufferSize);
+            assert(runtime.callGuest(ram.data(), &ctx, kMpegCreate, kBootReturn, kBootReturn - 8,
+                                     PS2Runtime::GuestBranchKind::DirectCall, "JAL"));
+            assert(ctx.pc == kBootReturn);
+        };
+
+        native_renderer::setShown(true);
+        createMovie(0u);
+        assert(GPR_U32(&ctx, 2) == 0u);
+        assert(native_renderer::shown());
+
+        for (int movie = 0; movie < 2; ++movie)
+        {
+            // Simulate a displayed native frame without requiring an OpenGL context.
+            native_renderer::setShown(true);
+            createMovie(0x1000u);
+            assert(GPR_U32(&ctx, 2) != 0u);
+            assert(!native_renderer::shown());
+            onSotcPalNativePreviewFrame(runtime);
+            assert(!native_renderer::shown());
+            ps2_stubs::sceMpegDelete(ram.data(), &ctx, &runtime);
+            onSotcPalNativePreviewFrame(runtime);
+            assert(!native_renderer::shown());
+        }
     }
 }
 
@@ -116,4 +170,10 @@ int main()
     checkPreview(*runtime, "present", false, false, true, false);
     checkPreview(*runtime, "present", false, true, false, false);
     checkPreview(*runtime, "present", false, true, true, true);
+    checkPreview(*runtime, "play", false, true, false, true);
+    checkPreview(*runtime, "play", false, true, true, true);
+    checkPreview(*runtime, "play", false, false, false, false);
+    checkPreview(*runtime, "play", true, true, false, false);
+    checkPreview(*runtime, "play", false, true, false, false, false);
+    checkPssHandoff(*runtime);
 }

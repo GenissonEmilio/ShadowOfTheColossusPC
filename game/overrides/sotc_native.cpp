@@ -707,6 +707,15 @@ namespace sotc_native
             return 0;
         const uint32_t format = word(header + 0x1Cu), psm = format & 0x3Fu;
         const uint32_t width = 1u << ((format >> 16) & 0xFu), height = 1u << ((format >> 20) & 0xFu);
+        if ((psm != 0x00u && psm != 0x13u && psm != 0x14u) || width > 1024u || height > 1024u)
+        {
+            static const bool log = std::getenv("SOTC_NATIVE_LOG") != nullptr;
+            static std::set<uint32_t> seen;
+            if (log && seen.insert(header).second)
+                std::fprintf(stderr, "[native-tex] header %08x psm %02x %ux%u format %08x swizzled %u\n", header, psm, width, height, format,
+                             g_ram[(header + 0x1Fu) & 0x1FFFFFFu] & 1u);
+            return 0;
+        }
         const uint32_t pixelBytes = psm == 0x00u ? width * height * 4u :
                                     (psm == 0x14u ? width * height / 2u : width * height);
         // Hash every entry of the palette selected for upload. The original
@@ -786,15 +795,6 @@ namespace sotc_native
         if (buttonAtlas) key = sotc_button_prompts::textureKey(key, g_buttonPromptVariant);
         if (native_renderer::hasTexture(key))
             return key;
-        if ((psm != 0x00u && psm != 0x13u && psm != 0x14u) || width > 1024u || height > 1024u)
-        {
-            static const bool log = std::getenv("SOTC_NATIVE_LOG") != nullptr;
-            static std::set<uint32_t> seen;
-            if (log && seen.insert(header).second)
-                std::fprintf(stderr, "[native-tex] header %08x psm %02x %ux%u format %08x swizzled %u\n", header, psm, width, height, format,
-                             g_ram[(header + 0x1Fu) & 0x1FFFFFFu] & 1u);
-            return 0;
-        }
         const uint64_t decodeStart = native_renderer::tuning().frameLog ? native_renderer::nowUs() : 0u;
         auto src = std::make_shared<TexSource>();
         if (!texSource(header, *src))
@@ -2044,6 +2044,36 @@ namespace sotc_native
     void gcovDump(uint64_t) {}
 #endif
 
+    void maintainSkinCache(uint64_t frame, bool sweep)
+    {
+        static const bool cacheLog = std::getenv("SOTC_GL_CACHE_LOG") != nullptr;
+        if (cacheLog && frame % 600u == 0u)
+        {
+            size_t strips = 0;
+            for (const auto &p : g_skinnedPackets)
+                strips += p.second.strips.size();
+            std::fprintf(stderr, "[skinned:cache] frame %llu packets %zu strips %zu lit %zu\n", (unsigned long long)frame,
+                         g_skinnedPackets.size(), strips, g_litPackets.size());
+        }
+        // Streaming changes packet content IDs. Release unused entries.
+        if (sweep)
+        {
+            for (auto it = g_skinnedPackets.begin(); it != g_skinnedPackets.end();)
+            {
+                if (it->second.used + 1800u < frame)
+                {
+                    g_litPackets.erase(it->first);
+                    g_skinnedIds.erase(it->first);
+                    g_skinnedPacketBytes -= it->second.bytes;
+                    it = g_skinnedPackets.erase(it);
+                }
+                else
+                    ++it;
+            }
+        }
+        native_renderer::noteFrontendMemory(g_skinnedPacketBytes);
+    }
+
     // A frame of the game ends when the display list goes to the VIF1.
     void syncFrame(uint8_t *rdram, PS2Runtime *runtime)
     {
@@ -2087,6 +2117,8 @@ namespace sotc_native
                     if (runtime)
                         samplePalViewport(*runtime);
                 }
+                // VIF1 can submit multiple lists between PAL frame callbacks.
+                maintainSkinCache(frame, frame / 256u != g_frame / 256u);
                 g_frame = frame;
                 g_frameDraws = g_modelDraws = 0u;
                 g_skinnedDraws = 0u;
@@ -2101,30 +2133,7 @@ namespace sotc_native
             gcovDump(frame);
             g_frameDraws = 0;
             g_skinnedDraws = 0;
-            // A packet's id hashes its content: another area loaded in its
-            // place makes new ids, the old ones never come back (the title's
-            // demo filled the Vita's heap). Gone after ~30 s undrawn.
-            static const bool cacheLog = std::getenv("SOTC_GL_CACHE_LOG") != nullptr;
-            if (cacheLog && frame % 600u == 0u)
-            {
-                size_t strips = 0;
-                for (const auto &p : g_skinnedPackets)
-                    strips += p.second.strips.size();
-                std::fprintf(stderr, "[skinned:cache] frame %llu packets %zu strips %zu lit %zu\n", (unsigned long long)frame,
-                             g_skinnedPackets.size(), strips, g_litPackets.size());
-            }
-            if (frame % 256u == 0u)
-                for (auto it = g_skinnedPackets.begin(); it != g_skinnedPackets.end();)
-                    if (it->second.used + 1800u < frame)
-                    {
-                        g_litPackets.erase(it->first);
-                        g_skinnedIds.erase(it->first);
-                        g_skinnedPacketBytes -= it->second.bytes;
-                        it = g_skinnedPackets.erase(it);
-                    }
-                    else
-                        ++it;
-            native_renderer::noteFrontendMemory(g_skinnedPacketBytes);
+            maintainSkinCache(frame, frame % 256u == 0u);
         }
     }
 
@@ -2163,7 +2172,59 @@ namespace sotc_native
     constexpr Range kPalPreviewUi[] = {
         {0x0109D918u, 0x010A06C8u}, // spriteDrawSpriteTexNoSet through spriteDrawSpriteST2
         {0x01412D58u, 0x01412EC0u}, // titlemenu and title_options backdrop
+        {0x0135C150u, 0x0135C580u}, // textured captions (default layer 25, opening layer 28)
+        {0x014063F8u, 0x01408230u}, // grip and charge gauges, including the layer 25 packet setup
+        {0x0114D3C0u, 0x0114D7B8u}, // spriteDraw, spriteDrawUVSensitive, spriteDrawNoTex
+        {0x0114E0F8u, 0x0114E338u}, // windowSpriteMenuArrow
+        {0x01153258u, 0x01153598u}, // windowSpriteNoTex and windowSprite
+        {0x0108B288u, 0x0108B4D0u}, // optional kPrintf backdrop
     };
+
+    // kInit uploads seven pairs of 4-bit font pages to the low/high nibbles
+    // of the same GS texture bases. kPrintf selects either of two CLUTs.
+    constexpr uint32_t kPalFontUpload = 0x001C0988u, kPalChainTailCurrent = 0x001BAC20u;
+    constexpr uint32_t kPalFontUploadReturn = 0x0108C680u, kPalGlyphPacketReturn = 0x0108BD80u;
+    constexpr uint32_t kPalGlyphColorReturn = 0x0108BA50u, kPalFontPalettes = 0x01195370u;
+    constexpr uint32_t kPalFontSide = 256u, kPalFontPageBytes = kPalFontSide * kPalFontSide / 2u;
+    constexpr uint32_t kPalFontBinding = 0x02000000u, kPalFontPages = 14u;
+    PS2Runtime::RecompiledFunction g_palFontUpload = nullptr, g_palChainTailCurrent = nullptr;
+    struct PalFontPage
+    {
+        std::vector<uint8_t> packed;
+        uint64_t hash = 0;
+    } g_palFontPages[kPalFontPages];
+    uint64_t g_palGlyphColor = 0;
+
+    uint32_t palFontPage(uint32_t base, uint32_t psm)
+    {
+        if ((base & 0x3FFu) != 0u || base >= 7u * 0x400u || (psm != 0x24u && psm != 0x2Cu))
+            return kPalFontPages;
+        return (base >> 10u) + (psm == 0x2Cu ? 7u : 0u);
+    }
+
+    uint64_t palFontTexture(uint32_t binding)
+    {
+        const uint32_t index = binding - kPalFontBinding;
+        const PalFontPage &page = g_palFontPages[index / 2u];
+        if (page.packed.empty())
+            return 0;
+        const uint32_t palette = kPalFontPalettes + (index & 1u) * 64u;
+        const uint64_t id = 0x0201000000000000ull | (contentHash(palette, 64u, page.hash) & 0x0000FFFFFFFFFFFFull);
+        if (!native_renderer::hasTexture(id))
+        {
+            uint32_t colors[16];
+            std::memcpy(colors, g_ram + palette, sizeof(colors));
+            std::vector<uint32_t> rgba(kPalFontSide * kPalFontSide);
+            for (size_t i = 0; i < page.packed.size(); ++i)
+            {
+                rgba[i * 2u] = colors[page.packed[i] & 0xFu];
+                rgba[i * 2u + 1u] = colors[page.packed[i] >> 4u];
+            }
+            native_renderer::uploadTexture(id, kPalFontSide, kPalFontSide,
+                                           reinterpret_cast<const uint8_t *>(rgba.data()), 1u);
+        }
+        return id;
+    }
 
     std::vector<uint32_t> g_layers; // active SDK pushes, excluding the root layer
     bool syncLayersFromSdk(const uint8_t *rdram, std::string *error = nullptr)
@@ -2242,7 +2303,12 @@ namespace sotc_native
         state.screen = true;
         state.screenCopy = a.batchHeader == kScreenCopy && (a.batchPrim & 0x10u);
         state.previousFrame = a.batchHeader == kPreviousFrame && (a.batchPrim & 0x10u);
-        state.texture = textured && !state.screenCopy && !state.previousFrame ? texture(a.batchHeader) : 0;
+        if (textured && !state.screenCopy && !state.previousFrame)
+        {
+            const bool font = g_palNativePreview && a.batchHeader >= kPalFontBinding &&
+                              a.batchHeader - kPalFontBinding < kPalFontPages * 2u;
+            state.texture = font ? palFontTexture(a.batchHeader) : texture(a.batchHeader);
+        }
         // SOTC_LOG_2D_ALPHA=1: the distinct ALPHA / PRIM pairs of the 2D draws.
         static const bool logAlpha = std::getenv("SOTC_LOG_2D_ALPHA") != nullptr;
         if (logAlpha)
@@ -2346,7 +2412,6 @@ namespace sotc_native
         if (((a.alpha >> 4) & 3u) == 2u) // C = FIX
             o.a = static_cast<uint8_t>(std::min<uint64_t>((a.alpha >> 32) & 0xFFu, 0x80u));
         // kScreenCopy: 0x10f37c8's 256 x 256 copy of the screen.
-        const uint32_t format = a.header == kScreenCopy ? 0x00880000u : (a.header ? word(a.header + 0x1Cu) : 0u);
         if ((a.prim & 0x100u) && a.header == kPreviousFrame) // the display buffer, 512 x 448
         {
             o.u = (static_cast<float>(a.u) / 16.0f) / 512.0f;
@@ -2354,6 +2419,7 @@ namespace sotc_native
         }
         else if (a.prim & 0x100u) // FST: UV in texels, 12.4
         {
+            const uint32_t format = a.header == kScreenCopy ? 0x00880000u : (a.header ? word(a.header + 0x1Cu) : 0u);
             o.u = (static_cast<float>(a.u) / 16.0f) / static_cast<float>(1u << ((format >> 16) & 0xFu));
             o.v = (static_cast<float>(a.v) / 16.0f) / static_cast<float>(1u << ((format >> 20) & 0xFu));
         }
@@ -2492,9 +2558,91 @@ namespace sotc_native
         feed2DAtLayer(reg, value, currentLayer(25u), 0u);
     }
 
+    bool palVisibleUiLayer(uint32_t layer)
+    {
+        return layer >= 25u && layer < word(kPalLayerCount);
+    }
+
+    void palFontUploadHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (ctx->pc == kPalFontUpload && GPR_U32(ctx, 31) == kPalFontUploadReturn &&
+            GPR_U32(ctx, 6) == kPalFontSide && GPR_U32(ctx, 7) == kPalFontSide)
+        {
+            const uint32_t page = palFontPage(GPR_U32(ctx, 5), GPR_U32(ctx, 8));
+            const uint32_t source = GPR_U32(ctx, 4);
+            if (page < kPalFontPages && palComparisonSpan(source, kPalFontPageBytes))
+            {
+                g_ram = rdram;
+                const uint8_t *pixels = rdram + (source & 0x1FFFFFFu);
+                g_palFontPages[page].packed.assign(pixels, pixels + kPalFontPageBytes);
+                g_palFontPages[page].hash = contentHash(source, kPalFontPageBytes, 0xcbf29ce484222325ull);
+            }
+        }
+        g_palFontUpload(rdram, ctx, runtime);
+    }
+
+    void capturePalGlyphPacket(uint32_t packet, uint32_t layer)
+    {
+        // GIF REGLIST: PRIM, TEX0_1, ST, XYZF2, ST, XYZF2 for every glyph.
+        if ((packet & 0xFu) != 0u || !palComparisonSpan(packet, 0x20u))
+            return;
+        const uint32_t glyphs = word(packet + 0x10u) & 0x7FFFu;
+        if (!glyphs || (word(packet) & 0xFFFFu) != 1u + glyphs * 3u ||
+            word(packet + 0x14u) != 0x64000000u || word(packet + 0x18u) != 0x424260u ||
+            !palComparisonSpan(packet, 0x20u + glyphs * 0x30u))
+            return;
+
+        const uint32_t saved = g_requested;
+        const uint8_t *glyph = g_ram + (packet & 0x1FFFFFFu) + 0x20u;
+        for (uint32_t i = 0; i < glyphs; ++i, glyph += 0x30u)
+        {
+            uint64_t regs[6];
+            std::memcpy(regs, glyph, sizeof(regs));
+            const uint64_t tex = regs[1];
+            const uint32_t page = palFontPage(tex & 0x3FFFu, (tex >> 20u) & 0x3Fu);
+            const uint32_t clut = (tex >> 37u) & 0x3FFFu;
+            if ((regs[0] & 0x7FFu) != 0x56u || page >= kPalFontPages ||
+                g_palFontPages[page].packed.empty() || clut < 0x3FB8u || clut > 0x3FB9u)
+                continue;
+            g_requested = kPalFontBinding + page * 2u + (clut - 0x3FB8u);
+            feed2DAtLayer(0x00u, regs[0] & 0x7FFu, layer, 0u);
+            feed2DAtLayer(0x42u, 0x44u, layer, 0u);
+            feed2DAtLayer(0x01u, g_palGlyphColor, layer, 0u);
+            feed2DAtLayer(0x02u, regs[2], layer, 0u);
+            feed2DAtLayer(0x04u, regs[3], layer, 0u);
+            feed2DAtLayer(0x02u, regs[4], layer, 0u);
+            feed2DAtLayer(0x04u, regs[5], layer, 0u);
+        }
+        g_requested = saved;
+    }
+
+    void palFontChainHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (ctx->pc == kPalChainTailCurrent && GPR_U32(ctx, 31) == kPalGlyphPacketReturn)
+        {
+            syncFrame(rdram, runtime);
+            const uint32_t layer = word(kPalCurrentLayer);
+            if (palVisibleUiLayer(layer))
+                capturePalGlyphPacket(GPR_U32(ctx, 4), layer);
+        }
+        g_palChainTailCurrent(rdram, ctx, runtime);
+    }
+
+    void installPalFontHooks(PS2Runtime &runtime)
+    {
+        if (!runtime.hasFunction(kPalFontUpload) || !runtime.hasFunction(kPalChainTailCurrent))
+            return;
+        g_palFontUpload = runtime.lookupFunction(kPalFontUpload);
+        runtime.registerFunction(kPalFontUpload, palFontUploadHook);
+        g_palChainTailCurrent = runtime.lookupFunction(kPalChainTailCurrent);
+        runtime.registerFunction(kPalChainTailCurrent, palFontChainHook);
+    }
+
     void palPreviewGsRegHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t caller = GPR_U32(ctx, 31);
+        if (caller == kPalGlyphColorReturn)
+            g_palGlyphColor = GPR_U64(ctx, 5);
         // drawFrontFog, fadeScreen and drawDemoBar build their original
         // untextured sprites, including the game-selected bar height and FIX.
         const bool overlay = caller >= kPalDrawFrontFog && caller < kPalCinematicOverlaysEnd;
@@ -2508,9 +2656,9 @@ namespace sotc_native
             const uint32_t layer = word(kPalCurrentLayer);
             if (bloom && layer == 20u)
                 g_bloomRan = true;
-            // Title/menu sprites live in the visible 2D layers. A shared
-            // sprite helper can also be used while drawing to other targets.
-            if (layer < word(kPalLayerCount) && (overlay || (ui && layer >= 25u)))
+            // The game uses layers 25 through 31 for captions, HUD and menus.
+            // The shared sprite helpers also draw to offscreen targets.
+            if ((overlay && layer < word(kPalLayerCount)) || (ui && palVisibleUiLayer(layer)))
                 feed2DAtLayer(GPR_U32(ctx, 4) & 0xFFu, GPR_U64(ctx, 5), layer, 0u);
         }
         g_gsReg(rdram, ctx, runtime);
@@ -3060,30 +3208,89 @@ namespace sotc_native
     // character the cloth hangs from).
     float g_viewLights[32];
     bool g_haveViewLights = false;
-    constexpr uint32_t kMeshDisp = 0x0109AB80u;
+    constexpr uint32_t kMeshDisp = 0x0109AB80u, kPalMeshDisp = 0x01095FD8u;
+    constexpr uint32_t kPalMeshSetSurface = 0x01094B88u, kPalMeshSetSurfaceReturn = 0x01135884u;
+    constexpr uint32_t kPalClothMeshReturn = 0x011358CCu, kPalTendrilMeshReturn = 0x01393514u;
     PS2Runtime::RecompiledFunction g_meshDisp = nullptr;
+    PS2Runtime::RecompiledFunction g_palMeshSetSurface = nullptr;
+
+    struct PalMeshMaterial
+    {
+        uint32_t header = 0, surface = 0;
+        uint64_t frame = ~0ull;
+    } g_palMeshMaterial;
+
+    void palMeshSetSurfaceHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        // The cloth caller selects its model material just before meshDisp.
+        // Capture the arguments even if modelSetSurface already cached the
+        // selection and does not call texTransRequest again.
+        if (ctx->pc == kPalMeshSetSurface && GPR_U32(ctx, 31) == kPalMeshSetSurfaceReturn)
+        {
+            syncFrame(rdram, runtime);
+            g_palMeshMaterial = {GPR_U32(ctx, 4), GPR_U32(ctx, 5), g_frame};
+        }
+        g_palMeshSetSurface(rdram, ctx, runtime);
+    }
+
+    bool applyPalMeshMaterial(native_renderer::DrawState &state, bool textured)
+    {
+        const uint32_t model = g_palMeshMaterial.header, surface = g_palMeshMaterial.surface;
+        if (!palComparisonSpan(model, 0x64u) || surface >= word(model + 0x54u))
+            return false;
+        const uint32_t base = word(model + 0x50u);
+        const uint64_t offset = uint64_t(surface) * 0x120u;
+        if (offset >= PS2_RAM_SIZE || !palComparisonSpan(base, static_cast<uint32_t>(offset) + 0x120u))
+            return false;
+        const uint32_t material = base + static_cast<uint32_t>(offset);
+        if (state.blend != native_renderer::Blend::Opaque)
+            state.blend = surfaceBlend(material);
+        state.clamp = surfaceClamp(material);
+        const uint32_t mode = word(material + 0x1Cu);
+        if (textured && (mode == 1u || mode == 2u))
+        {
+            state.texture = surfaceTexture(model, surface);
+            if (state.texture)
+                surfaceAlphaTest(model, surface, state);
+        }
+        return true;
+    }
 
     void meshDispHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        syncFrame(rdram);
+        if (g_palNativePreview && ctx->pc != kPalMeshDisp)
+        {
+            g_meshDisp(rdram, ctx, runtime);
+            return;
+        }
+        syncFrame(rdram, runtime);
         const uint32_t object = GPR_U32(ctx, 4);
         const uint32_t header = g_requested;
-        const uint32_t layer = currentLayer(2u);
+        const uint32_t caller = GPR_U32(ctx, 31);
+        const uint32_t layer = g_palNativePreview ? word(kPalCurrentLayer) : currentLayer(2u);
         g_meshDisp(rdram, ctx, runtime);
         HookTimer hookTimer;
+        if (g_palNativePreview &&
+            (!palComparisonSpan(object, 0x34u) || !palComparisonSpan(g_cameraContext, 0x5E0u) ||
+             layer >= word(kPalLayerCount) || layer == 12u || layer == 13u))
+            return;
         if (!g_cameraContext || g_ram[(object + 8u) & 0x1FFFFFFu] != '#')
             return;
         const uint32_t base = object + 0x20u;
         const uint32_t rows = word(base + 8u), columns = word(base + 12u);
-        const uint32_t buffer = word(base + (word(base + 16u) & 1u) * 4u);
+        const uint32_t active = word(base + 16u);
+        const uint32_t buffer = word(base + (active & 1u) * 4u);
         if (rows < 2u || rows > 64u || columns < 2u || columns > 64u || !buffer)
+            return;
+        const uint32_t rowBytes = columns * 0x40u + 0x10u;
+        if (g_palNativePreview && (active > 1u || !palComparisonSpan(buffer, 0xB0u + rows * rowBytes)))
             return;
         float view[16]; // the buffer's view matrix: normals to camera space
         for (int i = 0; i < 16; ++i)
             view[i] = real(buffer + 0x40u + i * 4u);
         auto vertexAt = [&](uint32_t r, uint32_t c)
         {
-            const uint32_t q = buffer + 0xB0u + r * (columns * 0x40u + 0x10u) + c * 0x40u;
+            const uint32_t q = buffer + 0xB0u + r * rowBytes + c * 0x40u;
             native_renderer::Vertex v{};
             v.x = real(q);
             v.y = real(q + 4u);
@@ -3094,15 +3301,20 @@ namespace sotc_native
             v.nz = view[2] * nx + view[6] * ny + view[10] * nz;
             v.u = real(q + 32u);
             v.v = real(q + 36u);
-            v.r = static_cast<uint8_t>(std::clamp(real(q + 48u), 0.0f, 255.0f));
-            v.g = static_cast<uint8_t>(std::clamp(real(q + 52u), 0.0f, 255.0f));
-            v.b = static_cast<uint8_t>(std::clamp(real(q + 56u), 0.0f, 255.0f));
-            v.a = static_cast<uint8_t>(std::clamp(real(q + 60u), 0.0f, 255.0f));
+            const auto colour = [](float value) {
+                return static_cast<uint8_t>(std::min(255.0f, std::max(0.0f, value)));
+            };
+            v.r = colour(real(q + 48u));
+            v.g = colour(real(q + 52u));
+            v.b = colour(real(q + 56u));
+            v.a = colour(real(q + 60u));
             return v;
         };
         static std::vector<native_renderer::Vertex> tris;
         const uint64_t mesh = (1ull << 60) | g_skinnedDraws++;
-        if (native_renderer::tuning().fastHooks)
+        const bool fast = native_renderer::tuning().fastHooks;
+        const uint32_t total = (rows - 1u) * (columns - 1u) * 6u;
+        if (native_renderer::Vertex *out = fast ? native_renderer::frameMesh(total) : nullptr)
         {
             // Each grid vertex read once, the triangles written in place.
             static std::vector<native_renderer::Vertex> grid;
@@ -3110,20 +3322,16 @@ namespace sotc_native
             for (uint32_t r = 0; r < rows; ++r)
                 for (uint32_t c = 0; c < columns; ++c)
                     grid[r * columns + c] = vertexAt(r, c);
-            const uint32_t total = (rows - 1u) * (columns - 1u) * 6u;
-            if (native_renderer::Vertex *out = native_renderer::frameMesh(total))
-            {
-                for (uint32_t r = 0; r + 1u < rows; ++r)
-                    for (uint32_t c = 0; c + 1u < columns; ++c)
-                    {
-                        const native_renderer::Vertex &a = grid[r * columns + c], &b = grid[r * columns + c + 1u], &d = grid[(r + 1u) * columns + c],
-                                                      &e = grid[(r + 1u) * columns + c + 1u];
-                        *out++ = a, *out++ = b, *out++ = d, *out++ = b, *out++ = e, *out++ = d;
-                    }
-                native_renderer::commitFrameMesh(mesh, total);
-            }
+            for (uint32_t r = 0; r + 1u < rows; ++r)
+                for (uint32_t c = 0; c + 1u < columns; ++c)
+                {
+                    const native_renderer::Vertex &a = grid[r * columns + c], &b = grid[r * columns + c + 1u], &d = grid[(r + 1u) * columns + c],
+                                                  &e = grid[(r + 1u) * columns + c + 1u];
+                    *out++ = a, *out++ = b, *out++ = d, *out++ = b, *out++ = e, *out++ = d;
+                }
+            native_renderer::commitFrameMesh(mesh, total);
         }
-        else
+        else if (!fast || g_palNativePreview)
         {
             tris.clear();
             for (uint32_t r = 0; r + 1u < rows; ++r)
@@ -3157,9 +3365,30 @@ namespace sotc_native
         // Keep the body's exact camera bits for the usual cape matrix.
         const float *camera = diff > scale * 1e-3f ? product : worldClip;
         native_renderer::DrawState state;
-        state.texture = texture(header);
         state.order = layer;
-        state.fogged = layer == 2u || layer == 3u;
+        if (g_palNativePreview)
+        {
+            const uint32_t prim = word(buffer + 0x24u) >> 15u; // PRIM in the GIFtag
+            const bool textured = (prim & 0x10u) != 0u;
+            if ((prim & 0x40u) == 0u)
+                state.blend = native_renderer::Blend::Opaque;
+            const bool material = caller == kPalClothMeshReturn && g_palMeshMaterial.frame == g_frame &&
+                                  applyPalMeshMaterial(state, textured);
+            if (textured && !material)
+                state.texture = texture(header);
+            if (caller == kPalTendrilMeshReturn)
+            {
+                // The tendril caller emits TEST_1=0x51001: alpha NEVER with
+                // FB_ONLY on failure, and depth GEQUAL.
+                state.framebufferOnlyAlphaFail = true;
+                state.noDepthWrite = true;
+            }
+        }
+        else
+        {
+            state.texture = texture(header);
+            state.fogged = layer == 2u || layer == 3u;
+        }
         if (g_haveViewLights)
         {
             state.lit = true;
@@ -3169,8 +3398,22 @@ namespace sotc_native
         ++g_frameDraws;
     }
 
+    void installPalMeshHooks(PS2Runtime &runtime)
+    {
+        if (!runtime.hasFunction(kPalMeshDisp))
+            return;
+        g_meshDisp = runtime.lookupFunction(kPalMeshDisp);
+        runtime.registerFunction(kPalMeshDisp, meshDispHook);
+        if (runtime.hasFunction(kPalMeshSetSurface))
+        {
+            g_palMeshSetSurface = runtime.lookupFunction(kPalMeshSetSurface);
+            runtime.registerFunction(kPalMeshSetSurface, palMeshSetSurfaceHook);
+        }
+    }
+
     // ---- Shadows: shadowDisp -------------------------------------------------
-    constexpr uint32_t kShadowDisp = 0x0109E0E8u;
+    constexpr uint32_t kShadowDisp = 0x0109E0E8u, kPalShadowDisp = 0x01099540u;
+    constexpr uint32_t kPalShadowPending = 0x01195AE0u, kPalShadowDebug = 0x01195AE8u;
     PS2Runtime::RecompiledFunction g_shadowDisp = nullptr;
 
     // shadowDisp(instance chain, shadow model) (0x109e0e8): microcode 8 takes
@@ -3189,16 +3432,36 @@ namespace sotc_native
 
     void shadowDispHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        syncFrame(rdram);
+        if (g_palNativePreview)
+        {
+            g_ram = rdram;
+            // shadowReset opens the shadow pass and shadowDraw closes it.
+            // The game's debug branch sends visible volumes to layer 3.
+            if (ctx->pc != kPalShadowDisp || !word(kPalShadowPending) || word(kPalShadowDebug))
+            {
+                g_shadowDisp(rdram, ctx, runtime);
+                return;
+            }
+        }
+        syncFrame(rdram, runtime);
         const uint32_t chain = GPR_U32(ctx, 4), model = GPR_U32(ctx, 5);
         const bool skinnedShadow = GPR_U32(ctx, 10) != 0u;
         g_shadowDisp(rdram, ctx, runtime);
         HookTimer hookTimer;
         const bool shadows = native_renderer::tuning().shadows;
         static const bool idColours = std::getenv("SOTC_NATIVE_IDCOLOR") != nullptr;
+        if (g_palNativePreview && (!palComparisonSpan(chain, 0x40u) || !palComparisonSpan(model, 0x20u) ||
+                                   !palComparisonSpan(g_cameraContext, 0x80u)))
+            return;
         if (!shadows || idColours || !model || !g_cameraContext || ((word(chain) >> 28) & 7u) != 2u)
             return;
         const uint32_t ret = word(chain + 4u);
+        const uint32_t tag = word(model + 0x1Cu);
+        if (g_palNativePreview && !palComparisonSpan(tag, 0x10u))
+            return;
+        const uint32_t batchTag = word(tag), batch = word(tag + 4u), bytes = (batchTag & 0xFFFFu) * 16u;
+        if (g_palNativePreview && (((batchTag >> 28) & 7u) != 3u || !bytes || !palComparisonSpan(batch, bytes)))
+            return;
         static VuPalette palette;
         float m[16];
         if (skinnedShadow)
@@ -3208,16 +3471,17 @@ namespace sotc_native
         }
         else
         {
+            if (g_palNativePreview && (!palComparisonSpan(ret, 0x60u) || ((word(ret) >> 28) & 7u) != 6u))
+                return;
             if ((word(ret) & 0xFFFFu) != 5u) // one matrix: rigid
                 return;
             for (int i = 0; i < 16; ++i)
                 m[i] = real(ret + 16u + i * 4u);
         }
         const float d[3] = {real(chain + 16u + 12u), real(chain + 32u + 12u), real(chain + 48u + 12u)};
-        const uint32_t tag = word(model + 0x1Cu);
         static std::vector<Strip> strips;
         strips.clear();
-        readBatches(word(tag + 4u), (word(tag) & 0xFFFFu) * 16u, strips);
+        readBatches(batch, bytes, strips);
         auto toCamera = [&](const BatchVertex &v, float out[3])
         {
             if (!skinnedShadow)
@@ -3318,6 +3582,15 @@ namespace sotc_native
         state.shadow = amount;
         state.order = 7; // after the opaque world, before the transparent layers
         native_renderer::draw(mesh, projection, state);
+    }
+
+    void installPalShadowHook(PS2Runtime &runtime)
+    {
+        if (runtime.hasFunction(kPalShadowDisp))
+        {
+            g_shadowDisp = runtime.lookupFunction(kPalShadowDisp);
+            runtime.registerFunction(kPalShadowDisp, shadowDispHook);
+        }
     }
 
     // ---- Particles (ptclman*) ------------------------------------------------
@@ -4837,6 +5110,9 @@ bool installSotcPalNativePreview(PS2Runtime &runtime)
     samplePalViewport(runtime);
     g_palNativePreview = true;
     g_palPreviewFrameSubmitted = onSotcPalNativePreviewFrame;
+    installPalMeshHooks(runtime);
+    installPalFontHooks(runtime);
+    installPalShadowHook(runtime);
     g_gsReg = runtime.lookupFunction(kPalGsReg);
     runtime.registerFunction(kPalGsReg, palPreviewGsRegHook);
     g_texTransRequest = runtime.lookupFunction(kPalTexTransRequest);

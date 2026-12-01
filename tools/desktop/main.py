@@ -27,7 +27,7 @@ import threading
 from model import Library, SAVE_STATES_AVAILABLE, VERSION, assets_directory, atomic_json, program_directory
 from graphics import GRAPHICS_PROFILES, LEGACY_PROFILES, MENU_LANGUAGES, Graphics, WINDOW_RESOLUTIONS
 from gamepad import Gamepad
-from language import LANGUAGES, PREFERENCES, PROMPTS, activate, preferences, translate as tr
+from language import LANGUAGES, PAL_RENDERERS, PREFERENCES, PROMPTS, activate, preferences, translate as tr
 from launcher_audio import LauncherAudio
 from pipeline import CompilationError, PreparationProgress
 from texture_mods import TextureMods
@@ -409,7 +409,7 @@ class Launcher:
 
     def toggle_presentation(self, *_):
         enabled = not self.presentation_fullscreen
-        values = {**self.preferences, "launcher_fullscreen": enabled}
+        values = {**preferences(self.library.directory), "launcher_fullscreen": enabled}
         try:
             atomic_json(self.library.directory / PREFERENCES, values)
         except OSError as exc:
@@ -953,6 +953,16 @@ class Launcher:
         page.pack_start(label(tr("Escolha como jogar. As mudanças serão usadas na próxima abertura do jogo."),"muted",wrap=True),False,False,0)
         panel = box(spacing=16,classes=("panel","graphics-panel"))
         panel.pack_start(label(tr("Tela e proporção"), "panel-title"),False,False,0)
+        self.pal_renderer_row = box(spacing=6)
+        self.pal_renderer_row.pack_start(label(tr("Renderizador PAL"), "muted"), False, False, 0)
+        self.pal_renderer = style(Gtk.ComboBoxText(), "graphics-select")
+        for mode, name in zip(PAL_RENDERERS, ("GS · compatibilidade", "Nativo · experimental")):
+            self.pal_renderer.append(mode, tr(name))
+        self.pal_renderer.connect("changed", self.save_pal_renderer)
+        self.pal_renderer_row.pack_start(self.pal_renderer, False, False, 0)
+        self.pal_renderer_row.show_all()
+        self.pal_renderer_row.set_no_show_all(True)
+        panel.pack_start(self.pal_renderer_row, False, False, 0)
         self.fullscreen = style(Gtk.ComboBoxText(),"graphics-select")
         for text in (tr("Janela redimensionável"), tr("Tela cheia · resolução do monitor")):
             self.fullscreen.append_text(text)
@@ -1033,6 +1043,22 @@ class Launcher:
         except OSError as exc:
             self.error(tr("Não foi possível salvar a imagem"),str(exc))
 
+    def save_pal_renderer(self, combo):
+        if self.busy or self.process or getattr(self, "syncing_display", False) or not self.library.is_pal:
+            return
+        selected = combo.get_active_id()
+        if selected not in PAL_RENDERERS:
+            return
+        values = {**preferences(self.library.directory), "pal_renderer": selected}
+        try:
+            atomic_json(self.library.directory / PREFERENCES, values)
+        except OSError as exc:
+            self.refresh_graphics()
+            self.error(tr("Não foi possível salvar a imagem"), str(exc))
+        else:
+            self.preferences = values
+            self.refresh_graphics()
+
     def save_fps(self, checkbox):
         if self.busy or self.process or getattr(self, "syncing_display", False):
             return
@@ -1048,6 +1074,9 @@ class Launcher:
         self.syncing_display = True
         try:
             pal = self.library.is_pal
+            self.pal_renderer_row.set_visible(pal)
+            if pal:
+                self.pal_renderer.set_active_id(preferences(self.library.directory)["pal_renderer"])
             widescreen = "Widescreen 16:9 · indisponível no PAL" if pal else "Widescreen 16:9 · câmera ampliada"
             self.aspect.get_model()[WIDESCREEN_MODE] = [tr(widescreen), not pal]
             self.fullscreen.set_active(int(fullscreen))
@@ -1293,7 +1322,7 @@ class Launcher:
         if self.busy or self.process or self.controller_process:
             self.error(tr("Feche o jogo"), tr("Feche o jogo ou termine a preparação antes de aplicar."))
             return
-        values = {**self.preferences, "language": self.language_choice.get_active_id(),
+        values = {**preferences(self.library.directory), "language": self.language_choice.get_active_id(),
                   "button_prompts": self.prompts_choice.get_active_id(),
                   "infinite_health": self.health_choice.get_active(),
                   "infinite_grip": self.grip_choice.get_active(),
@@ -1728,7 +1757,13 @@ class Launcher:
                       "native_opengl": "[native] OpenGL renderer up" in log,
                       "gamecore": "GAMECORE entered" in log, "captures": len(captures)}
             reached_frame = "[exit] game frame " in log
-            renderer_ready = self.library.is_pal or (result["native_opengl"] and result["gamecore"])
+            if self.library.is_pal:
+                requested_native = "[launcher] pal_renderer=native" in log
+                result["pal_renderer"] = "native" if requested_native else "gs"
+                result["pal_native_presented"] = "[sotc:pal-native] presenting native PAL" in log
+                renderer_ready = result["pal_native_presented"] == requested_native
+            else:
+                renderer_ready = result["native_opengl"] and result["gamecore"]
             result["passed"] = reached_frame and renderer_ready and bool(captures)
             (directory / "report.json").write_text(json.dumps(result,indent=2)+"\n")
             self.failed |= not result["passed"]

@@ -23,9 +23,26 @@
       "format": "ini",
       "file": [{ "path": "{local}/ShadowOfTheColossusPC/player/celosia_settings.cfg" }],
       "new": { "fullscreen": "1", "screen": "0", "window_resolution": "0", "vsync": "1", "upscale_fsr": "0", "show_fps": "1", "volume": "10", "language": "0", "campaign_language": "1" }
+    },
+    {
+      "id": "launcher",
+      "format": "json",
+      "file": [{ "path": "{local}/ShadowOfTheColossusPC/launcher-preferences.json" }],
+      "new": { "pal_renderer": "\"gs\"" }
     }
   ],
   "settings": [
+    {
+      "id": "pal_renderer",
+      "label": "PAL renderer",
+      "help": "Choose the renderer for the PAL disc. Switch back to GS compatibility if the experimental native renderer has display issues.",
+      "in": "launcher",
+      "defaults": { "pal_renderer": "\"gs\"" },
+      "choices": [
+        { "label": "GS compatibility", "set": { "pal_renderer": "\"gs\"" } },
+        { "label": "Native (experimental)", "set": { "pal_renderer": "\"native\"" } }
+      ]
+    },
     {
       "id": "fullscreen",
       "label": "Display mode",

@@ -483,6 +483,16 @@ class Library:
         graphics.save_display(*graphics.display())
         environment = self.game_environment(test)
         selected_preferences = preferences(self.directory)
+        if boot.name == PAL_BOOT:
+            # Benchmark modes are selected directly on the runtime. Both normal
+            # PAL modes boot with GS and the original IOP services.
+            for name in ("SOTC_PAL_NATIVE_PREVIEW", "SOTC_PAL_NATIVE_COMPARE", "SOTC_PAL_NATIVE_SKIN_COMPARE",
+                         "PS2X_GS_NODRAW", "PS2X_MODULE_CAPTURE"):
+                environment.pop(name, None)
+            if not test:
+                environment.pop("PS2X_HIDDEN_WINDOW", None)
+            if selected_preferences["pal_renderer"] == "native":
+                environment.update(SOTC_PAL_NATIVE_PREVIEW="play", PS2X_GS_NODRAW="1")
         campaign_options = self.campaign_language_options()
         campaign_choice = self.campaign_language_choice(campaign_options, selected_preferences)
         campaign_language = self.campaign_language(selected_preferences, campaign_options)
@@ -508,14 +518,16 @@ class Library:
         if test:
             shots = self.directory / "game-test"
             shots.mkdir(exist_ok=True)
-            environment.update(PS2X_SNAPSHOT_DIR=str(shots), PS2X_SNAPSHOT_SECONDS="5",
-                               PS2X_EXIT_AT_FRAME="600")
+            environment.update(PS2X_SNAPSHOT_DIR=str(shots), PS2X_SNAPSHOT_SECONDS="5")
+            environment.setdefault("PS2X_EXIT_AT_FRAME", "600")
         with (self.directory / "last-game.log").open("w", encoding="utf-8", errors="backslashreplace") as output:
             print(f"[launcher] version={VERSION} disc={SERIAL_BY_BOOT[boot.name]} "
                   f"prompts={environment['SOTC_BUTTON_PROMPTS']} f1Language={graphics.menu_language()} "
                   f"campaignLanguage={campaign_language} launcherLanguage={selected_preferences['language']} "
                   f"campaignChoice={campaign_choice}",
                   file=output, flush=True)
+            if boot.name == PAL_BOOT:
+                print(f"[launcher] pal_renderer={selected_preferences['pal_renderer']}", file=output, flush=True)
             if gpu_status:
                 print(f"[gpu] {gpu_status}", file=output, flush=True)
             try:

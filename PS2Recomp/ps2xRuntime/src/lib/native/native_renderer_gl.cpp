@@ -293,6 +293,20 @@ void main()
 }
 )";
 
+#if defined(PS2X_NATIVE_GL_SHARED)
+    const char *kShadowVolumeVertex = R"(layout(location = 0) in vec3 aPos;
+uniform vec4 uClip[4];
+void main()
+{
+    vec4 c = uClip[0] * aPos.x + uClip[1] * aPos.y + uClip[2] * aPos.z + uClip[3];
+    gl_Position = vec4(c.x, c.y, c.w - 0.2, c.w);
+}
+)";
+    // CPU-expanded volume vertices have alpha 0x80. The general shader
+    // would discard none, and all colour channels are masked on this pass.
+    const char *kShadowVolumeFragment = "void main() {}";
+#endif
+
     // Full-screen passes: a triangle over the screen, uv 0..1 (y up).
     const char *kQuadVertex = R"(layout(location = 0) in vec2 aPos;
 uniform vec4 uQuad; // blur copy: scale, angle, offset (NDC); scale 0: plain
@@ -822,6 +836,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
     {
         GLuint mainProgram = 0, quadProgram = 0;
         GLuint skinProgram = 0; // the main program posing a skinned mesh's bind pose first (0: not built)
+        GLuint shadowVolumeProgram = 0;
+        GLint shadowClipLocation = -1;
 #if defined(__ANDROID__)
         bool hasDepthClamp = false;
         GLint shadowDepthLocation = -1;
@@ -1364,6 +1380,18 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
             if (!mainProgram || !quadProgram)
                 return false;
+#if defined(PS2X_NATIVE_GL_SHARED)
+            const char *palPreview = std::getenv("SOTC_PAL_NATIVE_PREVIEW");
+            if (palPreview && (std::strcmp(palPreview, "play") == 0 || std::strcmp(palPreview, "present") == 0 ||
+                               std::strcmp(palPreview, "compare") == 0))
+            {
+                shadowVolumeProgram = program(kShadowVolumeVertex, kShadowVolumeFragment, {"aPos"});
+                if (shadowVolumeProgram)
+                    shadowClipLocation = glGetUniformLocation(shadowVolumeProgram, "uClip");
+                if (shadowClipLocation >= 0)
+                    std::fprintf(stderr, "[native:gl] PAL stencil shader active\n");
+            }
+#endif
 #if defined(__ANDROID__)
             shadowDepthLocation = glGetUniformLocation(mainProgram, "uClampShadowDepth");
 #endif
@@ -2638,7 +2666,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 const bool skinned = mesh->second.skinned;
                 if (skinned && (!skinProgram || !d.state.skinPalette))
                     continue;
-                useProgram(skinned ? skinProgram : mainProgram);
+                const bool stencilOnly = shadowClipLocation >= 0 && d.state.shadowVolume && !skinned;
+                useProgram(stencilOnly ? shadowVolumeProgram : (skinned ? skinProgram : mainProgram));
 #if !defined(PS2X_NATIVE_VITA)
                 const float noAlphaTest[4] = {};
 #endif
@@ -2693,27 +2722,35 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                                               reinterpret_cast<const void *>(i == 4 ? offsetof(native_renderer::SkinVertex, bone) : offsetof(native_renderer::SkinVertex, weight)));
                     }
                 }
-                uniform4(uClip, d.clip, 4);
-                if (d.state.lit || d.state.fresnel) // read by the vertex program only then
+                if (stencilOnly)
+                    glUniform4fv(shadowClipLocation, 4, d.clip);
+                else
                 {
-                    uniform4(uDirections, d.state.light, 4);
-                    uniform4(uColours, d.state.light + 16, 4);
+                    uniform4(uClip, d.clip, 4);
+                    if (d.state.lit || d.state.fresnel) // read by the vertex program only then
+                    {
+                        uniform4(uDirections, d.state.light, 4);
+                        uniform4(uColours, d.state.light + 16, 4);
+                    }
                 }
                 if (d.state.shadowVolume)
                 {
                     if (backgroundOnly)
                         continue;
+                    if (!stencilOnly)
+                    {
 #if !defined(PS2X_NATIVE_VITA)
-                    uniform4(uAlphaTest, noAlphaTest, 1);
+                        uniform4(uAlphaTest, noAlphaTest, 1);
 #endif
+                        const float misc[4] = {0, 1, 0, 0}, none[4] = {0, 0, 0, 0};
+                        uniform4(uMisc, misc, 1);
+                        uniform4(uFogB, none, 1);
+                        uniform4(uFogC, none, 1);
+                        uniform4(uFogA, none, 1);
+                        uniform4(uFogColour, none, 1);
+                        uniform4(uDebug, none, 1);
+                    }
                     // The count where the faces pass the depth test: front +1, back -1.
-                    const float misc[4] = {0, 1, 0, 0}, none[4] = {0, 0, 0, 0};
-                    uniform4(uMisc, misc, 1);
-                    uniform4(uFogB, none, 1);
-                    uniform4(uFogC, none, 1);
-                    uniform4(uFogA, none, 1);
-                    uniform4(uFogColour, none, 1);
-                    uniform4(uDebug, none, 1);
                     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
 #if defined(PS2X_NATIVE_VITA)
                     // vitaGL bakes the colour mask into the fragment program's

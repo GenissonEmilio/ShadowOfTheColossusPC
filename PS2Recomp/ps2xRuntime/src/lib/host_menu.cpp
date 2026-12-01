@@ -126,6 +126,7 @@ namespace
             {"The native renderer adds an interpolated frame when the display has room. The game keeps its base frame rate.",
              "O renderizador nativo gera um quadro intermediário quando há tempo para exibi-lo. O jogo mantém a taxa de quadros base."},
             {"Requires native renderer", "Requer renderizador nativo"},
+            {"Change the PAL renderer in the launcher", "Altere o renderizador PAL no launcher"},
             {"Shows game frames and the video frame rate, including any generated frames.",
              "Mostra a taxa de quadros do jogo e a taxa de vídeo, incluindo quadros gerados."},
             {"Uses the current monitor's resolution in fullscreen. F11 also toggles this.",
@@ -342,9 +343,25 @@ namespace
         return i < static_cast<int>(rows.size()) ? rows[i] : -1;
     }
 
+#ifdef PS2X_DESKTOP_VIDEO
+    bool isPalRendererSwitch(int index)
+    {
+        static const bool palPlay = [] {
+            const char *mode = std::getenv("SOTC_PAL_NATIVE_PREVIEW");
+            return mode && std::strcmp(mode, "play") == 0;
+        }();
+        return palPlay && index >= 0 && !g_widescreenAvailable.load(std::memory_order_relaxed) &&
+               native_renderer::tuningItems()[index].toggle == &native_renderer::Tuning::showNative;
+    }
+#endif
+
     bool canChangeTuning(int index)
     {
 #ifdef PS2X_DESKTOP_VIDEO
+        // The PAL native path stops maintaining a drawable GS framebuffer
+        // after handoff. The launcher can choose either renderer at startup.
+        if (isPalRendererSwitch(index))
+            return false;
         if (native_renderer::shown())
             return true;
         if (index < 0)
@@ -378,6 +395,10 @@ namespace
     const char *rendererHelp(int i)
     {
         const int k = tuningIndex(i);
+#ifdef PS2X_DESKTOP_VIDEO
+        if (isPalRendererSwitch(k))
+            return T("Change the PAL renderer in the launcher");
+#endif
         if (!canChangeTuning(k))
             return T("Requires native renderer");
         if (k < 0)
@@ -396,9 +417,13 @@ namespace
 
     std::string rendererValue(int i, bool enabled)
     {
+        const int k = tuningIndex(i);
+#ifdef PS2X_DESKTOP_VIDEO
+        if (isPalRendererSwitch(k))
+            return T("Change the PAL renderer in the launcher");
+#endif
         if (!enabled)
             return T("Requires native renderer");
-        const int k = tuningIndex(i);
         if (k < 0)
             return "";
         const auto &item = native_renderer::tuningItems()[k];
