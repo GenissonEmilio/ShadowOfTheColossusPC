@@ -6,6 +6,9 @@ and a local recompiler. See the [PAL compatibility details](docs/PAL-SUPPORT.md)
 Built on [Celosia](https://github.com/HenryKun55/celosia) and
 [PS2Recomp](https://github.com/ran-j/PS2Recomp).
 
+## Donations or funding
+Donation to help with the project's development: [Donation](https://link.mercadopago.com.br/apoieodesenvolviment)
+
 ## Android mobile support
 
 The **Android ARM64 port** runs on Android 9 or later with
