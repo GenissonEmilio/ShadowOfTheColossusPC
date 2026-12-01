@@ -4,6 +4,21 @@ A análise parte da v1.2.9 (`1746b71`). A branch candidata traz para essa base
 os quatro commits do [PR #42][pr] e otimiza o avanço de ciclos no interpretador
 da VU1. As duas edições percorrem caminhos diferentes de renderização.
 
+## Etapa 4 da preparação
+
+O GAMECORE compila com `-O2`. O `last-prepare.log` separa captura, geração,
+compilação e link. Na linha `compile stage=gamecore`, `built` e `cached`
+indicam quantos objetos foram compilados e reaproveitados. Compare também
+`workers`, `optimization` e o fingerprint em `compile-inputs`.
+
+Objetos novos de um kit Clang verificado podem ser reaproveitados quando o
+mesmo kit muda de diretório ou o AppImage recebe outro ponto de montagem. O
+novo executável é ligado com o runtime da versão atual. Objetos antigos ainda
+funcionam com a chave original no mesmo caminho. A primeira preparação após
+mover um kit com objetos antigos pode precisar recompilar. Mudanças reais no
+compilador, nas bibliotecas usadas na compilação, nos headers ou no código
+gerado invalidam o cache correspondente.
+
 ## Evidência dos relatos
 
 | Edição e máquina | Observação nos logs | O que vale medir primeiro |

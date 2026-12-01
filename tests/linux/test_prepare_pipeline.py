@@ -342,7 +342,8 @@ class PreparePipelineTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "boot failed"):
                 pipeline.prepare(pipeline.data / "disc")
         self.assertEqual(pipeline.log.read_text(encoding="utf-8").splitlines()[-3:],
-                         ["child-before", "child-after", "[prepare] compile-inputs matches_package=False elapsed=2.00s"])
+                         ["child-before", "child-after",
+                          f"[prepare] compile-inputs matches_package=False fingerprint={'b' * 64} elapsed=2.00s"])
 
     def test_unexpected_verification_error_aborts_before_compilation(self):
         pipeline = self.pipeline

@@ -37,6 +37,7 @@ GENERATED_HEADER_PREFIX = ('#include <stdexcept>\n'
                            '#include "ps2_runtime.h"\n')
 GENERATED_HEADER_PREFIX_BYTES = GENERATED_HEADER_PREFIX.encode("ascii")
 LOCAL_GENERATED_HEADERS = {"ps2_recompiled_functions.h", "ps2_recompiled_stubs.h"}
+VIRTUAL_COMPILER_KIT = "/sotc-compiler"
 COMPILER_ENV_OVERRIDES = frozenset({
     "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "INCLUDE", "SDKROOT",
     "GCC_EXEC_PREFIX", "COMPILER_PATH", "GCC_SPECS", "CCC_OVERRIDE_OPTIONS", "CLANG_CONFIG_FILE",
@@ -383,6 +384,16 @@ def has_local_generated_headers(directory):
             and all(path.is_file() for path in headers))
 
 
+def kit_relative_argument(argument, kit_paths):
+    option = next((prefix for prefix in ("--sysroot=", "-B", "-I") if argument.startswith(prefix)), "")
+    path = argument[len(option):]
+    for root in kit_paths:
+        if path == root or path.startswith((root + "/", root + os.sep)):
+            suffix = path[len(root):].replace(os.sep, "/")
+            return option + VIRTUAL_COMPILER_KIT + suffix
+    return argument
+
+
 def object_cached(obj, stamp, expected, *, verify_object):
     try:
         if verify_object:
@@ -395,9 +406,9 @@ def object_cached(obj, stamp, expected, *, verify_object):
             return False
         record = stamp.read_text(encoding="ascii")
         if not verify_object:
-            return record == expected
+            return record in expected
         key, _, digest = record.partition("\n")
-        return (key == expected and len(digest) == 64 and file_sha256(obj) == digest)
+        return (key in expected and len(digest) == 64 and file_sha256(obj) == digest)
     except (OSError, UnicodeError):
         return False
 
@@ -492,7 +503,7 @@ class Pipeline:
             self.log_timing("compile-inputs", started, timings=timings, verified=False)
             return None
         self.log_timing("compile-inputs", started, timings=timings,
-                        matches_package=current == self.manifest["guest_compile_inputs"])
+                        matches_package=current == self.manifest["guest_compile_inputs"], fingerprint=current)
         return current
 
     def verify_guest_generator(self):
@@ -612,6 +623,7 @@ class Pipeline:
         flags.append("-DPS2X_VU1_TRUST_FPU=1")
         use_clang = self.use_clang
         environment = self.compiler_env()
+        portable_flags = None
         if shared:
             flags.append("-Werror=date-time")
             if use_clang:
@@ -622,20 +634,46 @@ class Pipeline:
                 precompiled = PrecompiledHeader(generated, cwd=compile_directory)
             compiler_environment = {name: environment.get(name) for name in
                                     ("PATH", "SystemRoot", "LC_ALL", "LC_CTYPE", "LANG", "TZ")}
+            host = tuple(sys.getwindowsversion()) if WINDOWS else os.confstr("CS_GNU_LIBC_VERSION")
             parameters = ("sotc-guest-object-v1", compile_inputs, flags, str(compile_directory),
-                          compiler_environment,
-                          tuple(sys.getwindowsversion()) if WINDOWS else os.confstr("CS_GNU_LIBC_VERSION"))
-            header_key = hashlib.sha256(json.dumps(parameters, sort_keys=True).encode())
+                          compiler_environment, host)
+            header_keys = [hashlib.sha256(json.dumps(parameters, sort_keys=True).encode())]
+            kit_paths = tuple(dict.fromkeys((str(self.bundle), self.bundle.as_posix())))
+            if (use_clang and local_headers and compile_inputs == self.manifest.get("guest_compile_inputs")
+                    and self.bundle.is_absolute() and all("=" not in path for path in kit_paths)):
+                # The kit's bytes have already been verified. Its mount or installation
+                # path is replaceable only when the object cannot embed that path.
+                mapping_roots = dict.fromkeys((str(self.bundle) + os.sep, self.bundle.as_posix() + "/"))
+                portable_flags = [*flags, *(f"-ffile-prefix-map={path}={VIRTUAL_COMPILER_KIT}/"
+                                           for path in mapping_roots)]
+                portable_arguments = [kit_relative_argument(argument, kit_paths) for argument in flags]
+                # The launcher and compiler_env can both prepend the same kit
+                # directory. Preserve the order and each external PATH entry.
+                kit_bin = os.path.normcase(os.path.normpath(tc / "bin"))
+                portable_environment = {**compiler_environment, "PATH": [
+                    None if os.path.normcase(os.path.normpath(entry)) == kit_bin else entry
+                    for entry in environment["PATH"].split(os.pathsep)
+                ]}
+                if WINDOWS:
+                    portable_environment["SystemRoot"] = next(
+                        (value for name, value in environment.items() if name.upper() == "SYSTEMROOT"), None)
+                parameters = ("sotc-guest-object-v2-relocatable-kit", compile_inputs, portable_arguments,
+                              str(compile_directory), portable_environment, host, VIRTUAL_COMPILER_KIT, len(kit_paths))
+                header_keys.insert(0, hashlib.sha256(json.dumps(parameters, sort_keys=True).encode()))
             for header in sorted(generated.rglob("*")):
                 if header.suffix != ".cpp" and header.is_file():
                     record = (header.relative_to(generated).as_posix(), file_sha256(header))
-                    header_key.update(json.dumps(record).encode() + b"\n")
+                    encoded = json.dumps(record).encode() + b"\n"
+                    for key in header_keys:
+                        key.update(encoded)
         else:
             objects = directory / "objects"
             objects.mkdir(exist_ok=True)
             header_key = hashlib.sha256(self.build_id.encode()+repr(flags).encode())
             for header in sorted(generated.glob("*.h")):
                 header_key.update(header.read_bytes())
+            header_keys = [header_key]
+        compile_flags = portable_flags or flags
         # A smaller unity batch lets memory-capped build/QA machines compile
         # the same generated code. Per-batch content keys also cover regrouping.
         try:
@@ -653,25 +691,27 @@ class Pipeline:
             if not shared:
                 unity.write_text(unity_text)
             obj = unity.with_suffix(".o")
-            key = header_key.copy()
+            keys = [header_key.copy() for header_key in header_keys]
             matching_prefix = False
             for position, source in enumerate(files):
                 content = source.read_bytes()
-                if shared:
-                    key.update(json.dumps((source.name, len(content))).encode() + b"\n")
-                else:
-                    key.update(source.name.encode())
-                key.update(content)
+                record = (json.dumps((source.name, len(content))).encode() + b"\n"
+                          if shared else source.name.encode())
+                for key in keys:
+                    key.update(record)
+                    key.update(content)
                 if position == 0 and precompiled is not None:
                     # Keep the first source's include order and leave special
                     # generated units with a different prefix on the usual path.
                     prefix = content[:len(GENERATED_HEADER_PREFIX) + 3].replace(b"\r\n", b"\n")
                     matching_prefix = prefix.startswith(GENERATED_HEADER_PREFIX_BYTES)
             if shared:
-                key.update(unity_text.encode())
-                key.update(GENERATED_HEADER_PREFIX_BYTES if matching_prefix else b"no-pch")
+                encoded = unity_text.encode()
+                for key in keys:
+                    key.update(encoded)
+                    key.update(GENERATED_HEADER_PREFIX_BYTES if matching_prefix else b"no-pch")
             stamp = obj.with_suffix(".key")
-            expected = key.hexdigest()
+            expected = tuple(key.hexdigest() for key in keys)
             cached = object_cached(obj, stamp, expected, verify_object=shared)
             if not cached:
                 # A failed compiler may truncate/replace the old object. Never
@@ -683,10 +723,10 @@ class Pipeline:
                     if shared:
                         target_obj.unlink(missing_ok=True)
                         write_cache_text(unity, unity_text)
-                    prefix_flags = precompiled.flags(self, flags, environment, use_clang) if matching_prefix else ()
+                    prefix_flags = precompiled.flags(self, compile_flags, environment, use_clang) if matching_prefix else ()
                     target = ["-c", unity, "-o", target_obj]
                     try:
-                        self.run([*flags, *prefix_flags, *target], cwd=compile_directory, env=environment)
+                        self.run([*compile_flags, *prefix_flags, *target], cwd=compile_directory, env=environment)
                     except subprocess.CalledProcessError:
                         if not shared and not prefix_flags:
                             raise
@@ -695,7 +735,8 @@ class Pipeline:
                         fallback = time.monotonic()
                         # Preserve compilation for time-dependent source without
                         # publishing a reusable object from the relaxed command.
-                        retry_flags = [flag for flag in flags if flag != "-Werror=date-time"] if shared else flags
+                        retry_flags = ([flag for flag in compile_flags if flag != "-Werror=date-time"]
+                                       if shared else compile_flags)
                         self.run([*retry_flags, *target], cwd=compile_directory, env=environment)
                         fallback_phase = "precompiled-header-fallback" if prefix_flags else "compile-uncached-fallback"
                         self.log_timing(fallback_phase, fallback, stage=directory.name)
@@ -705,9 +746,9 @@ class Pipeline:
                     if shared:
                         target_obj.replace(obj)
                         if reusable:
-                            write_cache_text(stamp, expected + "\n" + file_sha256(obj))
+                            write_cache_text(stamp, expected[0] + "\n" + file_sha256(obj))
                     else:
-                        stamp.write_text(expected)
+                        stamp.write_text(expected[0])
                 except Exception:
                     failed.set()
                     raise
@@ -757,7 +798,8 @@ class Pipeline:
                     report_batches(done, fresh, started)
         self.log_timing("compile", started, stage=directory.name, built=fresh,
                         cached=len(batches) - fresh, workers=workers,
-                        compiler=self.compiler, optimization="O0" if capture else "O2")
+                        compiler=self.compiler, optimization="O0" if capture else "O2",
+                        cache="relocatable" if portable_flags else "path-bound" if shared else "local")
         self.report_stage(step, tr("Montando o executável…"), len(batches) / (len(batches) + 1))
         executable = directory / executable_name("game")
         target = vu1_objects[0].parent / executable.name if vu1_objects else executable
