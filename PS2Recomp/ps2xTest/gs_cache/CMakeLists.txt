@@ -11,16 +11,23 @@ option(PS2_GS_CACHE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSan
 option(PS2_GS_CACHE_BUILD_MEMORY_TESTS "Build tests for the new shared cached-reader API" ON)
 
 find_package(Threads REQUIRED)
-add_library(ps2_gs_cache_backend_under_test STATIC
-    "${PS2_GS_RUNTIME_DIR}/src/lib/gs/gs_cpu_backend.cpp"
-    "${PS2_GS_RUNTIME_DIR}/src/lib/gs/gs_frontend.cpp"
-    "${PS2_GS_RUNTIME_DIR}/src/lib/gs/ps2_gs_memory.cpp"
-)
-target_include_directories(ps2_gs_cache_backend_under_test PUBLIC "${PS2_GS_RUNTIME_DIR}/include")
-target_compile_features(ps2_gs_cache_backend_under_test PUBLIC cxx_std_20)
-target_compile_definitions(ps2_gs_cache_backend_under_test PRIVATE PS2_RUNTIME_LOGS=0 AGRESSIVE_LOGS=0)
-target_link_libraries(ps2_gs_cache_backend_under_test PUBLIC Threads::Threads)
-set_target_properties(ps2_gs_cache_backend_under_test PROPERTIES CXX_EXTENSIONS OFF)
+if(TARGET ps2_runtime AND PS2_GS_RUNTIME_DIR STREQUAL PS2_GS_DEFAULT_RUNTIME_DIR
+        AND NOT PS2_GS_CACHE_SANITIZERS)
+    # The GS frontend uses the runtime's IOP, renderer, and movie services.
+    set(PS2_GS_CACHE_BACKEND ps2_runtime)
+else()
+    add_library(ps2_gs_cache_backend_under_test STATIC
+        "${PS2_GS_RUNTIME_DIR}/src/lib/gs/gs_cpu_backend.cpp"
+        "${PS2_GS_RUNTIME_DIR}/src/lib/gs/gs_frontend.cpp"
+        "${PS2_GS_RUNTIME_DIR}/src/lib/gs/ps2_gs_memory.cpp"
+    )
+    target_include_directories(ps2_gs_cache_backend_under_test PUBLIC "${PS2_GS_RUNTIME_DIR}/include")
+    target_compile_features(ps2_gs_cache_backend_under_test PUBLIC cxx_std_20)
+    target_compile_definitions(ps2_gs_cache_backend_under_test PRIVATE PS2_RUNTIME_LOGS=0 AGRESSIVE_LOGS=0)
+    target_link_libraries(ps2_gs_cache_backend_under_test PUBLIC Threads::Threads)
+    set_target_properties(ps2_gs_cache_backend_under_test PROPERTIES CXX_EXTENSIONS OFF)
+    set(PS2_GS_CACHE_BACKEND ps2_gs_cache_backend_under_test)
+endif()
 
 if(PS2_GS_CACHE_SANITIZERS)
     if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" OR MSVC)
@@ -33,7 +40,14 @@ endif()
 
 function(add_gs_cache_suite target source prefix)
     add_executable(${target} "${source}")
-    target_link_libraries(${target} PRIVATE ps2_gs_cache_backend_under_test)
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    target_link_libraries(${target} PRIVATE ${PS2_GS_CACHE_BACKEND} Threads::Threads)
+    if(PS2_GS_CACHE_BACKEND STREQUAL "ps2_runtime")
+        target_sources(${target} PRIVATE $<TARGET_OBJECTS:ps2_test_function_table>)
+        if(COMMAND ps2x_stage_ffmpeg_runtime_dlls)
+            ps2x_stage_ffmpeg_runtime_dlls(${target})
+        endif()
+    endif()
     set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
     foreach(test_name IN LISTS ARGN)
         add_test(NAME "gs_cache.${prefix}.${test_name}" COMMAND ${target} "${test_name}")
