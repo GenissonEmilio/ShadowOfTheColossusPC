@@ -1052,19 +1052,21 @@ void VU1Interpreter::catchUpXgkickSlow()
         const uint32_t source = powerOfTwo ? absolute & wrapMask : absolute % vuBytes;
         const uint32_t contiguous = vuBytes - source;
         uint32_t copyBytes = 16u;
-        if (contiguous >= 16u)
+        if (m_xgkick.cycleCredit >= 2u && contiguous >= 32u && m_xgkick.currentTagEnd >= qwordOffset + 32u)
         {
             // The scheduler calls us before a VU store can modify a future
             // qword. Consume only the cycles it has already granted, ending
             // at the next tag or VU memory wrap.
-            if (m_xgkick.currentTagEnd > qwordOffset + 16u && m_xgkick.cycleCredit >= 2u)
-            {
-                const uint32_t qwords = std::min({1u + m_xgkick.cycleCredit / 2u, contiguous / 16u,
-                                                  (m_xgkick.currentTagEnd - qwordOffset) / 16u});
-                copyBytes = qwords * 16u;
-                m_xgkick.cycleCredit -= (qwords - 1u) * 2u;
-            }
+            const uint32_t qwords = std::min({1u + m_xgkick.cycleCredit / 2u, contiguous / 16u,
+                                              (m_xgkick.currentTagEnd - qwordOffset) / 16u});
+            copyBytes = qwords * 16u;
+            m_xgkick.cycleCredit -= (qwords - 1u) * 2u;
             std::memcpy(m_xgkick.packet.data() + qwordOffset, m_activeVuData + source, copyBytes);
+        }
+        else if (contiguous >= 16u)
+        {
+            // Keep the common single-qword transfer inlined by the compiler.
+            std::memcpy(m_xgkick.packet.data() + qwordOffset, m_activeVuData + source, 16u);
         }
         else
         {
