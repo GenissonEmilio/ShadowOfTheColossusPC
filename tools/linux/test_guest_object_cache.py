@@ -58,6 +58,11 @@ def check_cache(program, scratch, runtime_header, libraries):
     (libraries / "empty.a").write_bytes(b"!<arch>\n")
     env = dict(os.environ, SOTC_BUILD_JOBS="1", SOTC_BUILD_CLANG="1", SOTC_BUILD_PCH="1",
                TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch))
+    # Windows CI already puts the original kit on PATH. Model two installs
+    # with the same inherited host PATH and a different bundled prefix.
+    original_bin = os.path.normcase(os.path.normpath(program / "compiler/toolchain/bin"))
+    env["PATH"] = os.pathsep.join(entry for entry in env.get("PATH", "").split(os.pathsep)
+                                 if os.path.normcase(os.path.normpath(entry)) != original_bin)
 
     def toolchain_env(kit):
         bin_dir = kit / "compiler/toolchain/bin"
@@ -77,10 +82,13 @@ def check_cache(program, scratch, runtime_header, libraries):
 
     def prepare(build_id, *, opt=True, clang=True, pch=True, cpp=0, shadow=False,
                 angle=False, fallback=False, date_macro=False, all_stages=False,
-                kit=program, data=profile, file_markers=False, expected_builds):
+                kit=program, data=profile, file_markers=False, legacy=False, expected_builds):
         # Generate a distinct kit identity without touching the relocated kit's
         # manifest. The cache code independently fingerprints its files on disk.
         kit_manifest = {**manifest, "build_id": build_id}
+        if legacy:
+            # An unexpected fingerprint keeps the v1 key and compile flags.
+            kit_manifest["guest_compile_inputs"] = "0" * 64
         if angle:
             # The manifest still advertises quoted headers, as if only the
             # recompiler had been replaced by a legacy build.
@@ -163,7 +171,7 @@ int main() {
         return subprocess.check_output([game], env=toolchain_env(kit), text=True, encoding="utf-8").splitlines()
 
     build_runtime(10)
-    first = prepare("fixture-a", expected_builds=1)
+    first = prepare("fixture-a", legacy=True, expected_builds=1)
     assert first[0] == "10 1 1", first
 
     build_runtime(20)
