@@ -2952,6 +2952,32 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         };
                         const uint32_t triangles = m.count / 3u;
                         const int meshKind = classify({m.alphaMin, m.alphaMax});
+#if !defined(__ANDROID__)
+                        const bool depthWritersOverwrite = d.state.blend == native_renderer::Blend::Opaque ||
+                            (d.state.blend == native_renderer::Blend::Normal && d.state.alphaReference >= 128u);
+                        if (!meshKind && triangles > 1u && depthWritersOverwrite && alphaBatching())
+                        {
+                            // A closer depth write can only remove earlier colour
+                            // that it completely overwrites. At AREF >= 128 the
+                            // normal blend's alpha is saturated for depth writers.
+                            // Final depth can therefore reject those earlier
+                            // fragments while colour still uses submission order.
+                            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+                            alphaTest[2] = 1.0f;
+                            uniform4(uAlphaTest, alphaTest, 1);
+                            drawMesh(m, firstVertex);
+                            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+                            glDepthMask(GL_FALSE);
+                            alphaTest[2] = 0.0f;
+                            uniform4(uAlphaTest, alphaTest, 1);
+                            drawMesh(m, firstVertex);
+                            glDepthMask(GL_TRUE);
+                            ++alphaRangeDraws;
+                            ++alphaDepthDraws;
+                            // Refractive/screen-copy draws never take this path.
+                            continue;
+                        }
+#endif
                         if (triangles)
                             bindMeshIndices(m);
 #if !defined(__ANDROID__)

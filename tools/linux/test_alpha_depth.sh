@@ -32,8 +32,9 @@ awk '
   {
     expected = 0
     if ($2 ~ /^disjoint-mixed-/) expected = 14
-    if ($2 ~ /^offscreen-mixed\//) expected = 16
+    if ($2 ~ /^(offscreen-mixed|disjoint-near-clip-fallback)\//) expected = 14
     if ($2 ~ /^overlap-after-batched-range\//) expected = 2
+    if ($2 ~ /^overlap-(saturated|opaque)-depth-writes\//) expected = 6
     saved = substr($NF, 7) - batched[$2]
     if (saved != expected) {
       printf "FAIL: %s saved %d GL draws, expected %d\n", $2, saved, expected
