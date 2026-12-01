@@ -654,6 +654,9 @@ class Pipeline:
                     None if os.path.normcase(os.path.normpath(entry)) == kit_bin else entry
                     for entry in environment["PATH"].split(os.pathsep)
                 ]}
+                if WINDOWS:
+                    portable_environment["SystemRoot"] = next(
+                        (value for name, value in environment.items() if name.upper() == "SYSTEMROOT"), None)
                 parameters = ("sotc-guest-object-v2-relocatable-kit", compile_inputs, portable_arguments,
                               str(compile_directory), portable_environment, host, VIRTUAL_COMPILER_KIT, len(kit_paths))
                 header_keys.insert(0, hashlib.sha256(json.dumps(parameters, sort_keys=True).encode()))
