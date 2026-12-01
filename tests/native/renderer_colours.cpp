@@ -22,21 +22,21 @@ namespace {
         using RGB = std::array<uint8_t, 3>;
         constexpr RGB red{255, 0, 0}, blue{0, 0, 255}, green{0, 255, 0};
 
-        auto appendQuad = [](std::vector<Vertex> &mesh, float left, float right, const RGB &rgb) {
-            const Vertex lowerLeft{left, -1, 0, 0, 0, 1, 0, 0, rgb[0], rgb[1], rgb[2], 128};
-            const Vertex lowerRight{right, -1, 0, 0, 0, 1, 0, 0, rgb[0], rgb[1], rgb[2], 128};
-            const Vertex upperRight{right, 1, 0, 0, 0, 1, 0, 0, rgb[0], rgb[1], rgb[2], 128};
-            const Vertex upperLeft{left, 1, 0, 0, 0, 1, 0, 0, rgb[0], rgb[1], rgb[2], 128};
+        auto appendQuad = [](std::vector<Vertex> &mesh, float left, float right, const RGB &rgb, uint8_t alpha) {
+            const Vertex lowerLeft{left, -1, 0, 0, 0, 1, 0, 0, rgb[0], rgb[1], rgb[2], alpha};
+            const Vertex lowerRight{right, -1, 0, 0, 0, 1, 0, 0, rgb[0], rgb[1], rgb[2], alpha};
+            const Vertex upperRight{right, 1, 0, 0, 0, 1, 0, 0, rgb[0], rgb[1], rgb[2], alpha};
+            const Vertex upperLeft{left, 1, 0, 0, 0, 1, 0, 0, rgb[0], rgb[1], rgb[2], alpha};
             mesh.insert(mesh.end(), {lowerLeft, lowerRight, upperRight, lowerLeft, upperRight, upperLeft});
         };
         std::vector<Vertex> stripes, nearPatch, farPatch;
         stripes.reserve(6u * side);
         for (uint32_t x = 0; x < side; ++x) {
             const float left = -1.0f + 2.0f * x / side;
-            appendQuad(stripes, left, left + 2.0f / side, (x & 1u) == 0u ? red : blue);
+            appendQuad(stripes, left, left + 2.0f / side, (x & 1u) == 0u ? red : blue, 64);
         }
-        appendQuad(nearPatch, -0.25f, 0.25f, green);
-        appendQuad(farPatch, -0.25f, 0.25f, red);
+        appendQuad(nearPatch, -0.25f, 0.25f, green, 64);
+        appendQuad(farPatch, -0.25f, 0.25f, red, 128);
         native_renderer::uploadMesh(3, stripes.data(), static_cast<uint32_t>(stripes.size()));
         native_renderer::uploadMesh(4, nearPatch.data(), static_cast<uint32_t>(nearPatch.size()));
         native_renderer::uploadMesh(5, farPatch.data(), static_cast<uint32_t>(farPatch.size()));
@@ -48,7 +48,8 @@ namespace {
         backgroundMatrix[0] = backgroundMatrix[5] = backgroundMatrix[15] = 0.5f;
         farMatrix[0] = farMatrix[5] = farMatrix[15] = 4.0f;
 
-        auto render = [&](bool fogEnabled, int fogSteps) {
+        auto render = [&](bool fogEnabled, int fogSteps, bool skyImage = true) {
+            native_renderer::tuning().skyImage = skyImage;
             native_renderer::beginFrame();
             native_renderer::Fog fog;
             fog.enabled = fogEnabled;
@@ -76,6 +77,12 @@ namespace {
                 return RGB{pixels[offset], pixels[offset + 1u], pixels[offset + 2u]};
             };
             check(pixel(side / 2u) == green, "backdrop leaves foreground depth testing intact");
+            const uint8_t foregroundAlpha = pixels[(side / 2u * side + side / 2u) * 4u + 3u];
+            check(foregroundAlpha >= 127 && foregroundAlpha <= 129,
+                  "backdrop does not mask subsequent foreground alpha writes");
+            if (fogEnabled && skyImage)
+                check(pixels[(side / 2u * side + 40u) * 4u + 3u] == 255,
+                      "backdrop retains the opaque alpha of the original seed pass");
             return std::array<RGB, 2>{pixel(40), pixel(41)};
         };
 
@@ -83,6 +90,7 @@ namespace {
         check(render(false, 0) == sharp, "layer 1 keeps its sharp colours with fog disabled");
         // Without fog slices the backdrop is visible before the distance-fog composite.
         check(render(true, 0) == sharp, "layer 1 keeps adjacent colours in the full-size backdrop");
+        check(render(true, 0, false) == std::array<RGB, 2>{}, "disabling the sky image still clears the backdrop");
         const auto fogged = render(true, 2);
         for (const auto &rgb : fogged)
             check(rgb[0] >= 126 && rgb[0] <= 129 && rgb[1] == 0 && rgb[2] >= 126 && rgb[2] <= 129,
