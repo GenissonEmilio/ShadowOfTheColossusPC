@@ -4,6 +4,7 @@
 #endif
 #include SOTC_NATIVE_TEST_SOURCE
 #include <array>
+#include <memory>
 
 extern const uint32_t g_ps2RecompiledFunctionTableBase = 0;
 extern const uint32_t g_ps2RecompiledFunctionTableEnd = 0x10000;
@@ -20,7 +21,9 @@ namespace {
     struct Draw { std::array<float,16> clip; native_renderer::DrawState state; };
     std::vector<Upload> uploads;
     std::vector<Draw> draws;
+    unsigned guestTextureRequests = 0;
     void noop(uint8_t *, R5900Context *, PS2Runtime *) {}
+    void countTextureRequest(uint8_t *, R5900Context *, PS2Runtime *) { ++guestTextureRequests; }
 }
 
 // Observe the public renderer boundary without creating a GPU or modifying
@@ -149,5 +152,195 @@ int main() {
               (draws.back().state.texture != 0) == textured, sprite.message);
     }
     check(spriteVerticesPreserved, "sprite expansion preserves vertex RGB, source alpha and fixed alpha");
+
+    // The guest stretches the draw buffer to scanout in 50 Hz mode. Sprite
+    // coordinates and fixed alpha still come from the original GS writes.
+    auto runtime = std::make_unique<PS2Runtime>();
+    auto paths = PS2Runtime::getIoPaths();
+    paths.elfPath = "SCES_533.26";
+    PS2Runtime::setIoPaths(paths);
+    g_palNativeCompare = true;
+    g_palNativePreview = true;
+    g_gsReg = noop;
+    g_requested = 0u;
+    put32(kPalCurrentLayer, 27u);
+    put32(kPalLayerCount, 32u);
+    constexpr uint32_t palTestHeader = 0xA000u, palTestSurface = 0xB000u;
+    put64(palTestSurface + 0x18u, (1ull << 6u) | (1ull << 15u));
+    check(surfaceLayer(palTestHeader, palTestSurface, false) == 22u,
+          "PAL layer 22 precedes the ordinary bit-15 effect layer");
+    put64(palTestSurface + 0x18u, (1ull << 6u) | (1ull << 14u));
+    check(surfaceLayer(palTestHeader, palTestSurface, false) == 1u,
+          "PAL background layer precedes layer 22");
+    g_palNativePreview = false;
+    put64(palTestSurface + 0x18u, (1ull << 6u) | (1ull << 15u));
+    check(surfaceLayer(palTestHeader, palTestSurface, false) == 18u,
+          "USA and the legacy comparison keep their original layer rules");
+    g_palNativePreview = true;
+    struct PalMode {
+        uint32_t videoMode, displayHeight, drawHeight, barHeight, fixedAlpha;
+        const char *viewportMessage;
+        const char *spriteMessage;
+    };
+    const PalMode palModes[] = {
+        {3u, 512u, 416u, 64u, 128u, "PAL 50 Hz uses 512×416 draw and 512×512 display",
+         "PAL 50 Hz bars preserve the guest's bounds and alpha across the display stretch"},
+        {2u, 448u, 448u, 45u, 64u, "PAL 60 Hz uses 512×448 for draw and display",
+         "PAL 60 Hz bars follow the guest's changed height and alpha"},
+    };
+    const auto gsVertex = [](uint32_t x, uint32_t y) {
+        return uint64_t(x * 16u) | (uint64_t(y * 16u) << 16) | 0xFFFFFFFF00000000ull;
+    };
+    const auto vertexY = [](const native_renderer::Vertex &a, const native_renderer::Vertex &b) {
+        return a.y < b.y;
+    };
+    for (const PalMode &mode : palModes) {
+        runtime->eeScheduler().setGsVideoMode(mode.videoMode);
+        put32(kPalDisplayWidth, 512u);
+        put32(kPalDisplayWidth + 4u, mode.displayHeight);
+        put32(kPalDrawWidth, 512u);
+        put32(kPalDrawWidth + 4u, mode.drawHeight);
+        samplePalViewport(*runtime);
+        check(runtime->eeScheduler().palVideoMode() == (mode.videoMode == 3u) &&
+              g_palViewport.width == 512u && g_palViewport.height == mode.displayHeight &&
+              g_palViewport.drawWidth == 512u && g_palViewport.drawHeight == mode.drawHeight,
+              mode.viewportMessage);
+
+        g_2d = {};
+        const auto writePal = [&](uint32_t address, uint64_t value) {
+            SET_GPR_U32(&ctx, 31, 0x01085900u);  // drawDemoBar register write
+            SET_GPR_U32(&ctx, 4, address);
+            SET_GPR_U64(&ctx, 5, value);
+            palPreviewGsRegHook(ram.data(), &ctx, runtime.get());
+        };
+        writePal(0x00u, 0x146u);
+        writePal(0x42u, (uint64_t(mode.fixedAlpha) << 32) | 0x64u);
+        writePal(0x01u, 0x3F80000080000000ull);
+        const uint32_t top = 2048u - mode.drawHeight / 2u, bottom = 2048u + mode.drawHeight / 2u;
+        writePal(0x04u, gsVertex(1792u, top));
+        writePal(0x04u, gsVertex(2304u, top + mode.barHeight));
+        writePal(0x04u, gsVertex(1792u, bottom - mode.barHeight));
+        writePal(0x04u, gsVertex(2304u, bottom));
+
+        const auto &vertices = g_2d.batch;
+        bool correctBounds = false;
+        if (vertices.size() == 12u) {
+            const auto topY = std::minmax_element(vertices.begin(), vertices.begin() + 6, vertexY);
+            const auto bottomY = std::minmax_element(vertices.begin() + 6, vertices.end(), vertexY);
+            const float inner = 1.0f - 2.0f * mode.barHeight / mode.drawHeight;
+            correctBounds = topY.second->y == 1.0f && std::fabs(topY.first->y - inner) < 1e-6f &&
+                            bottomY.first->y == -1.0f && std::fabs(bottomY.second->y + inner) < 1e-6f &&
+                            std::all_of(vertices.begin(), vertices.end(), [&](const native_renderer::Vertex &v) {
+                                return std::fabs(v.x) == 1.0f && v.r == 0u && v.g == 0u && v.b == 0u &&
+                                       v.a == mode.fixedAlpha;
+                            });
+        }
+        const size_t before = draws.size();
+        flush2D();
+        check(correctBounds && draws.size() == before + 1u && draws.back().state.screen &&
+              draws.back().state.order == 27u && draws.back().state.blend == Blend::Normal,
+              mode.spriteMessage);
+    }
+
+    constexpr uint32_t spriteResource = 0xC000u;
+    put32(spriteResource + 0x20u, textureHeader);
+    g_texTransRequest = countTextureRequest;
+    auto requestTexture = [&](uint32_t resource) {
+        SET_GPR_U32(&ctx, 4, resource);
+        palPreviewTexTransRequestHook(ram.data(), &ctx, runtime.get());
+    };
+    requestTexture(spriteResource);
+    check(g_requested == textureHeader, "PAL preview keeps the requested NTO2 texture");
+    requestTexture(PS2_RAM_SIZE - 0x20u);
+    check(g_requested == 0u, "PAL preview clears an out-of-range texture binding");
+    requestTexture(spriteResource);
+    check(guestTextureRequests == 3u, "PAL texture requests still reach the guest function");
+
+    auto drawPalSprite = [&](uint32_t caller, uint32_t layer, uint32_t prim) {
+        g_2d = {};
+        put32(kPalCurrentLayer, layer);
+        const auto write = [&](uint32_t reg, uint64_t value) {
+            SET_GPR_U32(&ctx, 31, caller);
+            SET_GPR_U32(&ctx, 4, reg);
+            SET_GPR_U64(&ctx, 5, value);
+            palPreviewGsRegHook(ram.data(), &ctx, runtime.get());
+        };
+        write(0x00u, prim);
+        write(0x01u, 0x3F80000080808080ull);
+        write(0x05u, gsVertex(1920u, 1920u));
+        write(0x05u, gsVertex(2176u, 2176u));
+        flush2D();
+    };
+    const size_t beforePalMenu = draws.size();
+    drawPalSprite(kPalPreviewUi[0].start + 4u, 25u, 0x116u);
+    check(draws.size() == beforePalMenu + 1u && draws.back().state.texture != 0u,
+          "PAL title sprite reuses the selected texture on the visible layer");
+    drawPalSprite(kPalPreviewUi[0].start + 4u, 12u, 0x116u);
+    check(draws.size() == beforePalMenu + 1u, "PAL preview leaves offscreen sprite layers to the GS");
+    drawPalSprite(kPalPreviewUi[1].start + 4u, 25u, 0x106u);
+    check(draws.size() == beforePalMenu + 2u && draws.back().state.texture == 0u,
+          "PAL title backdrop emits its original untextured sprite");
+
+    // Sample the guest's fog at the real VIF1 handoff. Inputs are synthetic.
+    const auto putFloat = [&](uint32_t at, float value) { std::memcpy(ram.data() + at, &value, sizeof(value)); };
+    putFloat(kPalFogFactors, 4.0f);
+    putFloat(kPalFogFactors + 4u, 12.0f);
+    putFloat(kPalFogFactors + 8u, 200.0f);
+    putFloat(kPalFogFactors + 12u, 40.0f);
+    putFloat(kPalFogFactors + 16u, 0.5f);
+    put32(kPalFogColour, 0x12340040u);
+    put32(kPalFogColour + 4u, 128u);
+    put32(kPalFogColour + 8u, 255u);
+    native_renderer::tuning().vertexFog = true;
+    native_renderer::tuning().vertexFogAmount = 1.0f;
+    g_fog = {};
+    g_modelDraws = 1u;
+    finishPalPreviewDrawsAtKick();
+    check(g_fog.vertexFog && g_fog.base + g_fog.scale / 4.0f == 200.0f &&
+          g_fog.base + g_fog.scale / 12.0f == 40.0f &&
+          g_fog.colour[0] == 64.0f / 255.0f && g_fog.colour[1] == 128.0f / 255.0f && g_fog.colour[2] == 1.0f,
+          "PAL VIF1 handoff samples guest fog endpoints and normalizes the RGB bytes");
+
+    constexpr uint32_t palCamera = 0xD000u;
+    g_cameraContext = palCamera;
+    putFloat(palCamera + 0x4C8u, 242.5f);
+    putFloat(palCamera + 0x4D8u, 834987.0f);
+    put32(kPalBloomParams, 350u);
+    put32(kPalBloomParams + 0x3Cu, 255u);
+    put32(kPalBloomParams + 0x40u, 192u);
+    put32(kPalBloomParams + 0x44u, 128u);
+    put32(kPalBloomParams + 0x98u, 118u);
+    put32(kPalBloomParams + 0xACu, 175u);
+    put32(kPalBloomParams + 0xB0u, 171u);
+    put32(kPalBloomParams + 0xB4u, 165u);
+    put32(kPalBloomParams + 0xB8u, 96u);
+    native_renderer::tuning().bloom = true;
+    native_renderer::tuning().bloomStrength = 1.0f;
+    SET_GPR_U32(&ctx, 31, kPalBloomBegin + 8u);
+    put32(kPalCurrentLayer, 19u);
+    palPreviewGsRegHook(ram.data(), &ctx, runtime.get());
+    check(!g_bloomRan, "PAL bloom waits for its layer 20 display list");
+    put32(kPalCurrentLayer, 20u);
+    palPreviewGsRegHook(ram.data(), &ctx, runtime.get());
+    finishPalPreviewDrawsAtKick();
+    check(g_palBloom.enabled && g_palBloom.order == 20u && g_palBloom.threshold == 350.0f &&
+          g_palBloom.zA == 242.5f && g_palBloom.zB == 834987.0f &&
+          g_palBloom.maskColor[0] == 1.0f && g_palBloom.maskColor[1] == 192.0f / 255.0f &&
+          g_palBloom.maskColor[2] == 128.0f / 255.0f && g_palBloom.color[0] == 175.0f / 128.0f &&
+          g_palBloom.color[1] == 171.0f / 128.0f && g_palBloom.color[2] == 165.0f / 128.0f &&
+          g_palBloom.color[3] == 96.0f / 128.0f && g_palBloom.temporal == 118.0f / 128.0f,
+          "PAL bloom uses the guest depth, mask, tint, strength and history at the VIF1 handoff");
+    put32(kPalBloomParams + 0x98u, 0u);
+    finishPalPreviewDrawsAtKick();
+    check(g_palBloom.enabled && g_palBloom.temporal == 0.0f, "PAL skips bloom history at zero temporal alpha");
+    native_renderer::tuning().bloom = false;
+    finishPalPreviewDrawsAtKick();
+    check(!g_palBloom.enabled, "PAL bloom respects the native effects setting");
+    native_renderer::tuning().bloom = true;
+    finishPalPreviewDrawsAtKick();
+    check(g_palBloom.enabled, "PAL bloom can be reenabled before the next frame");
+    ps2_stats::vif1Chains.fetch_add(1u, std::memory_order_relaxed);
+    syncFrame(ram.data(), runtime.get());
+    check(!g_bloomRan && !g_palBloom.enabled, "PAL bloom does not carry into a new frame without a guest pass");
     return failures ? 1 : 0;
 }

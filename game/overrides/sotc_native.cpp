@@ -26,6 +26,7 @@
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/desktop_input.h"
+#include "runtime/ee_scheduler.h"
 #include "runtime/native_tuning.h"
 #include "runtime/native_renderer.h"
 #include "runtime/save_state_archive.h"
@@ -59,6 +60,7 @@
 bool captureSotcSystemState(std::vector<uint8_t> &,std::string &);
 bool validateSotcSystemState(const std::vector<uint8_t> &,std::string &);
 bool restoreSotcSystemState(const std::vector<uint8_t> &,std::string &);
+void onSotcPalNativePreviewFrame(PS2Runtime &runtime);
 
 namespace sotc_native
 {
@@ -66,6 +68,8 @@ namespace sotc_native
     PS2Runtime::RecompiledFunction g_modelDisp = nullptr, g_getCameraContext = nullptr;
     bool g_palNativeCompare = false;
     bool g_palNativeSkinCompare = false;
+    bool g_palNativePreview = false;
+    void (*g_palPreviewFrameSubmitted)(PS2Runtime &) = nullptr;
     uint32_t g_cameraContext = 0;
     uint64_t g_frame = 0;
     uint64_t g_stateEpoch = 0;
@@ -85,6 +89,24 @@ namespace sotc_native
     };
 
     const uint8_t *g_ram = nullptr;
+
+    // SCES-53326 v1.00 SDK and MANAGER, verified against the PAL functions.
+    constexpr uint32_t kPalDisplayWidth = 0x0020EA10u;
+    constexpr uint32_t kPalDrawWidth = 0x0020EA18u;
+    constexpr uint32_t kPalLayerCount = 0x0020E4ECu, kPalCurrentLayer = 0x0020E4F4u;
+    constexpr uint32_t kPalFogFactors = 0x01223D64u, kPalFogColour = 0x0119533Cu;
+    constexpr uint32_t kPalZFog = 0x010A7828u, kPalZFogParams = 0x01195ECCu;
+    constexpr uint32_t kPalGsReg = 0x001C0928u, kPalTexTransRequest = 0x010A64C8u;
+    constexpr uint32_t kPalDrawFrontFog = 0x01085580u, kPalCinematicOverlaysEnd = 0x01085A78u;
+    constexpr uint32_t kPalBloomBegin = 0x010996F8u, kPalBloomEnd = 0x0109AF60u;
+    constexpr uint32_t kPalBloomParams = 0x01195AF4u, kUsaBloomParams = 0x0118C094u;
+
+    struct PalViewport
+    {
+        uint32_t width = 512u, height = 448u;
+        uint32_t drawWidth = 512u, drawHeight = 448u;
+    } g_palViewport;
+
     bool palComparisonSpan(uint32_t addr, uint32_t bytes)
     {
         const uint32_t segment = addr >> 29;
@@ -105,6 +127,19 @@ namespace sotc_native
         float v;
         std::memcpy(&v, g_ram + (addr & 0x1FFFFFCu), 4);
         return v;
+    }
+
+    void samplePalViewport(const PS2Runtime &runtime)
+    {
+        // The SDK exposes separate draw and display buffers. A display copy
+        // can stretch the drawing, so the GS coordinates remain in draw pixels.
+        const bool pal50Hz = runtime.eeScheduler().palVideoMode();
+        const auto dimension = [](uint32_t address, uint32_t fallback) {
+            const uint32_t value = word(address);
+            return value >= 64u && value <= 2048u ? value : fallback;
+        };
+        g_palViewport = {dimension(kPalDisplayWidth, 512u), dimension(kPalDisplayWidth + 4u, pal50Hz ? 512u : 448u),
+                         dimension(kPalDrawWidth, 512u), dimension(kPalDrawWidth + 4u, pal50Hz ? 416u : 448u)};
     }
 
     // A vertex as the batch gives it: model space, or bind pose with up to
@@ -1105,6 +1140,8 @@ namespace sotc_native
             return (bit(8) || fading) ? 13 : 12;
         if (bit(14))
             return 1;
+        if (g_palNativePreview && bit(6))
+            return 22;
         if (bit(15))
             return 18;
         if (bit(8) || fading)
@@ -1660,6 +1697,7 @@ namespace sotc_native
     }
 
     void flush2D();
+    void syncFrame(uint8_t *rdram, PS2Runtime *runtime = nullptr);
 
     // zFog (0x10ac0a8, layer 4): after the opaque world (layers 2-3) it
     // writes a fog amount into the frame's alpha by depth, in N + 1 slices
@@ -1678,39 +1716,44 @@ namespace sotc_native
     // 0x118c140 (alpha 0x118c14c). The native renderer does the same with
     // its own passes; the values are read when the chain ran.
     bool g_bloomRan = false;
+    native_renderer::Bloom g_palBloom;
 
-    native_renderer::Bloom bloomParams()
+    native_renderer::Bloom bloomParams(uint32_t params)
     {
         native_renderer::Bloom b;
         const native_renderer::Tuning &tune = native_renderer::tuning();
         b.enabled = g_cameraContext != 0 && tune.bloom;
         b.order = 20;
-        b.threshold = static_cast<float>(word(0x118C094u));
+        b.threshold = static_cast<float>(word(params));
         b.zA = real(g_cameraContext + 0x4A0u + 10u * 4u);
         b.zB = real(g_cameraContext + 0x4A0u + 14u * 4u);
         for (int i = 0; i < 3; ++i)
-            b.maskColor[i] = static_cast<float>(word(0x118C0D0u + i * 4u) & 0xFFu) / 255.0f;
+            b.maskColor[i] = static_cast<float>(word(params + 0x3Cu + i * 4u) & 0xFFu) / 255.0f;
         for (int i = 0; i < 3; ++i)
-            b.color[i] = static_cast<float>(word(0x118C140u + i * 4u) & 0xFFu) / 128.0f;
+            b.color[i] = static_cast<float>(word(params + 0xACu + i * 4u) & 0xFFu) / 128.0f;
         // The add is Cs x As + Cd, As the composite colour's alpha (the GS
         // chain: mask in 0x118c0d0, a lerp blur of 12 shifted copies by alpha
         // 0x40 / 0x20 / 0x10, the temporal lerp, then this add at full
         // strength; SOTC_BLOOM_SCALE overrides).
         const float scale = tune.bloomStrength;
-        b.color[3] = static_cast<float>(word(0x118C14Cu) & 0xFFu) / 128.0f * scale;
-        const uint32_t temporal = word(0x118C12Cu) & 0xFFu;
-        b.temporal = temporal ? static_cast<float>(temporal) / 128.0f : 1.0f;
+        b.color[3] = static_cast<float>(word(params + 0xB8u) & 0xFFu) / 128.0f * scale;
+        const uint32_t temporal = word(params + 0x98u) & 0xFFu;
+        // PAL bypasses the history blend when its temporal alpha is zero.
+        b.temporal = temporal || g_palNativePreview ? static_cast<float>(temporal) / 128.0f : 1.0f;
         return b;
     }
 
     void zFogHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         g_ram = rdram;
-        const int32_t slices = static_cast<int32_t>(word(0x118C46Cu));
-        const float width = real(0x118C470u), margin = real(0x118C474u), farDistance = real(0x118C480u);
+        if (g_palNativePreview)
+            syncFrame(rdram, runtime);
+        const uint32_t params = g_palNativePreview ? kPalZFogParams : 0x0118C46Cu;
+        const int32_t slices = static_cast<int32_t>(word(params));
+        const float width = real(params + 4u), margin = real(params + 8u), farDistance = real(params + 20u);
         static const bool log = std::getenv("SOTC_NATIVE_LOG") != nullptr;
         static uint64_t logged = 0;
-        if (log && g_frame >= logged + 300u)
+        if (!g_palNativePreview && log && g_frame >= logged + 300u)
         {
             logged = g_frame;
             std::fprintf(stderr, "[native-fog] frame %llu slices %d width %g margin %g far %g c478 %g c47c %g near %g\n", (unsigned long long)g_frame, slices, width, margin,
@@ -1728,8 +1771,39 @@ namespace sotc_native
         }
         // SOTC_SKIP_ZFOG=1 (debugging): the game's own zFog does not run.
         static const bool skip = std::getenv("SOTC_SKIP_ZFOG") != nullptr;
-        if (!skip)
+        if (g_palNativePreview || !skip)
             g_zFog(rdram, ctx, runtime);
+    }
+
+    void applyVertexFog(float nearD, float farD, float nearR, float farR, float k, uint32_t colour)
+    {
+        const native_renderer::Tuning &tune = native_renderer::tuning();
+        if (!tune.vertexFog || farD == nearD)
+            return;
+        static const float baseScale = std::getenv("SOTC_FOG_BASE_SCALE") ? static_cast<float>(std::atof(std::getenv("SOTC_FOG_BASE_SCALE"))) : 1.0f;
+        g_fog.vertexFog = true;
+        g_fog.scale = farD * nearD * (nearR - farR) / (farD - nearD);
+        // The camera packet carries two values for the microcode: F = factor1 + factor0 / w.
+        g_fog.base = ((farR - nearR) * (farD + nearD) / (farD - nearD) + farR + nearR) * k * baseScale;
+        const float amount = std::max(0.0f, tune.vertexFogAmount);
+        g_fog.base = 255.0f - (255.0f - g_fog.base) * amount;
+        g_fog.scale *= amount;
+        for (uint32_t i = 0; i < 3; ++i)
+            g_fog.colour[i] = static_cast<float>(word(colour + i * 4u) & 0xFFu) / 255.0f;
+    }
+
+    void finishPalPreviewDrawsAtKick()
+    {
+        refreshSkinnedDrawsAtKick();
+        if (!g_modelDraws || g_frame != ps2_stats::vif1Chains.load(std::memory_order_relaxed))
+            return;
+        // Capture the parameters belonging to this display list before the
+        // next scene or camera can update them for its own frame.
+        const uint32_t factors = kPalFogFactors;
+        applyVertexFog(real(factors), real(factors + 4u), real(factors + 8u),
+                       real(factors + 12u), real(factors + 16u), kPalFogColour);
+        if (g_bloomRan && palComparisonSpan(g_cameraContext, 0x4DCu))
+            g_palBloom = bloomParams(kPalBloomParams);
     }
 
     void endFrame()
@@ -1742,22 +1816,7 @@ namespace sotc_native
         // graphSetFogParam last set FOGCOL (0x118b8dc/e0/e4).
         {
             const float nearD = real(0x12147DCu), farD = real(0x12147E0u), nearR = real(0x12147E4u), farR = real(0x12147E8u), k = real(0x12147ECu);
-            const native_renderer::Tuning &tune = native_renderer::tuning();
-            if (tune.vertexFog && farD != nearD)
-            {
-                static const float baseScale = std::getenv("SOTC_FOG_BASE_SCALE") ? static_cast<float>(std::atof(std::getenv("SOTC_FOG_BASE_SCALE"))) : 1.0f;
-                g_fog.vertexFog = true;
-                g_fog.scale = farD * nearD * (nearR - farR) / (farD - nearD);
-                // The camera packet of every layer (0x1098e20) carries these
-                // two values for the microcode: F = factor1 + factor0 / w.
-                g_fog.base = ((farR - nearR) * (farD + nearD) / (farD - nearD) + farR + nearR) * k * baseScale;
-                // The tuning's amount scales the fog's share: F' = 255 - (255 - F) x amount.
-                const float amount = std::max(0.0f, tune.vertexFogAmount);
-                g_fog.base = 255.0f - (255.0f - g_fog.base) * amount;
-                g_fog.scale *= amount;
-                for (int i = 0; i < 3; ++i)
-                    g_fog.colour[i] = static_cast<float>(word(0x118B8DCu + i * 4u) & 0xFFu) / 255.0f;
-            }
+            applyVertexFog(nearD, farD, nearR, farR, k, 0x0118B8DCu);
             static const bool log = std::getenv("SOTC_NATIVE_LOG") != nullptr;
             static uint64_t logged = 0;
             if (log && g_frame >= logged + 300u)
@@ -1835,7 +1894,7 @@ namespace sotc_native
         g_fog = native_renderer::Fog{};
         // Without 3D this frame (loading, menus over black) the bloom mask would
         // take the empty screen for sky and glow all over it.
-        native_renderer::setBloom(g_bloomRan && g_modelDraws ? bloomParams() : native_renderer::Bloom{});
+        native_renderer::setBloom(g_bloomRan && g_modelDraws ? bloomParams(kUsaBloomParams) : native_renderer::Bloom{});
         g_modelDraws = 0;
         g_bloomRan = false;
         // Drawn larger than the PS2's 512 x 448 (F10 / SOTC_RENDER_SCALE): the
@@ -1986,7 +2045,7 @@ namespace sotc_native
 #endif
 
     // A frame of the game ends when the display list goes to the VIF1.
-    void syncFrame(uint8_t *rdram)
+    void syncFrame(uint8_t *rdram, PS2Runtime *runtime)
     {
         g_ram = rdram;
 
@@ -1995,9 +2054,24 @@ namespace sotc_native
         {
             if (g_palNativeCompare)
             {
+                if (g_palNativePreview)
+                    flush2D();
                 if (g_frameDraws != 0u)
                 {
-                    native_renderer::endFrame(512u, 448u);
+                    if (g_palNativePreview)
+                    {
+                        const float scale = std::clamp(native_renderer::tuning().renderScale, 0.5f, 4.0f);
+                        const auto width = static_cast<uint32_t>(g_palViewport.width * scale + 0.5f);
+                        const auto height = static_cast<uint32_t>(g_palViewport.height * scale + 0.5f);
+                        native_renderer::setFog(g_fog);
+                        native_renderer::setBloom(g_palBloom);
+                        native_renderer::endFrame(width, height);
+                        if (runtime && g_modelDraws != 0u && g_palPreviewFrameSubmitted)
+                            g_palPreviewFrameSubmitted(*runtime);
+                        frameLog();
+                    }
+                    else
+                        native_renderer::endFrame(512u, 448u);
                     if (std::getenv("SOTC_NATIVE_LOG") && g_frame % 60u == 0u)
                         std::fprintf(stderr, "[sotc:pal-native] frame %llu, %u draws, %llu CPU skin passes\n",
                                      static_cast<unsigned long long>(g_frame), g_frameDraws,
@@ -2005,6 +2079,14 @@ namespace sotc_native
                 }
                 clearPendingSkin();
                 native_renderer::beginFrame();
+                if (g_palNativePreview)
+                {
+                    g_fog = {};
+                    g_palBloom = {};
+                    g_bloomRan = false;
+                    if (runtime)
+                        samplePalViewport(*runtime);
+                }
                 g_frame = frame;
                 g_frameDraws = g_modelDraws = 0u;
                 g_skinnedDraws = 0u;
@@ -2078,6 +2160,10 @@ namespace sotc_native
         {0x0114FD00u, 0x01150278u}, // spriteDraw*, windowPrintf (windows)
         {0x01155B98u, 0x01155ED8u}, // windowSpriteNoTex, windowSprite
     };
+    constexpr Range kPalPreviewUi[] = {
+        {0x0109D918u, 0x010A06C8u}, // spriteDrawSpriteTexNoSet through spriteDrawSpriteST2
+        {0x01412D58u, 0x01412EC0u}, // titlemenu and title_options backdrop
+    };
 
     std::vector<uint32_t> g_layers; // active SDK pushes, excluding the root layer
     bool syncLayersFromSdk(const uint8_t *rdram, std::string *error = nullptr)
@@ -2143,7 +2229,8 @@ namespace sotc_native
         // Blending with A = B and D = Cd leaves the frame as it was ((Cs - Cs) x C + Cd).
         const uint64_t blendBits = a.batchAlpha & 0xFFu;
         const bool unchanged = (a.batchPrim & 0x40u) && (blendBits & 3u) == ((blendBits >> 2) & 3u) && ((blendBits >> 6) & 3u) == 1u;
-        if (idColours || unchanged)
+        const bool textured = (a.batchPrim & 0x10u) != 0u;
+        if (idColours || unchanged || (g_palNativePreview && textured && !a.batchHeader))
         {
             a.batch.clear();
             a.batchKey = ~0ull;
@@ -2155,7 +2242,7 @@ namespace sotc_native
         state.screen = true;
         state.screenCopy = a.batchHeader == kScreenCopy && (a.batchPrim & 0x10u);
         state.previousFrame = a.batchHeader == kPreviousFrame && (a.batchPrim & 0x10u);
-        state.texture = (a.batchPrim & 0x10u) && !state.screenCopy && !state.previousFrame ? texture(a.batchHeader) : 0;
+        state.texture = textured && !state.screenCopy && !state.previousFrame ? texture(a.batchHeader) : 0;
         // SOTC_LOG_2D_ALPHA=1: the distinct ALPHA / PRIM pairs of the 2D draws.
         static const bool logAlpha = std::getenv("SOTC_LOG_2D_ALPHA") != nullptr;
         if (logAlpha)
@@ -2173,8 +2260,13 @@ namespace sotc_native
         // (x w, y w, w) -> clip (x w, y w, -, w): the backends take depth from w.
         static const float fromDepth[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0};
         state.screenDepthTest = state.screenCopy || (a.batchKey & kPacketDepthBatch);
-        native_renderer::draw(mesh, state.screenDepthTest ? fromDepth : identity, state);
-        ++g_frameDraws;
+        // PAL preview captures resource-backed sprites. Until a texture is
+        // available, leave its quad out of the frame.
+        if (!g_palNativePreview || !textured || state.texture || state.screenCopy || state.previousFrame)
+        {
+            native_renderer::draw(mesh, state.screenDepthTest ? fromDepth : identity, state);
+            ++g_frameDraws;
+        }
         a.batch.clear();
         a.batchKey = ~0ull;
     }
@@ -2227,8 +2319,10 @@ namespace sotc_native
     {
         Assembler &a = g_2d;
         native_renderer::Vertex o{};
-        o.x = ((static_cast<float>(xyz & 0xFFFFu) / 16.0f) - 2048.0f) / 256.0f;
-        o.y = -((static_cast<float>((xyz >> 16) & 0xFFFFu) / 16.0f) - 2048.0f) / 224.0f;
+        const float halfWidth = g_palNativePreview ? g_palViewport.drawWidth * 0.5f : 256.0f;
+        const float halfHeight = g_palNativePreview ? g_palViewport.drawHeight * 0.5f : 224.0f;
+        o.x = ((static_cast<float>(xyz & 0xFFFFu) / 16.0f) - 2048.0f) / halfWidth;
+        o.y = -((static_cast<float>((xyz >> 16) & 0xFFFFu) / 16.0f) - 2048.0f) / halfHeight;
         o.nz = 1.0f;
         if (a.header == kScreenCopy)
         {
@@ -2396,6 +2490,30 @@ namespace sotc_native
     void feed2D(uint32_t reg, uint64_t value)
     {
         feed2DAtLayer(reg, value, currentLayer(25u), 0u);
+    }
+
+    void palPreviewGsRegHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t caller = GPR_U32(ctx, 31);
+        // drawFrontFog, fadeScreen and drawDemoBar build their original
+        // untextured sprites, including the game-selected bar height and FIX.
+        const bool overlay = caller >= kPalDrawFrontFog && caller < kPalCinematicOverlaysEnd;
+        const bool bloom = caller >= kPalBloomBegin && caller < kPalBloomEnd;
+        const bool ui = std::ranges::any_of(kPalPreviewUi, [caller](Range range) {
+            return caller >= range.start && caller < range.end;
+        });
+        if (overlay || bloom || ui)
+        {
+            syncFrame(rdram, runtime);
+            const uint32_t layer = word(kPalCurrentLayer);
+            if (bloom && layer == 20u)
+                g_bloomRan = true;
+            // Title/menu sprites live in the visible 2D layers. A shared
+            // sprite helper can also be used while drawing to other targets.
+            if (layer < word(kPalLayerCount) && (overlay || (ui && layer >= 25u)))
+                feed2DAtLayer(GPR_U32(ctx, 4) & 0xFFu, GPR_U64(ctx, 5), layer, 0u);
+        }
+        g_gsReg(rdram, ctx, runtime);
     }
 
     void feedGlPacket(uint32_t start, uint32_t end, uint32_t layer)
@@ -2845,6 +2963,25 @@ namespace sotc_native
         g_ram = rdram;
         const uint32_t resource = GPR_U32(ctx, 4);
         g_requested = resource ? word(resource + 0x20u) : 0u;
+        g_texTransRequest(rdram, ctx, runtime);
+    }
+
+    void palPreviewTexTransRequestHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        g_ram = rdram;
+        g_requested = 0u;
+        const uint32_t resource = GPR_U32(ctx, 4);
+        if (palComparisonSpan(resource, 0x24u))
+        {
+            const uint32_t header = word(resource + 0x20u);
+            if (palComparisonSpan(header, 0x20u) && word(header) == 0x324F544Eu) // NTO2
+            {
+                const uint32_t format = word(header + 0x1Cu), psm = format & 0x3Fu;
+                if ((psm == 0u || psm == 0x13u || psm == 0x14u) &&
+                    ((format >> 16) & 0xFu) <= 10u && ((format >> 20) & 0xFu) <= 10u)
+                    g_requested = header;
+            }
+        }
         g_texTransRequest(rdram, ctx, runtime);
     }
 
@@ -3976,7 +4113,7 @@ namespace sotc_native
 
     void modelDispHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        syncFrame(rdram);
+        syncFrame(rdram, runtime);
         static const ModelDispEnv env;
         const uint32_t instance = GPR_U32(ctx, 4), matrix = GPR_U32(ctx, 5);
         if (g_palNativeCompare && (!palComparisonSpan(instance, 0x258u) || !palComparisonSpan(matrix, 64u)))
@@ -4220,7 +4357,7 @@ namespace sotc_native
                 strips.clear();
                 readBatches(data, size, strips);
                 const bool hasSkin = skinned(strips);
-                if (g_palNativeCompare && (hasSkin ? !g_palNativeSkinCompare : twoPasses))
+                if (g_palNativeCompare && (hasSkin ? !g_palNativeSkinCompare : twoPasses && !g_palNativePreview))
                     continue;
                 if (hasSkin && lit(strips))
                     g_litPackets.insert(id);
@@ -4649,6 +4786,25 @@ namespace sotc_native {
     }
     bool validateNativeState(PS2Runtime &r,const std::vector<uint8_t> &b,std::string &e) { return decodeNativeState(r,b,false,e); }
     bool restoreNativeState(PS2Runtime &r,const std::vector<uint8_t> &b,std::string &e) { return decodeNativeState(r,b,true,e); }
+
+    bool installPalModelHooks(PS2Runtime &runtime, bool skin)
+    {
+        // SCES-53326 GAMECORE. The PAL model uses the same packet and part
+        // records and calls the PAL camera getter before building its GS lists.
+        constexpr uint32_t modelDisp = 0x01092470u, cameraContext = 0x0108A810u;
+        if (!runtime.hasFunction(modelDisp) || !runtime.hasFunction(cameraContext) || !native_renderer::available())
+            return false;
+        const auto model = runtime.lookupFunction(modelDisp);
+        if (model == modelDispHook)
+            return false;
+        g_palNativeCompare = true;
+        g_palNativeSkinCompare = skin;
+        g_modelDisp = model;
+        g_getCameraContext = runtime.lookupFunction(cameraContext);
+        runtime.registerFunction(modelDisp, modelDispHook);
+        runtime.registerFunction(cameraContext, getCameraContextHook);
+        return true;
+    }
 }
 
 void installSotcPalNativeComparison(PS2Runtime &runtime)
@@ -4660,22 +4816,35 @@ void installSotcPalNativeComparison(PS2Runtime &runtime)
         std::getenv("PS2X_MODULE_CAPTURE") || GS::skipRaster())
         return;
 
-    // SCES-53326 GAMECORE. The PAL model uses the same packet and part
-    // records and calls the PAL camera getter before building its GS lists.
-    constexpr uint32_t modelDisp = 0x01092470u, cameraContext = 0x0108A810u;
-    if (!runtime.hasFunction(modelDisp) || !runtime.hasFunction(cameraContext) || !native_renderer::available())
-        return;
-    g_palNativeCompare = true;
     const char *skin = std::getenv("SOTC_PAL_NATIVE_SKIN_COMPARE");
-    g_palNativeSkinCompare = skin && std::strcmp(skin, "1") == 0;
-    g_modelDisp = runtime.lookupFunction(modelDisp);
-    g_getCameraContext = runtime.lookupFunction(cameraContext);
-    runtime.registerFunction(modelDisp, modelDispHook);
-    runtime.registerFunction(cameraContext, getCameraContextHook);
+    if (!installPalModelHooks(runtime, skin && std::strcmp(skin, "1") == 0))
+        return;
     native_renderer::setShown(false);
     if (g_palNativeSkinCompare)
         ps2_stats::kickHook = refreshSkinnedDrawsAtKick;
     std::cerr << "[sotc:pal-native] " << (g_palNativeSkinCompare ? "CPU skin comparison enabled\n" : "static model comparison enabled\n");
+}
+
+bool installSotcPalNativePreview(PS2Runtime &runtime)
+{
+    using namespace sotc_native;
+    if (std::getenv("PS2X_MODULE_CAPTURE") || GS::skipRaster() ||
+        !runtime.hasFunction(kPalGsReg) || !runtime.hasFunction(kPalTexTransRequest) || !runtime.hasFunction(kPalZFog) ||
+        !installPalModelHooks(runtime, true))
+        return false;
+
+    g_ram = runtime.memory().getRDRAM();
+    samplePalViewport(runtime);
+    g_palNativePreview = true;
+    g_palPreviewFrameSubmitted = onSotcPalNativePreviewFrame;
+    g_gsReg = runtime.lookupFunction(kPalGsReg);
+    runtime.registerFunction(kPalGsReg, palPreviewGsRegHook);
+    g_texTransRequest = runtime.lookupFunction(kPalTexTransRequest);
+    runtime.registerFunction(kPalTexTransRequest, palPreviewTexTransRequestHook);
+    g_zFog = runtime.lookupFunction(kPalZFog);
+    runtime.registerFunction(kPalZFog, zFogHook);
+    ps2_stats::kickHook = finishPalPreviewDrawsAtKick;
+    return true;
 }
 
 void installSotcNative(PS2Runtime &runtime)

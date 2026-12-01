@@ -10,6 +10,12 @@
 #include <vector>
 
 void installSotcPalNativeComparison(PS2Runtime &) {}
+static unsigned previewCalls = 0;
+bool installSotcPalNativePreview(PS2Runtime &)
+{
+    ++previewCalls;
+    return true;
+}
 
 namespace
 {
@@ -20,6 +26,16 @@ namespace
 
     unsigned originalCalls = 0;
 
+    void setTestEnvironment(const char *name, const char *value)
+    {
+#ifdef _WIN32
+        const int result = _putenv_s(name, value ? value : "");
+#else
+        const int result = value ? setenv(name, value, 1) : unsetenv(name);
+#endif
+        assert(result == 0);
+    }
+
     void original(uint8_t *, R5900Context *ctx, PS2Runtime *)
     {
         ++originalCalls;
@@ -29,14 +45,8 @@ namespace
 
     void check(PS2Runtime &runtime, const char *language, bool capture, uint32_t expectedLanguage)
     {
-        if (language)
-            assert(setenv("SOTC_CAMPAIGN_PAL_LANGUAGE", language, 1) == 0);
-        else
-            assert(unsetenv("SOTC_CAMPAIGN_PAL_LANGUAGE") == 0);
-        if (capture)
-            assert(setenv("PS2X_MODULE_CAPTURE", "1", 1) == 0);
-        else
-            assert(unsetenv("PS2X_MODULE_CAPTURE") == 0);
+        setTestEnvironment("SOTC_CAMPAIGN_PAL_LANGUAGE", language);
+        setTestEnvironment("PS2X_MODULE_CAPTURE", capture ? "1" : nullptr);
 
         std::vector<uint8_t> ram(PS2_RAM_SIZE, 0x9A);
         R5900Context ctx{};
@@ -53,6 +63,29 @@ namespace
         assert(words[0] == 0x9A9A9A9Au && words[3] == 0x9A9A9A9Au);
         assert(words[1] == (expectedLanguage ? 1u : 0x9A9A9A9Au));
         assert(words[2] == (expectedLanguage ? expectedLanguage : 0x9A9A9A9Au));
+    }
+
+    void checkPreview(PS2Runtime &runtime, const char *mode, bool capture, bool noDraw, bool hidden, bool expected)
+    {
+        setTestEnvironment("SOTC_PAL_NATIVE_PREVIEW", mode);
+        setTestEnvironment("PS2X_MODULE_CAPTURE", capture ? "1" : nullptr);
+        setTestEnvironment("PS2X_GS_NODRAW", noDraw ? "1" : nullptr);
+        setTestEnvironment("PS2X_HIDDEN_WINDOW", hidden ? "1" : nullptr);
+
+        assert(runtime.registerFunction(kGamecoreEntry, original));
+        ps2_game_overrides::applyMatching(runtime, "SCES_533.26", 0x00100010u, 0x5DC13BBCu, true);
+        const auto entries = runtime.lookupFunction(kGamecoreEntry);
+        assert(entries && entries != original);
+        std::vector<uint8_t> ram(PS2_RAM_SIZE);
+        R5900Context ctx{};
+        SET_GPR_U32(&ctx, 31, kBootReturn);
+        const auto before = previewCalls;
+        const auto originalBefore = originalCalls;
+        entries(ram.data(), &ctx, &runtime);
+        entries(ram.data(), &ctx, &runtime);
+        assert(previewCalls == before + expected);
+        assert(originalCalls == originalBefore + 2);
+        assert(ctx.pc == kBootReturn);
     }
 }
 
@@ -75,4 +108,12 @@ int main()
     check(*runtime, "es", false, 3);
     check(*runtime, "de", false, 4);
     check(*runtime, "it", false, 5);
+
+    checkPreview(*runtime, nullptr, false, false, false, false);
+    checkPreview(*runtime, "invalid", false, false, true, false);
+    checkPreview(*runtime, "compare", true, false, true, false);
+    checkPreview(*runtime, "compare", false, false, true, true);
+    checkPreview(*runtime, "present", false, false, true, false);
+    checkPreview(*runtime, "present", false, true, false, false);
+    checkPreview(*runtime, "present", false, true, true, true);
 }
