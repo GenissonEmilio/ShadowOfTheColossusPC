@@ -58,7 +58,7 @@ if(PS2_GS_CACHE_BUILD_MEMORY_TESTS)
         alias_lanes physical_tag_aliases)
 
     add_executable(ps2_gs_writeback_tests gs_writeback_tests.cpp "${PS2_GS_RUNTIME_DIR}/src/lib/gs/ps2_gs_memory.cpp")
-    target_include_directories(ps2_gs_writeback_tests PRIVATE "${PS2_GS_RUNTIME_DIR}/include")
+    target_include_directories(ps2_gs_writeback_tests PRIVATE "${PS2_GS_RUNTIME_DIR}/include" "${PS2_GS_RUNTIME_DIR}/src/lib/gs")
     target_compile_features(ps2_gs_writeback_tests PRIVATE cxx_std_20)
     set_target_properties(ps2_gs_writeback_tests PROPERTIES CXX_EXTENSIONS OFF)
     foreach(format ct32 ct24 ct16 ct16s)

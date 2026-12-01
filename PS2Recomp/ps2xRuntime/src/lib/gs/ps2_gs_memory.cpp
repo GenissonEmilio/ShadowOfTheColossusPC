@@ -1,6 +1,6 @@
 #include <array>
 
-#include "runtime/gs/ps2_gs_memory.h"
+#include "gs_writeback.h"
 
 namespace GSMem
 {

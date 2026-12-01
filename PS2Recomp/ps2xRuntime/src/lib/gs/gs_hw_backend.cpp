@@ -1,7 +1,7 @@
 #include "runtime/gs/gs_hw_backend.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/gs/gs_direct_frame.h"
-#include "runtime/gs/ps2_gs_memory.h"
+#include "gs_writeback.h"
 #include "runtime/host_menu.h"
 #include "runtime/ps2_stats.h"
 #include "runtime/ps2_pal_profile.h"
