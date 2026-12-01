@@ -4,6 +4,7 @@
 #include "runtime/ee_scheduler.h"
 #include "runtime/native_renderer.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -15,7 +16,12 @@ void installSotcPalNativeComparison(PS2Runtime &runtime);
 bool installSotcPalNativePreview(PS2Runtime &runtime);
 
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
-namespace ps2_stubs { bool mpegPlaybackActive(); }
+namespace ps2_stubs
+{
+    bool mpegPlaybackActive();
+    void notifyMpegCdStreamStart(PS2Runtime *runtime);
+    void notifyMpegCdStreamEof(PS2Runtime *runtime);
+}
 #endif
 
 namespace
@@ -30,14 +36,50 @@ namespace
     PS2Runtime::RecompiledFunction g_bootChooseLanguage = nullptr;
     bool g_gamecoreEntered = false;
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
-    constexpr uint32_t kPalMpegCreate = 0x01169D50u; // playPss calls the host MPEG stub here.
+    constexpr uint32_t kPalMpegCreate = 0x01169D50u;
+    constexpr uint32_t kPalMpegDemux = 0x0116EFC8u;
+    constexpr uint32_t kPalMovieSkipCheck = 0x01168168u;
+    constexpr uint32_t kPalPssAfterCreate = 0x01168658u;
+    constexpr uint32_t kPalPssRefill = 0x01168720u;
+    constexpr uint32_t kPalPssAfterDemux = 0x0116875Cu;
+    constexpr uint32_t kPalPssAfterSkipCheck = 0x01168894u;
+    constexpr uint32_t kPalPssChunkRemaining = 0x0123AE50u;
+    constexpr uint32_t kPalPssFileSize = 0x0123AE74u;
+    constexpr uint32_t kPalPssInputBase = 0x011A0000u;
+
     PS2Runtime::RecompiledFunction g_mpegCreate = nullptr;
+    PS2Runtime::RecompiledFunction g_mpegDemux = nullptr;
+    PS2Runtime::RecompiledFunction g_movieSkipCheck = nullptr;
+    struct PalPssPlayback
+    {
+        uint32_t decoder = 0;
+        uint32_t remaining = 0;
+        bool refillAfterPicture = false;
+    };
+    PalPssPlayback g_pss;
+    bool g_palPssInstalled = false;
     enum class NativePresentation { Inactive, Benchmark, Play, Movie };
     NativePresentation g_nativePresentation = NativePresentation::Inactive;
 
     void mpegCreate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
+        const uint32_t decoder = GPR_U32(ctx, 4);
+        const bool palPss = g_palPssInstalled && GPR_U32(ctx, 31) == kPalPssAfterCreate;
         g_mpegCreate(rdram, ctx, runtime);
+        if (palPss)
+        {
+            g_pss = {};
+            if (GPR_U32(ctx, 2) != 0u)
+            {
+                uint32_t fileSize = 0;
+                std::memcpy(&fileSize, getMemPtr(rdram, kPalPssFileSize), sizeof(fileSize));
+                if (fileSize != 0u)
+                {
+                    g_pss = {decoder, fileSize, false};
+                    ps2_stubs::notifyMpegCdStreamStart(runtime);
+                }
+            }
+        }
         if (g_nativePresentation == NativePresentation::Play && ps2_stubs::mpegPlaybackActive())
         {
             // The movie transfers decoded guest frames through the GS. Enable
@@ -49,6 +91,87 @@ namespace
             }
             g_nativePresentation = NativePresentation::Movie;
         }
+    }
+
+    void mpegDemux(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (g_pss.decoder == 0u || GPR_U32(ctx, 4) != g_pss.decoder ||
+            GPR_U32(ctx, 31) != kPalPssAfterDemux)
+        {
+            g_mpegDemux(rdram, ctx, runtime);
+            return;
+        }
+
+        g_pss.refillAfterPicture = false;
+        // strFileRead pads the rest of the last chunk and keeps returning zeros
+        // after the file. Feed exactly the direct-file size to the decoder.
+        if (g_pss.remaining == 0u)
+        {
+            SET_GPR_U64(ctx, 2, 0u);
+            ctx->pc = GPR_U32(ctx, 31);
+            return;
+        }
+        const uint32_t requested = GPR_U32(ctx, 6);
+        const uint32_t available = std::min(requested, g_pss.remaining);
+        SET_GPR_U32(ctx, 6, available);
+        g_mpegDemux(rdram, ctx, runtime);
+        if (GPR_S32(ctx, 2) > 0)
+        {
+            g_pss.remaining -= std::min(GPR_U32(ctx, 2), available);
+            if (g_pss.remaining == 0u)
+                ps2_stubs::notifyMpegCdStreamEof(runtime);
+        }
+    }
+
+    void movieSkipCheck(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t decoder = GPR_U32(ctx, 4);
+        const uint32_t caller = GPR_U32(ctx, 31);
+        g_movieSkipCheck(rdram, ctx, runtime);
+        if (caller != kPalPssAfterSkipCheck || decoder != g_pss.decoder ||
+            g_pss.remaining == 0u || GPR_U32(ctx, 2) != 0u)
+            return;
+
+        // The guest normally refills from an IPU callback. The desktop decoder
+        // bypasses that device. Reuse playPss's fill loop after each picture,
+        // with the same stack and the registers it expects at that label.
+        if (g_pss.refillAfterPicture)
+        {
+            SET_GPR_U32(ctx, 16, kPalPssChunkRemaining);
+            SET_GPR_U32(ctx, 18, kPalPssInputBase);
+            ctx->pc = kPalPssRefill;
+        }
+        g_pss.refillAfterPicture = true;
+    }
+
+    void installMpegCreate(PS2Runtime &runtime)
+    {
+        if (const auto original = runtime.lookupFunction(kPalMpegCreate); original != mpegCreate)
+        {
+            g_mpegCreate = original;
+            runtime.registerFunction(kPalMpegCreate, mpegCreate);
+        }
+    }
+
+    void installPalPssPlayback(PS2Runtime &runtime)
+    {
+        if (std::getenv("PS2X_MODULE_CAPTURE") || !runtime.hasFunction(kPalMpegCreate) ||
+            !runtime.hasFunction(kPalMpegDemux) || !runtime.hasFunction(kPalMovieSkipCheck) ||
+            !runtime.hasFunction(kPalPssRefill))
+            return;
+
+        installMpegCreate(runtime);
+        if (const auto original = runtime.lookupFunction(kPalMpegDemux); original != mpegDemux)
+        {
+            g_mpegDemux = original;
+            runtime.registerFunction(kPalMpegDemux, mpegDemux);
+        }
+        if (const auto original = runtime.lookupFunction(kPalMovieSkipCheck); original != movieSkipCheck)
+        {
+            g_movieSkipCheck = original;
+            runtime.registerFunction(kPalMovieSkipCheck, movieSkipCheck);
+        }
+        g_palPssInstalled = true;
     }
 #endif
 
@@ -88,11 +211,7 @@ namespace
         }
         if (play)
         {
-            if (const auto original = runtime.lookupFunction(kPalMpegCreate); original != mpegCreate)
-            {
-                g_mpegCreate = original;
-                runtime.registerFunction(kPalMpegCreate, mpegCreate);
-            }
+            installMpegCreate(runtime);
             g_nativePresentation = NativePresentation::Play;
         }
         else if (benchmark)
@@ -159,6 +278,9 @@ namespace
             g_gamecoreEntered = true;
             runtime->eeScheduler().enableHostClockSync();
             std::cerr << "[sotc] PAL GAMECORE entered\n";
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+            installPalPssPlayback(*runtime);
+#endif
             startNativePreview(*runtime);
         }
         g_gamecoreEntry(rdram, ctx, runtime);
@@ -172,6 +294,8 @@ namespace
         g_gamecoreEntered = false;
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
         g_nativePresentation = NativePresentation::Inactive;
+        g_pss = {};
+        g_palPssInstalled = false;
 #endif
         g_gamecoreEntry = runtime.lookupFunction(kPalGamecoreEntry);
         runtime.registerFunction(kPalGamecoreEntry, enterGamecore);
