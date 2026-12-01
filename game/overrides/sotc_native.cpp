@@ -35,6 +35,7 @@
 #include "runtime/gs/ps2_gs_psmt4.h"
 #include "runtime/gs/ps2_gs_psmt8.h"
 #include "runtime/ps2_stats.h"
+#include "../../PS2Recomp/ps2xRuntime/src/lib/native/native_pal_solar_flare.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1717,6 +1718,11 @@ namespace sotc_native
     // its own passes; the values are read when the chain ran.
     bool g_bloomRan = false;
     native_renderer::Bloom g_palBloom;
+    using native_renderer::detail::PalSolarFlare;
+    PalSolarFlare g_palSolarFlare;
+    uint64_t g_palSolarOffset = 0;
+    uint32_t g_palSolarColor = 0;
+    bool g_capturePalSolarFlare = false;
 
     native_renderer::Bloom bloomParams(uint32_t params)
     {
@@ -2095,7 +2101,10 @@ namespace sotc_native
                         const auto height = static_cast<uint32_t>(g_palViewport.height * scale + 0.5f);
                         native_renderer::setFog(g_fog);
                         native_renderer::setBloom(g_palBloom);
+                        if (g_palSolarFlare.enabled || g_palSolarFlare.resetHistory || g_palSolarFlare.fadeHistory)
+                            native_renderer::detail::stagePalSolarFlare(&g_palSolarFlare);
                         native_renderer::endFrame(width, height);
+                        g_palSolarFlare.resetHistory = false;
                         if (runtime && g_modelDraws != 0u && g_palPreviewFrameSubmitted)
                             g_palPreviewFrameSubmitted(*runtime);
                         frameLog();
@@ -2114,6 +2123,9 @@ namespace sotc_native
                     g_fog = {};
                     g_palBloom = {};
                     g_bloomRan = false;
+                    g_palSolarFlare.enabled = false;
+                    g_palSolarFlare.fadeHistory = false;
+                    g_capturePalSolarFlare = false;
                     if (runtime)
                         samplePalViewport(*runtime);
                 }
@@ -2281,6 +2293,18 @@ namespace sotc_native
     // Reuse the serialized key so an in-flight batch retains the test on load.
     constexpr uint64_t kPacketDepthBatch = 1ull << 11;
 
+    void logPalWaterDraw(uint32_t layer)
+    {
+        static const bool enabled = std::getenv("SOTC_NATIVE_LOG") != nullptr;
+        static uint32_t loggedLayers = 0;
+        const uint32_t mask = 1u << layer;
+        if (enabled && !(loggedLayers & mask))
+        {
+            loggedLayers |= mask;
+            std::fprintf(stderr, "[sotc:pal-native] water effect submitted on layer %u\n", layer);
+        }
+    }
+
     void flush2D()
     {
         Assembler &a = g_2d;
@@ -2331,6 +2355,8 @@ namespace sotc_native
         if (!g_palNativePreview || !textured || state.texture || state.screenCopy || state.previousFrame)
         {
             native_renderer::draw(mesh, state.screenDepthTest ? fromDepth : identity, state);
+            if (g_palNativePreview && state.screenCopy && state.order == 19u)
+                logPalWaterDraw(state.order);
             ++g_frameDraws;
         }
         a.batch.clear();
@@ -2638,9 +2664,135 @@ namespace sotc_native
         runtime.registerFunction(kPalChainTailCurrent, palFontChainHook);
     }
 
+    // Mode 2 of solarFlare (MANAGER 0x0109AF60) projects the sun and culls it
+    // against the guest camera before drawing the fans. Keep the original
+    // fixed-point coordinates, shades and sprite parameters it emits.
+    void capturePalSolarReg(uint8_t *rdram, PS2Runtime *runtime, uint32_t caller, uint64_t value)
+    {
+        switch (caller)
+        {
+        case 0x0109B380u: // TEST_1 at the start of the visible layer 20 path
+            syncFrame(rdram, runtime);
+            g_capturePalSolarFlare = word(kPalCurrentLayer) == 20u &&
+                                     native_renderer::tuning().bloom && palComparisonSpan(g_cameraContext, 0x4DCu);
+            if (!g_capturePalSolarFlare)
+                return;
+            g_palSolarFlare.enabled = false;
+            g_palSolarFlare.vertexCount = g_palSolarFlare.spriteMask = 0;
+            g_palSolarFlare.drawWidth = g_palViewport.drawWidth;
+            g_palSolarFlare.drawHeight = g_palViewport.drawHeight;
+            g_palSolarFlare.zA = real(g_cameraContext + 0x4C8u);
+            g_palSolarFlare.zB = real(g_cameraContext + 0x4D8u);
+            g_palSolarFlare.strength = native_renderer::tuning().bloomStrength;
+            return;
+        case 0x0109C83Cu: // outside the view, fade the 64 x 64 feedback by 8/128
+            syncFrame(rdram, runtime);
+            g_palSolarFlare.fadeHistory = true;
+            return;
+        case 0x0109CA48u: // solarFlareReset clears the same target on layer 19
+            syncFrame(rdram, runtime);
+            g_palSolarFlare.resetHistory = true;
+            return;
+        default:
+            break;
+        }
+        if (!g_capturePalSolarFlare)
+            return;
+        switch (caller)
+        {
+        case 0x0109B3FCu: // XYOFFSET_1 of the full-size fan mask
+            g_palSolarOffset = value;
+            break;
+        case 0x0109B54Cu: // first centre RGBAQ
+        case 0x0109B584u: // remaining centres RGBAQ
+        case 0x0109B5E4u: // rim RGBAQ
+            g_palSolarColor = static_cast<uint32_t>(value);
+            break;
+        case 0x0109B5CCu: // centre XYZF2
+        case 0x0109B6B0u: // rim XYZF2
+            if (g_palSolarFlare.vertexCount < g_palSolarFlare.vertices.size())
+            {
+                auto &v = g_palSolarFlare.vertices[g_palSolarFlare.vertexCount++];
+                v.x = static_cast<float>(int(value & 0xFFFFu) - int(g_palSolarOffset & 0xFFFFu)) / 16.0f;
+                v.y = static_cast<float>(int((value >> 16) & 0xFFFFu) - int((g_palSolarOffset >> 32) & 0xFFFFu)) / 16.0f;
+                v.color = g_palSolarColor;
+                g_palSolarFlare.z = static_cast<uint32_t>((value >> 32) & 0xFFFFFFu);
+            }
+            break;
+        default:
+            break;
+        }
+    }
+
+    constexpr uint32_t kPalSolarSprite = 0x001C0370u;
+    PS2Runtime::RecompiledFunction g_palSolarSprite = nullptr;
+
+    void palSolarSpriteHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        // spriteTexFast writes directly into the GIF packet. Record only
+        // mode 2's offscreen chain and its final additive sprite.
+        constexpr std::array<uint32_t, PalSolarFlare::SpriteCount> returns{
+            0x0109B89Cu, 0x0109BA48u, 0x0109BBF4u, 0x0109BD60u, 0x0109BF14u,
+            0x0109BF44u, 0x0109BF74u, 0x0109BFA4u, 0x0109BFD4u,
+            0x0109C26Cu, 0x0109C26Cu, 0x0109C26Cu, 0x0109C26Cu,
+            0x0109C44Cu, 0x0109C5F8u, 0x0109C778u
+        };
+        const uint32_t caller = GPR_U32(ctx, 31);
+        if (g_capturePalSolarFlare && caller >= returns.front() && caller <= returns.back())
+        {
+            const auto at = std::find(returns.begin(), returns.end(), caller);
+            if (at != returns.end())
+            {
+                uint32_t index = static_cast<uint32_t>(at - returns.begin());
+                if (index == PalSolarFlare::ZoomFirst)
+                {
+                    // The four zooms share a loop call. s0 is advanced before
+                    // the sprite, so the index is 1 through 4 at this point.
+                    const uint32_t zoom = GPR_U32(ctx, 16) - 1u;
+                    index += std::min(zoom, 3u);
+                }
+                const uint32_t uv = GPR_U32(ctx, 9), tint = GPR_U32(ctx, 10);
+                if (palComparisonSpan(uv, 16u) && palComparisonSpan(tint, 16u))
+                {
+                    auto &sprite = g_palSolarFlare.sprites[index];
+                    const auto fixed = [](uint32_t n) { return static_cast<float>(static_cast<int32_t>(n)) / 16.0f; };
+                    for (uint32_t i = 0; i < 4u; ++i)
+                    {
+                        sprite.rect[i] = fixed(GPR_U32(ctx, 4u + i));
+                        sprite.uv[i] = fixed(word(uv + i * 4u)) + (i < 2u ? 0.5f : 0.0f);
+                        sprite.color[i] = static_cast<float>(word(tint + i * 4u) & 0xFFu) / 128.0f;
+                    }
+                    g_palSolarFlare.spriteMask |= 1u << index;
+                }
+                if (index == PalSolarFlare::Composite)
+                {
+                    g_capturePalSolarFlare = false;
+                    const uint32_t sprites = g_palSolarFlare.spriteMask;
+                    const uint32_t blur = sprites & PalSolarFlare::blurSprites;
+                    g_palSolarFlare.enabled =
+                        g_palSolarFlare.vertexCount == g_palSolarFlare.vertices.size() &&
+                        (sprites & PalSolarFlare::requiredSprites) == PalSolarFlare::requiredSprites &&
+                        (blur == 0 || blur == PalSolarFlare::blurSprites);
+                    if (g_palSolarFlare.enabled)
+                    {
+                        static const bool logged = [] {
+                            if (std::getenv("SOTC_NATIVE_LOG"))
+                                std::fprintf(stderr, "[sotc:pal-native] captured layer 20 solar flare fans and sprites\n");
+                            return true;
+                        }();
+                        (void)logged;
+                    }
+                }
+            }
+        }
+        g_palSolarSprite(rdram, ctx, runtime);
+    }
+
     void palPreviewGsRegHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t caller = GPR_U32(ctx, 31);
+        if (caller >= kPalBloomEnd && caller <= 0x0109CA48u)
+            capturePalSolarReg(rdram, runtime, caller, GPR_U64(ctx, 5));
         if (caller == kPalGlyphColorReturn)
             g_palGlyphColor = GPR_U64(ctx, 5);
         // drawFrontFog, fadeScreen and drawDemoBar build their original
@@ -2660,6 +2812,19 @@ namespace sotc_native
             // The shared sprite helpers also draw to offscreen targets.
             if ((overlay && layer < word(kPalLayerCount)) || (ui && palVisibleUiLayer(layer)))
                 feed2DAtLayer(GPR_U32(ctx, 4) & 0xFFu, GPR_U64(ctx, 5), layer, 0u);
+        }
+        else if (caller >= 0x01097E54u && caller <= 0x01098140u)
+        {
+            // refractionEnd calls this writer only when the camera is under water.
+            // Its layer 19 strips use the distorted ST coordinates from the guest.
+            syncFrame(rdram, runtime);
+            if (word(kPalCurrentLayer) == 19u)
+            {
+                const uint32_t requested = g_requested;
+                g_requested = kScreenCopy;
+                feed2DAtLayer(GPR_U32(ctx, 4) & 0xFFu, GPR_U64(ctx, 5), 19u, 0u);
+                g_requested = requested;
+            }
         }
         g_gsReg(rdram, ctx, runtime);
     }
@@ -4472,6 +4637,7 @@ namespace sotc_native
             return;
         const auto partTable = [&](uint32_t level) { return word(header + 0x30u + level * 4u); };
         const uint32_t surfaceBase = word(header + 0x50u);
+        const bool noReflect = (g_palNativeCompare && !g_palNativePreview) || !native_renderer::tuning().reflections;
         const auto packetSurfaceDrawn = [&](uint32_t surface)
         {
             const uint32_t s = surfaceBase + surface * 0x120u;
@@ -4483,9 +4649,11 @@ namespace sotc_native
             // Special surfaces rely on region-specific effect state and passes.
             const uint32_t flags = word(s + 0x18u);
             // PAL's modelGetDlLayer may also send bit 6 to layer 22.
-            constexpr uint32_t effects = (1u << 6) | (1u << 17) | (1u << 24) | (1u << 25) | (1u << 26) | (1u << 29);
+            constexpr uint32_t effects = (1u << 6) | (1u << 17) | (1u << 24) | (1u << 26) | (1u << 29);
             const uint32_t maxTextureMode = g_palNativeSkinCompare ? 2u : 1u;
-            return !(flags & effects) && (flags & 0x2200u) != 0x2200u && word(s + 0x1Cu) <= maxTextureMode;
+            if (flags & effects || word(s + 0x1Cu) > maxTextureMode)
+                return false;
+            return g_palNativePreview || (!(flags & (1u << 25)) && (flags & 0x2200u) != 0x2200u);
         };
         // A finer level needs a packet on a surface enabled for this draw.
         // The part table is optional for models that skip part clipping.
@@ -4737,10 +4905,9 @@ namespace sotc_native
                 }
             }
             const uint32_t skipLayers = env.skipLayers;
-            // Layers 12/13 are the reflection pass (reflectionBegin): the world
-            // seen in a mirror, drawn by the game into a buffer of its own with
-            // the camera context's +0x520 matrix and sampled by the reflecting
-            // surfaces (layers 14/15). Never on the screen; not rendered yet.
+            // Layers 12/13 fill the reflection buffer. The guest environment
+            // uses the +0x520 clip-to-256-pixel transform for these layers.
+            // The native target applies its own viewport to the same clip space.
             const uint32_t layer = surfaceLayer(header, s, fading);
             const int logLayer = env.logLayer;
             if (static_cast<int>(layer) == logLayer)
@@ -4759,7 +4926,6 @@ namespace sotc_native
                                  word(s + 0x18u), word(s + 0x1Cu), g_frame, regs.c_str());
                 }
             }
-            const bool noReflect = g_palNativeCompare || !native_renderer::tuning().reflections;
             if ((layer == 12u || layer == 13u) && noReflect)
                 continue;
             if ((skipLayers >> (layer & 31u)) & 1u)
@@ -4860,6 +5026,8 @@ namespace sotc_native
             if (!bossMask && !state.debugColour && state.texture)
                 surfaceAlphaTest(header, surface, state);
             native_renderer::draw(mesh, transform, state);
+            if (g_palNativePreview && state.reflectionSource)
+                logPalWaterDraw(layer);
             ++g_frameDraws;
             ++g_modelDraws;
             if (twoTextures)
@@ -4898,13 +5066,17 @@ namespace sotc_native
             // layer 15 (microcode 1) over reflectionBegin's rippled mirror;
             // surfaces with bit 25 go to layer 14 instead (unrippled mirror,
             // ALPHA 0x8000000064: written as is).
-            uint64_t sflags;
-            std::memcpy(&sflags, g_ram + ((s + 0x18u) & 0x1FFFFF8u), 8);
-            const bool layer14 = ((sflags >> 25) & 1u) != 0;
-            if ((layer14 || (sflags & 0x2200u) == 0x2200u) && !noReflect && !state.debugColour)
+            const bool layer14 = ((effectFlags >> 25) & 1u) != 0;
+            if ((layer14 || (effectFlags & 0x2200u) == 0x2200u) && !noReflect && !state.debugColour)
             {
-                const uint32_t rec = word(word(header + 0x14u) + 4u) + surface * 0x40u + 0x20u;
-                const uint32_t data = word(rec + 4u); // CALL target: its VU constants
+                // The PAL constructor and modelReInitialize point the DMA CALL
+                // to this surface's +0xc0, within the validated surface record.
+                uint32_t constants = s + 0xC0u;
+                if (!g_palNativePreview)
+                {
+                    const uint32_t rec = word(word(header + 0x14u) + 4u) + surface * 0x40u + 0x20u;
+                    constants = word(rec + 4u);
+                }
                 native_renderer::DrawState refl = state;
                 // These extra passes sample a rendered target with their own
                 // microcode/TEST contract, rather than the NTO2 material.
@@ -4945,19 +5117,20 @@ namespace sotc_native
                 std::memcpy(refl.light, mv ? mv : identity4, 16 * sizeof(float));
                 const float tintAlpha = env.tintAlpha;
                 refl.reflectionTint[0] = refl.reflectionTint[1] = refl.reflectionTint[2] = 1.0f;
-                refl.reflectionTint[3] = std::clamp(real(data + 0x3Cu) / 128.0f, 0.0f, 2.0f) * tintAlpha;
+                refl.reflectionTint[3] = std::clamp(real(constants + 0x3Cu) / 128.0f, 0.0f, 2.0f) * tintAlpha;
                 // reflectionBegin's ripple: the mirror copied to fbp + 0x20 in 32
                 // bands of 8 rows, band i shifted by (sin(2 (12 i + t) x 24 pi / H)
-                // + 1) (0.8 x 8 i / H + 0.2) texels, t = *0x118c030 (+0.1 x the
-                // frame step), H = *0x1192090.
-                refl.mirrorRipple[0] = real(0x0118C030u);
-                refl.mirrorRipple[1] = static_cast<float>(static_cast<int32_t>(word(0x01192090u)));
+                // + 1) (0.8 x 8 i / H + 0.2) texels. H is a signed integer.
+                refl.mirrorRipple[0] = real(g_palNativePreview ? 0x01195A90u : 0x0118C030u);
+                refl.mirrorRipple[1] = static_cast<float>(static_cast<int32_t>(word(g_palNativePreview ? 0x0119BE80u : 0x01192090u)));
                 if (layer14)
                 {
                     refl.mirrorRipple[1] = 0.0f;
                     refl.blend = native_renderer::Blend::Opaque;
                 }
                 native_renderer::draw(mesh, transform, refl);
+                if (g_palNativePreview)
+                    logPalWaterDraw(refl.order);
                 ++g_frameDraws;
                 // Microcode 2 in layer 9: the copy's colour as is (RGB 128), the
                 // vertex alpha under PABE (below 0x80 not blended): opaque.
@@ -4980,6 +5153,8 @@ namespace sotc_native
                         refr.reflectionTint[1] = refr.reflectionTint[2] = 0.0f;
                     }
                     native_renderer::draw(mesh, transform, refr);
+                    if (g_palNativePreview)
+                        logPalWaterDraw(refr.order);
                     ++g_frameDraws;
                 }
             }
@@ -5113,6 +5288,11 @@ bool installSotcPalNativePreview(PS2Runtime &runtime)
     installPalMeshHooks(runtime);
     installPalFontHooks(runtime);
     installPalShadowHook(runtime);
+    if (runtime.hasFunction(kPalSolarSprite))
+    {
+        g_palSolarSprite = runtime.lookupFunction(kPalSolarSprite);
+        runtime.registerFunction(kPalSolarSprite, palSolarSpriteHook);
+    }
     g_gsReg = runtime.lookupFunction(kPalGsReg);
     runtime.registerFunction(kPalGsReg, palPreviewGsRegHook);
     g_texTransRequest = runtime.lookupFunction(kPalTexTransRequest);

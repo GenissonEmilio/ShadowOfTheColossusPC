@@ -23,6 +23,7 @@ namespace {
     std::vector<Draw> draws;
     unsigned guestTextureRequests = 0, guestFontCalls = 0;
     unsigned guestMeshDraws = 0, guestMeshSurfaceSelections = 0;
+    unsigned guestWaterModels = 0, guestWaterGsWrites = 0;
     void noop(uint8_t *, R5900Context *, PS2Runtime *) {}
     void countTextureRequest(uint8_t *, R5900Context *, PS2Runtime *) { ++guestTextureRequests; }
     void countFontCall(uint8_t *, R5900Context *, PS2Runtime *) { ++guestFontCalls; }
@@ -304,6 +305,72 @@ int main() {
     check(draws.size() == beforeShadow + 2u && guestMeshDraws == beforeShadowGuest + 6u,
           "PAL inactive, debug, invalid and resumed shadows run the guest without drawing another native volume");
 
+    // The model packet and the surface can be checked without loading any game assets.
+    constexpr uint32_t waterInstance = 0x20000u, waterObject = 0x21000u, waterHeader = 0x22000u;
+    constexpr uint32_t waterSurface = 0x23000u, waterPackets = 0x24000u, waterBatch = 0x25000u, waterMatrix = 0x26000u;
+    put32(waterInstance, waterObject);
+    put32(waterObject + 0x20u, waterHeader);
+    put32(waterHeader + 0x50u, waterSurface);
+    put32(waterHeader + 0x54u, 1u);
+    put32(waterHeader + 0x60u, waterPackets);
+    put32(waterPackets, 48u);
+    put32(waterPackets + 0x10u, waterBatch);
+    put32(waterBatch, 0x68030001u); // UNPACK V3-32 positions
+    std::memcpy(ram.data() + waterBatch + 4u, shadowTriangle.data(), sizeof(shadowTriangle));
+    put32(waterBatch + 40u, 0x17000000u); // MSCNT
+    matrix(waterMatrix, identity);
+    matrix(camera + 0x5A0u, projection);
+    put32(waterSurface + 0xFCu, 0x42800000u); // 64.0 / 128
+    put32(0x01195A90u, 0x3FA00000u); // PAL phase 1.25
+    put32(0x0119BE80u, 416u); // PAL integer band divisor
+    g_modelDisp = [](uint8_t *, R5900Context *, PS2Runtime *) {
+        ++guestWaterModels;
+        g_cameraContext = camera;
+    };
+    auto drawWaterModel = [&](uint32_t flags) {
+        put32(waterSurface + 0x18u, flags);
+        SET_GPR_U32(&ctx, 4, waterInstance);
+        SET_GPR_U32(&ctx, 5, waterMatrix);
+        modelDispHook(ram.data(), &ctx, runtime.get());
+    };
+    auto &effectTuning = native_renderer::tuning();
+    effectTuning.reflections = effectTuning.refraction = true;
+    ctx.pc = 0x01092470u;
+    const size_t beforeWater = draws.size();
+    drawWaterModel(1u << 10);
+    drawWaterModel((1u << 10) | (1u << 8));
+    check(draws.size() == beforeWater + 2u &&
+          draws[beforeWater].state.reflectionSource && draws[beforeWater].state.order == 12u &&
+          draws.back().state.reflectionSource && draws.back().state.order == 13u &&
+          draws.back().clip == projection,
+          "PAL models fill the offscreen mirror on layers 12 and 13 in the original clip space");
+
+    drawWaterModel(0x2200u);
+    check(draws.size() == beforeWater + 5u &&
+          draws[beforeWater + 2u].state.order == 17u && draws[beforeWater + 2u].state.noDepthWrite &&
+          draws[beforeWater + 3u].state.reflectionSample && draws[beforeWater + 3u].state.order == 15u &&
+          draws[beforeWater + 3u].state.reflectionTint[3] == 0.5f &&
+          draws[beforeWater + 3u].state.mirrorRipple[0] == 1.25f &&
+          draws[beforeWater + 3u].state.mirrorRipple[1] == 416.0f &&
+          draws.back().state.refractionSample && draws.back().state.order == 9u &&
+          !draws.back().state.fresnel && draws.back().state.noDepthWrite,
+          "PAL water samples the original phase and band divisor and adds layer 9 refraction");
+
+    drawWaterModel(1u << 25);
+    check(draws.size() == beforeWater + 7u && draws.back().state.reflectionSample &&
+          draws.back().state.order == 14u && draws.back().state.blend == Blend::Opaque &&
+          draws.back().state.mirrorRipple[1] == 0.0f,
+          "PAL bit-25 mirrors use the fixed-alpha layer without ripple or water refraction");
+    g_palNativePreview = false;
+    drawWaterModel(0x2200u);
+    g_palNativePreview = true;
+    effectTuning.reflections = false;
+    drawWaterModel(1u << 10);
+    drawWaterModel(0x2200u);
+    check(draws.size() == beforeWater + 8u && draws.back().state.order == 17u && guestWaterModels == 7u,
+          "PAL effect tuning and legacy comparison preserve the original guest model calls");
+    effectTuning.reflections = true;
+
     struct PalMode {
         uint32_t videoMode, displayHeight, drawHeight, barHeight, fixedAlpha;
         const char *viewportMessage;
@@ -368,6 +435,42 @@ int main() {
               draws.back().state.order == 27u && draws.back().state.blend == Blend::Normal,
               mode.spriteMessage);
     }
+
+    g_gsReg = [](uint8_t *, R5900Context *, PS2Runtime *) { ++guestWaterGsWrites; };
+    const auto drawPalWave = [&](uint32_t layer, bool underwaterWriter) {
+        g_2d = {};
+        g_requested = textureHeader;
+        put32(kPalCurrentLayer, layer);
+        ctx.pc = kPalGsReg;
+        const auto write = [&](uint32_t caller, uint32_t reg, uint64_t value) {
+            SET_GPR_U32(&ctx, 31, underwaterWriter ? caller : 0x010973A0u); // refractionBegin's copy
+            SET_GPR_U32(&ctx, 4, reg);
+            SET_GPR_U64(&ctx, 5, value);
+            palPreviewGsRegHook(ram.data(), &ctx, runtime.get());
+        };
+        write(0x01097E60u, 0x42u, 0x44u);
+        write(0x01097EA8u, 0x01u, 0x3F80000080808080ull);
+        write(0x01097EB8u, 0x00u, 0x54u); // ST + triangle strip
+        for (uint32_t i = 0; i < 3u; ++i) {
+            write(0x01097F6Cu, 0x02u, 0x3F4000003E800000ull); // S = 0.25, T = 0.75
+            write(0x01098010u, 0x04u, gsVertex(1920u + i * 32u, 1920u + i * 16u));
+        }
+    };
+    const size_t beforeWave = draws.size();
+    drawPalWave(19u, true);
+    check(g_2d.batch.size() == 3u && g_2d.batch[0].u == 0.25f && g_2d.batch[0].v == 0.75f &&
+          g_requested == textureHeader, "PAL underwater strips preserve ST and the current texture binding");
+    flush2D();
+    check(draws.size() == beforeWave + 1u && draws.back().state.order == 19u &&
+          draws.back().state.screenCopy && draws.back().state.screenDepthTest,
+          "PAL underwater refraction draws the layer 19 depth-tested screen copy");
+    drawPalWave(12u, true);
+    flush2D();
+    drawPalWave(19u, false);
+    flush2D();
+    check(draws.size() == beforeWave + 1u && guestWaterGsWrites == 27u,
+          "PAL refraction capture filters offscreen writes and forwards every write to the original GS");
+    g_gsReg = noop;
 
     constexpr uint32_t spriteResource = 0xC000u;
     put32(spriteResource + 0x20u, textureHeader);
@@ -528,5 +631,77 @@ int main() {
     ps2_stats::vif1Chains.fetch_add(1u, std::memory_order_relaxed);
     syncFrame(ram.data(), runtime.get());
     check(!g_bloomRan && !g_palBloom.enabled, "PAL bloom does not carry into a new frame without a guest pass");
+
+    const auto solarReg = [&](uint32_t caller, uint32_t reg, uint64_t value) {
+        SET_GPR_U32(&ctx, 31, caller);
+        SET_GPR_U32(&ctx, 4, reg);
+        SET_GPR_U64(&ctx, 5, value);
+        palPreviewGsRegHook(ram.data(), &ctx, runtime.get());
+    };
+    solarReg(0x0109B380u, 0x47u, 0x31001u);
+    check(g_capturePalSolarFlare && !g_bloomRan && !g_palSolarFlare.enabled,
+          "PAL selects the visible solar chain independently of the sky bloom");
+    const uint32_t ofx = 1792u * 16u, ofy = 1840u * 16u;
+    solarReg(0x0109B3FCu, 0x18u, uint64_t(ofx) | uint64_t(ofy) << 32);
+    const uint64_t xyzf = uint64_t(ofx + 17u) | uint64_t(ofy + 30u) << 16 |
+                          uint64_t(0xFF000000u | 350u) << 32;
+    const size_t beforeSolar = draws.size();
+    for (uint32_t i = 0; i < PalSolarFlare::fanCount; ++i)
+    {
+        solarReg(i == 0 ? 0x0109B54Cu : 0x0109B584u, 0x01u, i == 0 ? 0x80AFAB42u : 0x08AFAB42u);
+        solarReg(0x0109B5CCu, 0x04u, xyzf);
+        solarReg(0x0109B5E4u, 0x01u, 0u);
+        for (uint32_t j = 1; j < PalSolarFlare::fanVertices; ++j)
+            solarReg(0x0109B6B0u, 0x04u, xyzf);
+    }
+    check(draws.size() == beforeSolar && g_palSolarFlare.z == 350u && g_palSolarFlare.zA == 242.5f &&
+          g_palSolarFlare.vertices.front().x == 17.0f / 16.0f && g_palSolarFlare.vertices.front().y == 30.0f / 16.0f &&
+          g_palSolarFlare.vertices.front().color == 0x80AFAB42u && g_palSolarFlare.vertices[1].color == 0u &&
+          g_palSolarFlare.vertices[PalSolarFlare::fanVertices].color == 0x08AFAB42u,
+          "PAL solar fans retain subpixel positions, shade and the GEQUAL panel Z outside the HUD batches");
+    constexpr uint32_t solarUV = 0xA000u, solarColor = 0xA010u;
+    put32(solarUV, 0xFFFFFFF8u);
+    put32(solarUV + 4u, 8u);
+    put32(solarUV + 8u, 512u);
+    put32(solarUV + 12u, 512u);
+    put32(solarColor, 175u);
+    put32(solarColor + 4u, 171u);
+    put32(solarColor + 8u, 165u);
+    put32(solarColor + 12u, 128u);
+    g_palSolarSprite = noop;
+    const auto solarSprite = [&](uint32_t caller, uint32_t zoom = 0) {
+        SET_GPR_U32(&ctx, 31, caller);
+        SET_GPR_U32(&ctx, 4, 0xFFFFFFF8u);
+        SET_GPR_U32(&ctx, 5, 0xFFFFFFF0u);
+        SET_GPR_U32(&ctx, 6, 0x100u);
+        SET_GPR_U32(&ctx, 7, 0x100u);
+        SET_GPR_U32(&ctx, 9, solarUV);
+        SET_GPR_U32(&ctx, 10, solarColor);
+        SET_GPR_U32(&ctx, 16, zoom);
+        palSolarSpriteHook(ram.data(), &ctx, runtime.get());
+    };
+    solarSprite(0x0109B89Cu);
+    solarSprite(0x0109BA48u);
+    solarSprite(0x0109BBF4u);
+    for (uint32_t i = 1; i <= 4; ++i)
+        solarSprite(0x0109C26Cu, i);
+    solarSprite(0x0109C44Cu);
+    solarSprite(0x0109C5F8u);
+    solarSprite(0x0109C778u);
+    const auto &composite = g_palSolarFlare.sprites[PalSolarFlare::Composite];
+    check(g_palSolarFlare.enabled && g_palSolarFlare.spriteMask == PalSolarFlare::requiredSprites &&
+          composite.rect[0] == -0.5f && composite.uv[0] == 0.0f && composite.uv[1] == 1.0f &&
+          composite.color[0] == 175.0f / 128.0f && composite.color[3] == 1.0f,
+          "PAL solar capture records every reduction, zoom and final sprite without requiring optional blur");
+    ps2_stats::vif1Chains.fetch_add(1u, std::memory_order_relaxed);
+    syncFrame(ram.data(), runtime.get());
+    solarReg(0x0109C83Cu, 0x4Cu, 0u);
+    check(!g_palSolarFlare.enabled && g_palSolarFlare.fadeHistory && !g_palSolarFlare.resetHistory,
+          "PAL offscreen projection fades feedback without replaying the previous visible flare");
+    solarReg(0x0109CA48u, 0x4Cu, 0u);
+    g_frameDraws = 0;
+    ps2_stats::vif1Chains.fetch_add(1u, std::memory_order_relaxed);
+    syncFrame(ram.data(), runtime.get());
+    check(g_palSolarFlare.resetHistory, "PAL solar reset survives an empty frame until the next submission");
     return failures ? 1 : 0;
 }

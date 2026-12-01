@@ -34,12 +34,18 @@ the compatibility renderer. The compatibility image remains on screen. The
 native path reads the PAL draw and scanout sizes, the game's cinematic bars
 and fade commands, and the PAL fog and bloom parameters. It also captures
 the title backdrop, textured captions, grip and charge gauges, SDK glyphs,
-animated cloth, and stencil shadows from their original draw data. Some scene effects
-remain incomplete, including the projected solar flare and reflections.
+animated cloth, and stencil shadows from their original draw data. It uses
+the PAL draw layers for planar reflections and water refraction. The projected
+solar flare uses the game's fan geometry and sprite sequence, with occlusion
+evaluated against the scene depth on the GPU.
 
 The launcher starts native PAL with `SOTC_PAL_NATIVE_PREVIEW=play` and
 `PS2X_GS_NODRAW=1`. The compatibility renderer displays startup and PSS
-movies until the native renderer publishes a new 3D frame. For a hidden benchmark on a separate
-test profile, also set `PS2X_HIDDEN_WINDOW=1` on the game process. Count new
-frames on the same input route with both renderers. Take comparison captures
-in a separate run to keep readback out of the timing measurement.
+movies. The game resumes native presentation when the next 3D frame is ready.
+Both desktop renderers feed the PAL movie decoder from the original game's
+stream reader, including when a movie is reopened after skipping it.
+
+For a hidden benchmark on a separate test profile, also set
+`PS2X_HIDDEN_WINDOW=1` on the game process. Count new frames on the same input
+route with both renderers. Take comparison captures in a separate run to keep
+readback out of the timing measurement.
