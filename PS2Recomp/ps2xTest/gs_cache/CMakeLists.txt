@@ -56,4 +56,13 @@ if(PS2_GS_CACHE_BUILD_MEMORY_TESTS)
     add_gs_cache_suite(ps2_gs_memory_cache_tests gs_memory_cache_tests.cpp memory
         ct32 ct24 ct16 ct16s t8 t4 t8h t4hl t4hh z32 z24 z16 z16s
         alias_lanes physical_tag_aliases)
+
+    add_executable(ps2_gs_writeback_tests gs_writeback_tests.cpp "${PS2_GS_RUNTIME_DIR}/src/lib/gs/ps2_gs_memory.cpp")
+    target_include_directories(ps2_gs_writeback_tests PRIVATE "${PS2_GS_RUNTIME_DIR}/include")
+    target_compile_features(ps2_gs_writeback_tests PRIVATE cxx_std_20)
+    set_target_properties(ps2_gs_writeback_tests PROPERTIES CXX_EXTENSIONS OFF)
+    foreach(format ct32 ct24 ct16 ct16s)
+        add_test(NAME "gs_cache.memory.writeback_${format}" COMMAND ps2_gs_writeback_tests "${format}")
+        set_tests_properties("gs_cache.memory.writeback_${format}" PROPERTIES LABELS "gs;cache" TIMEOUT 60)
+    endforeach()
 endif()

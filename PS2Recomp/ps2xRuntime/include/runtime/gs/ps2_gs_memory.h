@@ -560,6 +560,11 @@ namespace GSMem
     // Shares swizzle, VRAM wrapping, and lane extraction with the direct reads.
     u32 ReadTexture(TexturePageCache& cache, const u8* data, u32 psm, u32 bp, u32 bw, u32 x, u32 y);
 
+    // Writes full-width rows at the top of a color page from strided RGBA8 pixels.
+    // `rows` must fit one page of the requested format.
+    // Returns false for unsupported formats. The caller holds the VRAM lock and tracks writes.
+    bool WriteColorPageRgba8(u8* data, u32 psm, u32 page, const u8* pixels, usz pitch, u32 rows);
+
 	void WriteCT32(u8* data, u32 bp, u32 bw, u32 x, u32 y, u32 value);
 	void WriteZ32(u8* data, u32 bp, u32 bw, u32 x, u32 y, u32 value);
 

@@ -300,6 +300,61 @@ namespace GSMem
         }
     }
 
+    template<PixelStorageMode psm>
+    static void WriteColorPage(u8* page, const typename PixelStorageTraits<psm>::PageLookupTableT& table,
+                               const u8* pixels, usz pitch, u32 rows)
+    {
+        using Traits = PixelStorageTraits<psm>;
+        using Pixel = typename Traits::PackedT;
+        constexpr u32 width = Traits::PageExtent().x;
+        // The aligned base has already been applied, so only the zero-block swizzle remains.
+        for (u32 y = 0; y < rows; ++y)
+        {
+            const u8* source = pixels + y * pitch;
+            const auto& offsets = table[0][y];
+            for (u32 x = 0; x < width; ++x, source += 4)
+            {
+                u8* destination = page + offsets[x] * sizeof(Pixel);
+                Pixel value;
+                if constexpr (psm == C16 || psm == C16S)
+                {
+                    const u32 alpha = (u32(source[3]) * 128u + 127u) / 255u;
+                    value = static_cast<Pixel>((source[0] >> 3) | ((source[1] >> 3) << 5) |
+                                               ((source[2] >> 3) << 10) | (alpha >= 0x40u ? 0x8000u : 0u));
+                }
+                else
+                {
+                    value = u32(source[0]) | (u32(source[1]) << 8) | (u32(source[2]) << 16);
+                    if constexpr (psm == C24)
+                    {
+                        Pixel old;
+                        std::memcpy(&old, destination, sizeof(Pixel));
+                        value |= old & 0xFF000000u;
+                    }
+                    else
+                    {
+                        const u32 alpha = (u32(source[3]) * 128u + 127u) / 255u;
+                        value |= alpha << 24;
+                    }
+                }
+                std::memcpy(destination, &value, sizeof(Pixel));
+            }
+        }
+    }
+
+    bool WriteColorPageRgba8(u8* data, u32 psm, u32 page, const u8* pixels, usz pitch, u32 rows)
+    {
+        u8* destination = data + (page % (MEMORY_SIZE / GS_PAGE_SIZE)) * GS_PAGE_SIZE;
+        switch (static_cast<PixelStorageMode>(psm))
+        {
+        case C32: WriteColorPage<C32>(destination, PageTableC32, pixels, pitch, rows); return true;
+        case C24: WriteColorPage<C24>(destination, PageTableC32, pixels, pitch, rows); return true;
+        case C16: WriteColorPage<C16>(destination, PageTableC16, pixels, pitch, rows); return true;
+        case C16S: WriteColorPage<C16S>(destination, PageTableC16S, pixels, pitch, rows); return true;
+        default: return false;
+        }
+    }
+
     void WriteCT32(u8* data, u32 bp, u32 bw, u32 x, u32 y, u32 value)
     {
         PixelStorageTraits<C32>::Write(PageTableC32, data, bp, bw, x, y, value);
