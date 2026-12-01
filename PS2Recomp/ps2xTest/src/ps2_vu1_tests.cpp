@@ -1233,7 +1233,10 @@ void register_ps2_vu1_tests()
                         0u,
                         0u,
                         0u,
-                        14u);
+                        10u);
+            t.IsTrue(captured.empty(), "PATH1 must wait for the final qword's two-cycle credit");
+            vu1.resume(vuCode, PS2_VU1_CODE_SIZE, vuData, PS2_VU1_DATA_SIZE,
+                       gs, &mem, 0u, 0u, 1u);
 
             t.Equals(captured.size(), static_cast<size_t>(1u), "XGKICK should emit one wrapped GIF packet");
             if (!captured.empty())
