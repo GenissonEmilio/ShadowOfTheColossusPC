@@ -1033,9 +1033,6 @@ void VU1Interpreter::catchUpXgkickSlow()
     if (!m_xgkick.active || !m_activeVuData || m_activeVuDataSize == 0u)
         return;
 
-    const uint32_t vuBytes = m_activeVuDataSize;
-    const uint32_t wrapMask = vuBytes - 1u;
-    const bool powerOfTwo = (vuBytes & wrapMask) == 0u;
     m_xgkick.cycleCredit += static_cast<uint32_t>(std::min<uint64_t>(elapsed, 0x40000u));
     while (m_xgkick.active && m_xgkick.cycleCredit >= 2u)
     {
@@ -1048,32 +1045,17 @@ void VU1Interpreter::catchUpXgkickSlow()
         }
 
         const uint32_t qwordOffset = m_xgkick.copiedBytes;
-        const uint32_t absolute = m_xgkick.sourceAddress + qwordOffset;
-        const uint32_t source = powerOfTwo ? absolute & wrapMask : absolute % vuBytes;
-        const uint32_t contiguous = vuBytes - source;
-        uint32_t copyBytes = 16u;
-        if (m_xgkick.cycleCredit >= 2u && contiguous >= 32u && m_xgkick.currentTagEnd >= qwordOffset + 32u)
+        const uint32_t source = (m_xgkick.sourceAddress + m_xgkick.copiedBytes) % m_activeVuDataSize;
+        if (source + 16u <= m_activeVuDataSize)
         {
-            // The scheduler calls us before a VU store can modify a future
-            // qword. Consume only the cycles it has already granted, ending
-            // at the next tag or VU memory wrap.
-            const uint32_t qwords = std::min({1u + m_xgkick.cycleCredit / 2u, contiguous / 16u,
-                                              (m_xgkick.currentTagEnd - qwordOffset) / 16u});
-            copyBytes = qwords * 16u;
-            m_xgkick.cycleCredit -= (qwords - 1u) * 2u;
-            std::memcpy(m_xgkick.packet.data() + qwordOffset, m_activeVuData + source, copyBytes);
-        }
-        else if (contiguous >= 16u)
-        {
-            // Keep the common single-qword transfer inlined by the compiler.
-            std::memcpy(m_xgkick.packet.data() + qwordOffset, m_activeVuData + source, 16u);
+            std::memcpy(m_xgkick.packet.data() + m_xgkick.copiedBytes, m_activeVuData + source, 16u);
         }
         else
         {
             for (uint32_t i = 0; i < 16u; ++i)
-                m_xgkick.packet[qwordOffset + i] = m_activeVuData[(source + i) % vuBytes];
+                m_xgkick.packet[m_xgkick.copiedBytes + i] = m_activeVuData[(source + i) % m_activeVuDataSize];
         }
-        m_xgkick.copiedBytes += copyBytes;
+        m_xgkick.copiedBytes += 16u;
 
         if (m_xgkick.currentTagEnd == 0u)
         {
