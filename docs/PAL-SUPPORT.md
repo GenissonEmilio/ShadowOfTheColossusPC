@@ -15,26 +15,37 @@ verified v1.00 `MANAGER.XFF`. Other revisions and programs without a compiled
 entry use the interpreter. The launcher links the programs into the local PAL
 executable and reuses that executable on subsequent launches.
 
-PAL uses the OpenGL compatibility renderer and the video mode selected in the
-original game. The 50/60 Hz choice controls the guest video signal. To see
-how often the game renders a new frame, open F1 and enable **Show FPS**.
-The counter shows the rate of new pictures and how often the game submits
-display lists. Use the memory card to save progress. Frame generation, quick
-save states, and the dedicated assist patches require the North American edition.
+The OpenGL compatibility renderer, **GS**, is the default. To try the native
+renderer, choose **Graphics → PAL renderer → Native (experimental)** in
+the standalone launcher, then press **Play**. RecompLauncher exposes the
+same preference under **PAL renderer**. Changes take effect the next time
+you open the game. You can select **GS compatibility** for scenes that
+still have visual differences.
+
+Both renderers honor the game's original 50/60 Hz selection. Open F1 and
+enable **Show FPS** to see the rate of new pictures and how often the game
+submits display lists. Use the memory card to save PAL progress. Quick save
+states and the dedicated assist patches require the North American edition.
 
 ## Native renderer development
 
 On desktop, `SOTC_PAL_NATIVE_PREVIEW=compare` draws the native preview alongside
 the compatibility renderer. The compatibility image remains on screen. The
-preview reads the PAL draw and scanout sizes, the game's cinematic bars and
-fade commands, and the PAL fog and bloom parameters. It also draws the title
-backdrop and regular sprites that use NTO2 textures. Fonts, HUD, subtitles,
-the projected solar flare and other scene effects still need their native
-implementations.
+native path reads the PAL draw and scanout sizes, the game's cinematic bars
+and fade commands, and the PAL fog and bloom parameters. It also captures
+the title backdrop, textured captions, grip and charge gauges, SDK glyphs,
+animated cloth, and stencil shadows from their original draw data. It uses
+the PAL draw layers for planar reflections and water refraction. The projected
+solar flare uses the game's fan geometry and sprite sequence, with occlusion
+evaluated against the scene depth on the GPU.
 
-For a hidden benchmark on a separate test profile, set
-`SOTC_PAL_NATIVE_PREVIEW=present`, `PS2X_HIDDEN_WINDOW=1` and
-`PS2X_GS_NODRAW=1`. The original renderer runs through startup and switches
-after the native renderer publishes a 3D frame. Run the same input route with
-and without the preview and count new frames. Take comparison captures in a
-separate run so readback stays out of the timing measurement.
+The launcher starts native PAL with `SOTC_PAL_NATIVE_PREVIEW=play` and
+`PS2X_GS_NODRAW=1`. The compatibility renderer displays startup and PSS
+movies. The game resumes native presentation when the next 3D frame is ready.
+Both desktop renderers feed the PAL movie decoder from the original game's
+stream reader, including when a movie is reopened after skipping it.
+
+For a hidden benchmark on a separate test profile, also set
+`PS2X_HIDDEN_WINDOW=1` on the game process. Count new frames on the same input
+route with both renderers. Take comparison captures in a separate run to keep
+readback out of the timing measurement.

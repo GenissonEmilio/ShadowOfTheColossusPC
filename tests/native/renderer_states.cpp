@@ -10,8 +10,10 @@
 #include "runtime/native_tuning.h"
 #include "desktop_frame_pacing.h"
 #include "native/native_history_state.h"
+#include "native/native_pal_solar_flare.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -376,6 +378,79 @@ int main(int argc, char **argv) {
           "cinematic blur retains the earlier glow blend and the later letterbox");
     check(compositeThenBlur(true) == composite,
           "redraw uses the composited source when a screen effect precedes blur");
+
+    using S = native_renderer::detail::PalSolarFlare;
+    S solar;
+    solar.enabled = true;
+    solar.resetHistory = true;
+    solar.drawWidth = 64;
+    solar.drawHeight = 48;
+    solar.z = 500;
+    solar.zB = 1000.0f;
+    solar.spriteMask = S::requiredSprites;
+    for (uint32_t i = 0; i < S::fanCount; ++i)
+    {
+        auto *fan = solar.vertices.data() + i * S::fanVertices;
+        fan[0] = {32.0f, 18.0f, i == 0 ? 0x802060FFu : 0x082060FFu};
+        for (uint32_t n = 1; n < S::fanVertices; ++n)
+        {
+            const float a = float(n - 1) * (6.283185307f / 32.0f);
+            fan[n] = {32.0f + std::cos(a) * 22.0f, 18.0f + std::sin(a) * 20.0f, 0};
+        }
+    }
+    solar.vertexCount = static_cast<uint32_t>(solar.vertices.size());
+    const auto solarSprite = [&](uint32_t index, float dstW, float dstH, float srcW, float srcH) {
+        solar.sprites[index] = {{-0.5f - dstW / 2, -0.5f - dstH / 2, dstW, dstH},
+                                {0.0f, 0.0f, srcW, srcH}, {1, 1, 1, 1}};
+    };
+    solarSprite(S::Reduce256, 256, 256, 64, 48);
+    solarSprite(S::Reduce128, 128, 128, 256, 256);
+    solarSprite(S::Reduce64, 64, 64, 128, 128);
+    solarSprite(S::ApplyHistory, 64, 64, 64, 64);
+    solarSprite(S::BlurBase, 64, 64, 64, 64);
+    for (uint32_t i = S::BlurFirst; i <= S::BlurLast; ++i)
+        solarSprite(i, 64, 64, 64, 64);
+    for (uint32_t i = S::ZoomFirst; i <= S::ZoomLast; ++i)
+        solarSprite(i, 64, 64, 64, 64);
+    solarSprite(S::Enlarge128, 128, 128, 64, 64);
+    solarSprite(S::Enlarge256, 256, 256, 128, 128);
+    solarSprite(S::Composite, 64, 48, 256, 256);
+
+    tuning.midFrameRedraw = 0;
+    const auto renderSolar = [&](float wallLeft, const S *effect) {
+        native_renderer::beginFrame();
+        native_renderer::setBloom({});
+        native_renderer::setGlowComposite({});
+        using V = native_renderer::Vertex;
+        const V wall[] = {
+            {wallLeft,-1,0,0,0,1,0,0,0,0,0,128}, {1,-1,0,0,0,1,0,0,0,0,0,128},
+            {1,1,0,0,0,1,0,0,0,0,0,128}, {wallLeft,-1,0,0,0,1,0,0,0,0,0,128},
+            {1,1,0,0,0,1,0,0,0,0,0,128}, {wallLeft,1,0,0,0,1,0,0,0,0,0,128}
+        };
+        const uint64_t mesh = ++frameNumber;
+        native_renderer::uploadMesh(mesh, wall, 6);
+        native_renderer::DrawState state;
+        state.order = 2;
+        native_renderer::draw(mesh, clip, state);
+        drawScreen(0.7f, 1.0f, 0, 0, 28);
+        if (effect)
+            native_renderer::detail::stagePalSolarFlare(effect);
+        return finishCinema(64);
+    };
+    const auto redAt = [](const auto &rgba, uint32_t x, uint32_t y) { return rgba[(y * 64 + x) * 4]; };
+    const auto clearSolar = renderSolar(1.0f, &solar);
+    check(redAt(clearSolar, 23, 23) > 30 && redAt(clearSolar, 41, 23) > 30 && redAt(clearSolar, 23, 53) == 0 &&
+          redAt(clearSolar, 32, 4) == 0, "PAL flare follows guest draw-height coordinates and stays behind later overlays");
+    const auto partialSolar = renderSolar(0.0f, &solar);
+    check(redAt(partialSolar, 23, 23) == redAt(clearSolar, 23, 23) && redAt(partialSolar, 41, 23) == 0,
+          "PAL flare uses world depth per pixel before reducing the fan mask");
+    solar.resetHistory = false;
+    solar.spriteMask |= S::blurSprites;
+    const auto historySolar = renderSolar(-1.0f, &solar);
+    check(redAt(historySolar, 23, 23) > 30 && redAt(historySolar, 41, 23) == 0,
+          "PAL solar feedback carries the earlier visible mask through the guest history pass");
+    const auto absentSolar = renderSolar(-1.0f, nullptr);
+    check(redAt(absentSolar, 23, 23) == 0, "a frame with no PAL flare packet draws no stale flare");
 
     if (shared) {
         Image savedFrame = LoadImageFromTexture(textureView(retained));

@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/desktop"))
 from graphics import RECOMP_SETTINGS_KEYS, Graphics
 from import_disc import identify_disc
+from language import PAL_RENDERERS, PREFERENCES
 from model import Library, atomic_json
 from pipeline import BOOT, PAL_BOOT, Pipeline, executable_name
 from recomp_cli import run
@@ -31,13 +32,64 @@ class RecompLauncherTests(unittest.TestCase):
         self.assertEqual(profile["start"]["args"], ["--play", "--data-dir", profile_path])
         self.assertEqual(profile["prepare"]["args"], ["--prepare", "--rom", "{game}", "--data-dir", profile_path])
         self.assertEqual(profile["config"][0]["file"], [{"path": profile_path + "/player/celosia_settings.cfg"}])
-        defaults = profile["config"][0]["new"]
-        self.assertEqual(set(defaults), set(RECOMP_SETTINGS_KEYS))
+        files = {config["id"]: config for config in profile["config"]}
+        self.assertEqual(set(files["main"]["new"]), set(RECOMP_SETTINGS_KEYS))
+        self.assertEqual(files["launcher"]["format"], "json")
+        self.assertEqual(files["launcher"]["file"], [{"path": profile_path + "/" + PREFERENCES}])
+        self.assertEqual(json.loads(files["launcher"]["new"]["pal_renderer"]), "gs")
         for option in profile["settings"]:
+            defaults = files[option.get("in", "main")]["new"]
             for key, value in option["defaults"].items():
                 self.assertEqual(defaults[key], value)
             for choice in option["choices"]:
                 self.assertLessEqual(choice["set"].keys(), defaults.keys())
+        renderer = next(option for option in profile["settings"] if option["id"] == "pal_renderer")
+        self.assertEqual(tuple(json.loads(choice["set"]["pal_renderer"]) for choice in renderer["choices"]), PAL_RENDERERS)
+
+    def test_pal_play_uses_profile_renderer_and_keeps_visible_original_boot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            library = Library(root / "data", root / "program")
+            boot = root / PAL_BOOT
+            boot.touch()
+            library.state = {"disc": str(boot)}
+            game = root / executable_name("game")
+            with (patch("recomp_cli.Library.for_launch", return_value=library),
+                  patch.object(library, "prepare_game", return_value=game),
+                  patch.dict("os.environ", {"SOTC_PAL_NATIVE_PREVIEW": "present", "PS2X_HIDDEN_WINDOW": "1",
+                                             "SOTC_PAL_NATIVE_COMPARE": "1", "SOTC_PAL_NATIVE_SKIN_COMPARE": "1",
+                                             "PS2X_GS_NODRAW": "1", "PS2X_MODULE_CAPTURE": "1"}),
+                  patch("gpu.prefer_windows_gpu"), patch("gpu.prefer_discrete_gpu"),
+                  patch("model.subprocess.Popen", return_value=Mock(wait=Mock(return_value=0))) as play):
+                for saved, mode in (({}, "gs"), ({"pal_renderer": "native"}, "native"),
+                                    ({"pal_renderer": "gs"}, "gs"), ({"pal_renderer": "present"}, "gs")):
+                    with self.subTest(saved=saved):
+                        atomic_json(library.directory / PREFERENCES, saved)
+                        self.assertEqual(run(["--play", "--data-dir", str(library.directory)]), 0)
+                        self.assertEqual(play.call_args.args[0], [str(game), str(boot)])
+                        environment = play.call_args.kwargs["env"]
+                        self.assertEqual(environment["SOTC_NATIVE"], "0")
+                        self.assertEqual(environment["SOTC_NATIVE_GL"], "1")
+                        self.assertEqual(environment["PS2X_NATIVE_IOP_BOOT"], "0")
+                        self.assertNotIn("PS2X_HIDDEN_WINDOW", environment)
+                        self.assertNotIn("PS2X_MODULE_CAPTURE", environment)
+                        self.assertNotIn("SOTC_PAL_NATIVE_COMPARE", environment)
+                        self.assertNotIn("SOTC_PAL_NATIVE_SKIN_COMPARE", environment)
+                        self.assertEqual(environment.get("SOTC_PAL_NATIVE_PREVIEW"), "play" if mode == "native" else None)
+                        self.assertEqual(environment.get("PS2X_GS_NODRAW"), "1" if mode == "native" else None)
+                        self.assertIn(f"[launcher] pal_renderer={mode}\n",
+                                      (library.directory / "last-game.log").read_text())
+
+                atomic_json(library.directory / PREFERENCES, {"pal_renderer": "native"})
+                library.launch(test=True)
+                environment = play.call_args.kwargs["env"]
+                self.assertEqual(environment["SOTC_PAL_NATIVE_PREVIEW"], "play")
+                self.assertEqual(environment["PS2X_HIDDEN_WINDOW"], "1")
+                self.assertEqual(environment["PS2X_EXIT_AT_FRAME"], "600")
+                self.assertNotIn("PS2X_MODULE_CAPTURE", environment)
+                with patch.dict("os.environ", {"PS2X_EXIT_AT_FRAME": "4000"}):
+                    library.launch(test=True)
+                self.assertEqual(play.call_args.kwargs["env"]["PS2X_EXIT_AT_FRAME"], "4000")
 
     def test_setup_and_play_reuse_completed_game_and_external_settings(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -13,6 +13,7 @@
 // depth (bloom mask, depth of field) are left out there for now.
 #include "native_backend.h"
 #include "native_history_state.h"
+#include "native_pal_solar_flare.h"
 #include "runtime/native_tuning.h"
 
 #if defined(_WIN32) || defined(__APPLE__) || defined(__linux__) || (defined(__vita__) && defined(PS2X_VITA_SDL2_SHIM))
@@ -80,6 +81,65 @@ extern "C" unsigned int _newlib_heap_size_user;      // ps2_vita_runtime.cpp
 namespace
 {
     constexpr float kNearW = 0.1f;
+#if defined(PS2X_NATIVE_GL_SHARED)
+    using native_renderer::detail::PalSolarFlare;
+    thread_local const PalSolarFlare *stagedPalSolarFlare = nullptr;
+
+    const char *kSolarVertex = R"(layout(location = 0) in vec2 aPos;
+layout(location = 1) in vec4 aColor;
+uniform int uPass;
+uniform vec2 uSize;
+uniform vec4 uRect, uUV;
+out vec2 vUV;
+out vec4 vColor;
+void main()
+{
+    vec2 t = aPos * 0.5 + 0.5;
+    vec2 xy = uPass == 0 ? aPos : uRect.xy + t * uRect.zw;
+    // The GS samples integer position coordinates.
+    gl_Position = vec4(((xy + 0.5) / uSize * 2.0 - 1.0) * vec2(1.0, -1.0), 0.0, 1.0);
+    vUV = uUV.xy + t * uUV.zw;
+    vColor = aColor;
+}
+)";
+
+    const char *kSolarFragment = R"(uniform sampler2D uSrc, uDepth;
+uniform int uPass;
+uniform vec2 uSize;
+uniform vec4 uTint;
+uniform vec3 uZ;
+uniform float uScale;
+in vec2 vUV;
+in vec4 vColor;
+out vec4 oColor;
+void main()
+{
+    if (uPass == 0)
+    {
+        ivec2 size = textureSize(uDepth, 0);
+        ivec2 pixel = min(ivec2(gl_FragCoord.xy / uSize * vec2(size)), size - 1);
+        float d = texelFetch(uDepth, pixel, 0).r;
+        float sceneZ = d >= 1.0 ? 0.0 : uZ.y + uZ.z * (1.0 - d) / 0.1;
+        if (sceneZ > uZ.x + 0.5)
+            discard;
+        vec4 shade = floor(vColor * 255.0 + 0.001);
+        oColor = vec4(floor(shade.rgb * shade.a / 128.0), shade.a) / 255.0;
+        return;
+    }
+    vec2 size = vec2(textureSize(uSrc, 0));
+    vec2 uv = vUV;
+    if (uPass == 4) // four zoom sprites, region clamp to texels 2 through 61
+        uv = clamp(uv, vec2(2.5), size - 2.5);
+    vec4 texel = floor(texture(uSrc, vec2(uv.x, size.y - uv.y) / size) * 255.0 + 0.001);
+    if (uPass >= 3) // PSMCT24 uses TEXA's alpha
+        texel.a = 128.0;
+    vec4 col = min(floor(texel * uTint), 255.0);
+    if (uPass >= 2) // ALPHA_1 = 0x48: Add (Cs x As)
+        col.rgb = floor(col.rgb * col.a / 128.0) * uScale;
+    oColor = col / 255.0;
+}
+)";
+#endif
 #if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
     bool alphaBatching()
     {
@@ -292,6 +352,20 @@ void main()
     oColor = vec4(rgb, alpha);
 }
 )";
+
+#if defined(PS2X_NATIVE_GL_SHARED)
+    const char *kShadowVolumeVertex = R"(layout(location = 0) in vec3 aPos;
+uniform vec4 uClip[4];
+void main()
+{
+    vec4 c = uClip[0] * aPos.x + uClip[1] * aPos.y + uClip[2] * aPos.z + uClip[3];
+    gl_Position = vec4(c.x, c.y, c.w - 0.2, c.w);
+}
+)";
+    // CPU-expanded volume vertices have alpha 0x80. The general shader
+    // would discard none, and all colour channels are masked on this pass.
+    const char *kShadowVolumeFragment = "void main() {}";
+#endif
 
     // Full-screen passes: a triangle over the screen, uv 0..1 (y up).
     const char *kQuadVertex = R"(layout(location = 0) in vec2 aPos;
@@ -822,6 +896,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
     {
         GLuint mainProgram = 0, quadProgram = 0;
         GLuint skinProgram = 0; // the main program posing a skinned mesh's bind pose first (0: not built)
+        GLuint shadowVolumeProgram = 0;
+        GLint shadowClipLocation = -1;
 #if defined(__ANDROID__)
         bool hasDepthClamp = false;
         GLint shadowDepthLocation = -1;
@@ -866,6 +942,16 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         // The GS chain (as Metal): 0 mask 256, 1 128, 2 64, 3 64 lerped, 4 64 history, 5 128, 6 256.
         Target gsBloom[7];
         bool gsBloomHistory = false;
+#if defined(PS2X_NATIVE_GL_SHARED)
+        Target solarMask, solarHistory;
+        GLuint solarProgram = 0, solarBuffer = 0;
+        struct SolarUniforms
+        {
+            GLint pass, size, rect, uv, tint, z, scale;
+        } solarUniforms{};
+        bool solarInitialized = false, solarHistoryValid = false;
+        PalSolarFlare solarFlare;
+#endif
         uint32_t width = 0, height = 0;
 #if defined(__linux__) && !defined(__ANDROID__)
         // Opt-in investigation only: the first 240 frames containing the
@@ -1364,6 +1450,18 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
             if (!mainProgram || !quadProgram)
                 return false;
+#if defined(PS2X_NATIVE_GL_SHARED)
+            const char *palPreview = std::getenv("SOTC_PAL_NATIVE_PREVIEW");
+            if (palPreview && (std::strcmp(palPreview, "play") == 0 || std::strcmp(palPreview, "present") == 0 ||
+                               std::strcmp(palPreview, "compare") == 0))
+            {
+                shadowVolumeProgram = program(kShadowVolumeVertex, kShadowVolumeFragment, {"aPos"});
+                if (shadowVolumeProgram)
+                    shadowClipLocation = glGetUniformLocation(shadowVolumeProgram, "uClip");
+                if (shadowClipLocation >= 0)
+                    std::fprintf(stderr, "[native:gl] PAL stencil shader active\n");
+            }
+#endif
 #if defined(__ANDROID__)
             shadowDepthLocation = glGetUniformLocation(mainProgram, "uClampShadowDepth");
 #endif
@@ -2038,7 +2136,133 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             glDrawArrays(GL_TRIANGLES, 0, corners ? 6 : 3);
         }
 
-        // The colour of `from` into `to` (bilinear: reducing blurs it).
+#if defined(PS2X_NATIVE_GL_SHARED)
+        void drawPalSolarFlare()
+        {
+            if (!solarInitialized)
+            {
+                solarInitialized = true;
+                solarProgram = program(kSolarVertex, kSolarFragment, {"aPos", "aColor"});
+                if (solarProgram)
+                {
+                    useProgram(solarProgram);
+                    const auto at = [&](const char *name) { return glGetUniformLocation(solarProgram, name); };
+                    glUniform1i(at("uSrc"), 0);
+                    glUniform1i(at("uDepth"), 2);
+                    solarUniforms = {at("uPass"), at("uSize"), at("uRect"), at("uUV"), at("uTint"), at("uZ"), at("uScale")};
+                    glGenBuffers(1, &solarBuffer);
+                }
+            }
+            if (!solarProgram)
+                return;
+
+            const auto &flare = solarFlare;
+            if (solarMask.width != flare.drawWidth || solarMask.height != flare.drawHeight || !solarMask.texture)
+            {
+                boundFbo = ~0u; // makeTarget binds the framebuffer directly
+                solarHistoryValid = false;
+                if (!makeTarget(solarMask, flare.drawWidth, flare.drawHeight, false))
+                {
+                    destroyTarget(solarMask);
+                    return;
+                }
+            }
+            if (!solarHistory.texture)
+            {
+                boundFbo = ~0u;
+                if (!makeTarget(solarHistory, 64, 64, false))
+                {
+                    destroyTarget(solarHistory);
+                    return;
+                }
+            }
+
+            useProgram(solarProgram);
+            glDisable(GL_DEPTH_TEST);
+            glDepthMask(GL_FALSE);
+            glDisable(GL_STENCIL_TEST);
+            glDisable(GL_CULL_FACE);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            glEnableVertexAttribArray(0);
+            for (GLuint i = 2; i < 4; ++i)
+                glDisableVertexAttribArray(i);
+            const auto clear = [&](const Target &target) {
+                bindTarget(target);
+                glClearColor(0.0f, 0.0f, 0.0f, 128.0f / 255.0f);
+                glClear(GL_COLOR_BUFFER_BIT);
+            };
+            const auto &u = solarUniforms;
+            clear(solarMask);
+            bindTexture(2, color.depth);
+            glUniform1i(u.pass, 0);
+            glUniform2f(u.size, static_cast<float>(flare.drawWidth), static_cast<float>(flare.drawHeight));
+            glUniform3f(u.z, static_cast<float>(flare.z), flare.zA, flare.zB);
+            glEnable(GL_BLEND);
+            glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+            glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ONE, GL_ZERO);
+            glBindBuffer(GL_ARRAY_BUFFER, solarBuffer);
+            glBufferData(GL_ARRAY_BUFFER, sizeof(flare.vertices), flare.vertices.data(), GL_STREAM_DRAW);
+            glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(PalSolarFlare::Vertex), nullptr);
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(PalSolarFlare::Vertex),
+                                  reinterpret_cast<void *>(offsetof(PalSolarFlare::Vertex, color)));
+            for (uint32_t i = 0; i < PalSolarFlare::fanCount; ++i)
+                glDrawArrays(GL_TRIANGLE_FAN, i * PalSolarFlare::fanVertices, PalSolarFlare::fanVertices);
+
+            glDisableVertexAttribArray(1);
+            glBindBuffer(GL_ARRAY_BUFFER, blurBuffer);
+            glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+            const auto sprite = [&](uint32_t index, const Target &src, const Target &dst, int pass) {
+                bindTarget(dst);
+                bindTexture(0, src.texture);
+                const auto &s = flare.sprites[index];
+                const bool composite = index == PalSolarFlare::Composite;
+                const uint32_t dw = composite ? flare.drawWidth : dst.width;
+                const uint32_t dh = composite ? flare.drawHeight : dst.height;
+                glUniform1i(u.pass, pass);
+                glUniform1f(u.scale, composite ? flare.strength : 1.0f);
+                glUniform2f(u.size, static_cast<float>(dw), static_cast<float>(dh));
+                glUniform4f(u.rect, s.rect[0] + dw / 2.0f, s.rect[1] + dh / 2.0f, s.rect[2], s.rect[3]);
+                glUniform4fv(u.uv, 1, s.uv.data());
+                glUniform4fv(u.tint, 1, s.color.data());
+                if (pass == 1)
+                    glDisable(GL_BLEND);
+                else
+                {
+                    glEnable(GL_BLEND);
+                    glBlendFuncSeparate(GL_ONE, GL_ONE, composite ? GL_ZERO : GL_ONE, composite ? GL_ONE : GL_ZERO);
+                }
+                glDrawArrays(GL_TRIANGLES, 0, 6);
+            };
+            using S = PalSolarFlare;
+            clear(gsBloom[0]); sprite(S::Reduce256, solarMask, gsBloom[0], 1);
+            clear(gsBloom[1]); sprite(S::Reduce128, gsBloom[0], gsBloom[1], 1);
+            clear(gsBloom[2]); sprite(S::Reduce64, gsBloom[1], gsBloom[2], 1);
+
+            // The guest adds the previous 64 x 64 target before writing the
+            // next feedback frame. The composite enlarges the reduced image.
+            if (flare.spriteMask & (1u << S::ApplyHistory))
+            {
+                if (solarHistoryValid)
+                    sprite(S::ApplyHistory, solarHistory, gsBloom[2], 3);
+                clear(solarHistory);
+                sprite(S::BlurBase, gsBloom[2], solarHistory, 1);
+                for (uint32_t i = S::BlurFirst; i <= S::BlurLast; ++i)
+                    sprite(i, gsBloom[2], solarHistory, 2);
+            }
+            else if (!solarHistoryValid)
+                clear(solarHistory);
+            for (uint32_t i = S::ZoomFirst; i <= S::ZoomLast; ++i)
+                sprite(i, gsBloom[2], solarHistory, 4);
+            solarHistoryValid = true;
+
+            clear(gsBloom[5]); sprite(S::Enlarge128, gsBloom[2], gsBloom[5], 1);
+            clear(gsBloom[6]); sprite(S::Enlarge256, gsBloom[5], gsBloom[6], 1);
+            sprite(S::Composite, gsBloom[6], colorPlain, 3);
+        }
+#endif
+
+        // Bilinear copy between two colour targets.
         void copy(const Target &from, const Target &to)
         {
             bindTexture(0, from.texture);
@@ -2420,6 +2644,16 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         ensureTargets(w, h);
         uint32_t alphaSplitTriangles = 0, alphaRangeDraws = 0, alphaDepthDraws = 0, alphaCulledTriangles = 0;
         boundFbo = boundProgram = ~0u;
+#if defined(PS2X_NATIVE_GL_SHARED)
+        if (solarFlare.resetHistory)
+            solarHistoryValid = false;
+        if (solarHistoryValid && solarFlare.fadeHistory && !solarFlare.enabled)
+        {
+            const float fade[4] = {8.0f / 128.0f, 0, 0, 0};
+            glDisable(GL_STENCIL_TEST);
+            quad(solarHistory, 5, QuadBlend::Darken, fade);
+        }
+#endif
 #if defined(__linux__) && !defined(__ANDROID__)
         static const bool waterCopyTrace = std::getenv("SOTC_WATER_COPY_TRACE") != nullptr;
         waterCopyTraceActive = waterCopyTrace && waterCopyTraceFrames < 240u &&
@@ -2638,7 +2872,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 const bool skinned = mesh->second.skinned;
                 if (skinned && (!skinProgram || !d.state.skinPalette))
                     continue;
-                useProgram(skinned ? skinProgram : mainProgram);
+                const bool stencilOnly = shadowClipLocation >= 0 && d.state.shadowVolume && !skinned;
+                useProgram(stencilOnly ? shadowVolumeProgram : (skinned ? skinProgram : mainProgram));
 #if !defined(PS2X_NATIVE_VITA)
                 const float noAlphaTest[4] = {};
 #endif
@@ -2693,27 +2928,35 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                                               reinterpret_cast<const void *>(i == 4 ? offsetof(native_renderer::SkinVertex, bone) : offsetof(native_renderer::SkinVertex, weight)));
                     }
                 }
-                uniform4(uClip, d.clip, 4);
-                if (d.state.lit || d.state.fresnel) // read by the vertex program only then
+                if (stencilOnly)
+                    glUniform4fv(shadowClipLocation, 4, d.clip);
+                else
                 {
-                    uniform4(uDirections, d.state.light, 4);
-                    uniform4(uColours, d.state.light + 16, 4);
+                    uniform4(uClip, d.clip, 4);
+                    if (d.state.lit || d.state.fresnel) // read by the vertex program only then
+                    {
+                        uniform4(uDirections, d.state.light, 4);
+                        uniform4(uColours, d.state.light + 16, 4);
+                    }
                 }
                 if (d.state.shadowVolume)
                 {
                     if (backgroundOnly)
                         continue;
+                    if (!stencilOnly)
+                    {
 #if !defined(PS2X_NATIVE_VITA)
-                    uniform4(uAlphaTest, noAlphaTest, 1);
+                        uniform4(uAlphaTest, noAlphaTest, 1);
 #endif
+                        const float misc[4] = {0, 1, 0, 0}, none[4] = {0, 0, 0, 0};
+                        uniform4(uMisc, misc, 1);
+                        uniform4(uFogB, none, 1);
+                        uniform4(uFogC, none, 1);
+                        uniform4(uFogA, none, 1);
+                        uniform4(uFogColour, none, 1);
+                        uniform4(uDebug, none, 1);
+                    }
                     // The count where the faces pass the depth test: front +1, back -1.
-                    const float misc[4] = {0, 1, 0, 0}, none[4] = {0, 0, 0, 0};
-                    uniform4(uMisc, misc, 1);
-                    uniform4(uFogB, none, 1);
-                    uniform4(uFogC, none, 1);
-                    uniform4(uFogA, none, 1);
-                    uniform4(uFogColour, none, 1);
-                    uniform4(uDebug, none, 1);
                     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
 #if defined(PS2X_NATIVE_VITA)
                     // vitaGL bakes the colour mask into the fragment program's
@@ -3421,7 +3664,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         struct Event
         {
             uint32_t order;
-            int blur; // -1 bloom, -2 glow, -3 shadows, -4 refraction copy, -5 depth of field
+            int blur; // -1 bloom, -2 glow, -3 shadows, -4 refraction copy, -5 depth of field, -9 solar flare
             int prefix = -1; // midFrameRedraw: the target its picture so far was drawn into
         };
         std::vector<Event> events;
@@ -3447,6 +3690,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
         else
             bloomHistory = gsBloomHistory = false;
+#if defined(PS2X_NATIVE_GL_SHARED)
+        if (solarFlare.enabled)
+            events.push_back({20u, -9});
+#endif
         for (size_t i = 0; i < blurs.size(); ++i)
             events.push_back({blurs[i].order, static_cast<int>(i)});
         std::stable_sort(events.begin(), events.end(), [](const Event &x, const Event &y) { return x.order < y.order; });
@@ -3561,6 +3808,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             from = ev.order;
             if (ev.blur == -8)
                 bloomMask();
+#if defined(PS2X_NATIVE_GL_SHARED)
+            else if (ev.blur == -9)
+                drawPalSolarFlare();
+#endif
             else if (ev.blur == -6)
                 doFog();
             else if (ev.blur == -5)
@@ -3898,6 +4149,14 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             r->frameMeshes.swap(m_rec.frameMeshes);
             r->fog = m_rec.fog;
             r->bloom = m_rec.bloom;
+#if defined(PS2X_NATIVE_GL_SHARED)
+            if (const auto *flare = std::exchange(stagedPalSolarFlare, nullptr))
+                r->solarFlare = *flare;
+            else
+                r->solarFlare.enabled = r->solarFlare.resetHistory = r->solarFlare.fadeHistory = false;
+            if (m_skipStateFrame)
+                r->solarHistoryValid = false;
+#endif
             r->glow = m_rec.glow;
             r->dof = m_rec.dof;
             r->hold = m_rec.hold || m_skipStateFrame;
@@ -4614,6 +4873,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 
 namespace native_renderer::detail
 {
+#if defined(PS2X_NATIVE_GL_SHARED)
+    void stagePalSolarFlare(const PalSolarFlare *flare)
+    {
+        stagedPalSolarFlare = flare;
+    }
+#endif
     Backend *createGlBackend(std::function<void()> makeCurrent, bool sharePresentation)
     {
         auto *renderer = new Renderer();

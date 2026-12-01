@@ -482,12 +482,15 @@ class PreferencesTests(unittest.TestCase):
             self.assertFalse(defaults["launcher_fullscreen"])
             self.assertTrue(defaults["ui_sounds"])
             self.assertEqual(defaults["button_prompts"], "auto")
+            self.assertEqual(defaults["pal_renderer"], "gs")
             self.assertFalse(defaults["infinite_health"])
             self.assertFalse(defaults["infinite_grip"])
             atomic_json(folder / language.PREFERENCES, {"language": "es", "button_prompts": "xbox",
+                                                         "pal_renderer": "native",
                                                          "launcher_fullscreen": True, "ui_sounds": False})
             selected = language.preferences(folder)
         self.assertEqual(selected, {"language": "es", "campaign_languages": {}, "button_prompts": "xbox",
+                                        "pal_renderer": "native",
                                         "launcher_fullscreen": True, "ui_sounds": False,
                                         "infinite_health": False, "infinite_grip": False})
 
