@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -48,7 +49,6 @@ marker.write_text(digest, encoding="ascii")
 
 def check_cache(program, scratch, runtime_header, libraries):
     profile = scratch / "Perfil do jogador 文字"
-    toolchain = program / "compiler/toolchain"
     manifest = {
         "guest_compile_inputs": guest_compile_inputs(program / "compiler"),
         "guest_generator": guest_generator_metadata(program / "compiler/bin" / executable_name("ps2_recomp")),
@@ -58,19 +58,26 @@ def check_cache(program, scratch, runtime_header, libraries):
     (libraries / "empty.a").write_bytes(b"!<arch>\n")
     env = dict(os.environ, SOTC_BUILD_JOBS="1", SOTC_BUILD_CLANG="1", SOTC_BUILD_PCH="1",
                TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch))
-    env["PATH"] = str(toolchain / "bin") + os.pathsep + env.get("PATH", "")
 
-    def build_runtime(value):
+    def toolchain_env(kit):
+        bin_dir = kit / "compiler/toolchain/bin"
+        return dict(env, PATH=str(bin_dir) + os.pathsep + env.get("PATH", ""))
+
+    def build_runtime(value, kit=program):
         source = scratch / "runtime.cpp"
         source.write_text(f'extern "C" int runtime_value() {{ return {value}; }}\n', encoding="utf-8")
         flags = ["--target=x86_64-w64-windows-gnu"] if WINDOWS else []
+        toolchain = kit / "compiler/toolchain"
         clang = toolchain / "bin" / ("clang++.exe" if WINDOWS else "clang++")
-        compile_env = dict(env, LD_LIBRARY_PATH=str(toolchain / "lib"))
-        subprocess.run([clang, *flags, "-c", source, "-o", libraries / "runtime.o"],
+        compile_env = dict(toolchain_env(kit), LD_LIBRARY_PATH=str(toolchain / "lib"))
+        runtime = kit / "compiler" / manifest["link_inputs"][1]
+        runtime.unlink(missing_ok=True)  # Leave the source of any hard link intact.
+        subprocess.run([clang, *flags, "-c", source, "-o", runtime],
                        env=compile_env, cwd=scratch, check=True)
 
     def prepare(build_id, *, opt=True, clang=True, pch=True, cpp=0, shadow=False,
-                angle=False, fallback=False, date_macro=False, all_stages=False, expected_builds):
+                angle=False, fallback=False, date_macro=False, all_stages=False,
+                kit=program, data=profile, file_markers=False, expected_builds):
         # Generate a distinct kit identity without touching the relocated kit's
         # manifest. The cache code independently fingerprints its files on disk.
         kit_manifest = {**manifest, "build_id": build_id}
@@ -79,8 +86,8 @@ def check_cache(program, scratch, runtime_header, libraries):
             # recompiler had been replaced by a legacy build.
             kit_manifest["guest_generator"] = {**manifest["guest_generator"], "sha256": "0" * 64}
         with patch("pipeline.json.loads", return_value=kit_manifest):
-            pipeline = Pipeline(program, profile, dict(env, SOTC_BUILD_CLANG=str(int(clang)),
-                                                       SOTC_BUILD_PCH=str(int(pch))))
+            pipeline = Pipeline(kit, data, dict(toolchain_env(kit), SOTC_BUILD_CLANG=str(int(clang)),
+                                               SOTC_BUILD_PCH=str(int(pch))))
         stage = pipeline.work / "gamecore"
         commands = []
         real_run = pipeline.run
@@ -110,8 +117,10 @@ int main() {
 #endif
     const int value = runtime_value() + CPP_MARKER + generated_function + generated_stub;
     std::printf("%d %d %d\\n%s\\n", value, header_value(), optimized, __FILE__);
+    FILE_MARKER
 }
-'''.replace("CPP_MARKER", str(cpp))
+'''.replace("CPP_MARKER", str(cpp)).replace(
+                    "FILE_MARKER", r'std::puts(header_file());' if file_markers else "")
                 if angle:
                     for header in ("ps2_recompiled_functions.h", "ps2_recompiled_stubs.h"):
                         guest = guest.replace(f'#include "{header}"', f"#include <{header}>")
@@ -151,7 +160,7 @@ int main() {
             assert len(headers) == 1 and Path(headers[0][-1]).parent.name == "output", headers
         assert game.parent == stage
         assert json.loads((pipeline.work / "complete.json").read_text())["build_id"] == build_id
-        return subprocess.check_output([game], env=env, text=True, encoding="utf-8").splitlines()
+        return subprocess.check_output([game], env=toolchain_env(kit), text=True, encoding="utf-8").splitlines()
 
     build_runtime(10)
     first = prepare("fixture-a", expected_builds=1)
@@ -160,6 +169,48 @@ int main() {
     build_runtime(20)
     second = prepare("fixture-b", expected_builds=0)
     assert second == ["20 1 1", first[1]], second
+
+    # Relocation keeps the same profile and generated sources. Use two
+    # physical bundle roots and a different runtime object in the second kit.
+    moved = scratch / "Kit movido 文字"
+
+    def link_or_copy(source, destination):
+        try:
+            os.link(source, destination)
+        except OSError:
+            shutil.copy2(source, destination)
+
+    shutil.copytree(program / "compiler", moved / "compiler", symlinks=True, copy_function=link_or_copy)
+    assert guest_compile_inputs(moved / "compiler") == manifest["guest_compile_inputs"]
+    build_runtime(30, moved)
+    relocation_profile = scratch / "Perfil realocado 文字"
+    original = prepare("fixture-portable-original", data=relocation_profile, file_markers=True,
+                       expected_builds=1)
+    assert original[0] == "20 1 1" and original[1].replace("\\", "/").endswith("/output/fixture.cpp"), original
+    header_path = original[2].replace("\\", "/")
+    assert header_path == "/sotc-compiler/" + runtime_header.relative_to(program / "compiler").as_posix(), original
+    relocated_object = relocation_profile / "guest-objects-v1/scus/clang/gamecore/objects/batch-0000.o"
+    relocated_key = relocated_object.with_suffix(".key")
+    original_object, original_key = relocated_object.read_bytes(), relocated_key.read_bytes()
+    reused = prepare("fixture-portable-moved", kit=moved, data=relocation_profile, file_markers=True,
+                     expected_builds=0)
+    assert reused == ["30 1 1", *original[1:]], reused
+    assert relocated_object.read_bytes() == original_object
+    assert relocated_key.read_bytes() == original_key
+
+    relocated_key.unlink()
+    rebuilt = prepare("fixture-portable-moved-fresh", kit=moved, data=relocation_profile, file_markers=True,
+                      expected_builds=1)
+    assert rebuilt == reused, rebuilt
+    assert relocated_object.read_bytes() == original_object
+    moved_header = moved / runtime_header.relative_to(program)
+    moved_header.unlink()
+    moved_header.write_text(
+        "inline int header_value() { return 3; }\n"
+        "inline const char *header_file() { return __FILE__; }\n", encoding="utf-8")
+    changed = prepare("fixture-portable-moved-header", kit=moved, data=relocation_profile, file_markers=True,
+                      expected_builds=1)
+    assert changed[0] == "30 3 1" and changed[1].replace("\\", "/") == original[1].replace("\\", "/"), changed
 
     # Modify a live include while preserving the packaging metadata. This
     # catches an unsafe cache implementation trusting the manifest alone.
@@ -201,7 +252,8 @@ def main():
         check_packaged_digest(program, Path(temporary))
         try:
             with runtime_header.open("x", encoding="utf-8") as stream:
-                stream.write("inline int header_value() { return 1; }\n")
+                stream.write("inline int header_value() { return 1; }\n"
+                             "inline const char *header_file() { return __FILE__; }\n")
         except FileExistsError:
             raise ValueError(f"The test requires an unused fixture header path: {runtime_header}") from None
         try:
