@@ -7,6 +7,7 @@
 #include "runtime/ps2_pal_profile.h"
 #include "runtime/ps2_vu1.h"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -1202,16 +1203,19 @@ void register_ps2_vu1_tests()
             std::memset(vuCode, 0, PS2_VU1_CODE_SIZE);
             std::memset(vuData, 0, PS2_VU1_DATA_SIZE);
 
-            constexpr uint32_t kLastQw = (PS2_VU1_DATA_SIZE / 16u) - 1u;
-            const uint32_t tagOffset = kLastQw * 16u;
-
-            const uint64_t imageTag = makeGifTag(1u, GIF_FMT_IMAGE, 0u, true);
-            std::memcpy(vuData + tagOffset, &imageTag, sizeof(imageTag));
-
-            for (uint32_t i = 0; i < 16u; ++i)
-            {
-                vuData[i] = static_cast<uint8_t>(0xC0u + i);
-            }
+            constexpr uint32_t tagQw = (PS2_VU1_DATA_SIZE / 16u) - 2u;
+            constexpr uint32_t tagOffset = tagQw * 16u;
+            std::array<uint8_t, 96> expected{};
+            const uint64_t firstTag = makeGifTag(3u, GIF_FMT_IMAGE, 0u, false);
+            const uint64_t lastTag = makeGifTag(1u, GIF_FMT_IMAGE, 0u, true);
+            std::memcpy(expected.data(), &firstTag, sizeof(firstTag));
+            std::memcpy(expected.data() + 64u, &lastTag, sizeof(lastTag));
+            for (uint32_t i = 16u; i < 64u; ++i)
+                expected[i] = static_cast<uint8_t>(0x80u + i);
+            for (uint32_t i = 80u; i < expected.size(); ++i)
+                expected[i] = static_cast<uint8_t>(i);
+            std::memcpy(vuData + tagOffset, expected.data(), 32u);
+            std::memcpy(vuData, expected.data() + 32u, expected.size() - 32u);
 
             const uint32_t lower = makeVuLowerSpecial(0x6Cu, 1u);
             std::memcpy(vuCode + 0u, &lower, sizeof(lower));
@@ -1219,7 +1223,7 @@ void register_ps2_vu1_tests()
             std::memcpy(vuCode + 4u, &upper, sizeof(upper));
 
             VU1Interpreter vu1;
-            vu1.state().vi[1] = static_cast<int32_t>(kLastQw);
+            vu1.state().vi[1] = static_cast<int32_t>(tagQw);
             vu1.execute(vuCode,
                         PS2_VU1_CODE_SIZE,
                         vuData,
@@ -1229,23 +1233,13 @@ void register_ps2_vu1_tests()
                         0u,
                         0u,
                         0u,
-                        3u);
+                        14u);
 
             t.Equals(captured.size(), static_cast<size_t>(1u), "XGKICK should emit one wrapped GIF packet");
             if (!captured.empty())
-            {
-                t.Equals(captured[0].size(), static_cast<size_t>(32u), "wrapped packet should include tag plus one qword payload");
-                bool payloadOk = true;
-                for (uint32_t i = 0; i < 16u; ++i)
-                {
-                    if (captured[0].size() < 32u || captured[0][16u + i] != static_cast<uint8_t>(0xC0u + i))
-                    {
-                        payloadOk = false;
-                        break;
-                    }
-                }
-                t.IsTrue(payloadOk, "wrapped payload should be copied from start of VU1 memory");
-            }
+                t.IsTrue(captured[0].size() == expected.size() &&
+                             std::memcmp(captured[0].data(), expected.data(), expected.size()) == 0,
+                         "PATH1 should preserve all payload qwords, wrap, and tag order");
         });
 
         tc.Run("XGKICK observes stores committed before a future PATH1 qword", [](TestCase &t)
