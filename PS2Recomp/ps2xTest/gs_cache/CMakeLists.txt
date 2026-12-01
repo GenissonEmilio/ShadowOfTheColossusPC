@@ -43,7 +43,8 @@ endfunction()
 
 add_gs_cache_suite(ps2_gs_texture_cache_tests gs_texture_cache_tests.cpp texture
     unaligned_texture unaligned_wrap stale_mirror page_alternation
-    flush_visibility upload_visibility local_copy_visibility raster_visibility
+    flush_visibility upload_visibility movie_tile_upload wrapped_tile_upload cross_page_upload
+    local_copy_visibility raster_visibility
     reset_and_rebind invalid_vram_size reserved_psm)
 
 add_gs_cache_suite(ps2_gs_clut_cache_tests gs_clut_cache_tests.cpp clut

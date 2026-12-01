@@ -3003,8 +3003,23 @@ void GSCpuBackend::uploadImageCpuUnlocked(const uint8_t *data, uint32_t sizeByte
 {
     // Games re-upload the same textures every frame: only pages whose bytes
     // change count as written, so textures decoded from the rest stay valid.
-    const uint64_t begin = std::min<uint64_t>(m_uploadRange.first / 8192u * 8192u, m_vramSize);
-    const uint64_t end = std::min<uint64_t>((m_uploadRange.second + 8191u) / 8192u * 8192u, m_vramSize);
+    uint64_t begin = std::min<uint64_t>(m_uploadRange.first / 8192u * 8192u, m_vramSize);
+    uint64_t end = std::min<uint64_t>((m_uploadRange.second + 8191u) / 8192u * 8192u, m_vramSize);
+    using Color32 = GSMem::PixelStorageTraits<GSMem::C32>;
+    constexpr auto pageExtent = Color32::PageExtent();
+    const auto &destination = m_transfer.bitbltbuf;
+    const auto &origin = m_transfer.trxpos;
+    const auto &size = m_transfer.trxreg;
+    if (destination.dpsm == GS_PSM_CT32 && destination.dbp % Color32::BlocksPerPage() == 0u &&
+        origin.dsax % pageExtent.x + size.rrw <= pageExtent.x &&
+        origin.dsay % pageExtent.y + size.rrh <= pageExtent.y)
+    {
+        // Movie tiles upload one small rectangle at a time. Snapshot the one
+        // physical page they can modify, rather than every row before the tile.
+        const auto page = Color32::PageId(destination.dbp, std::max<uint32_t>(destination.dbw, 1u), origin.dsax, origin.dsay);
+        begin = (page * GSMem::GS_PAGE_SIZE) % GSMem::MEMORY_SIZE;
+        end = begin + GSMem::GS_PAGE_SIZE;
+    }
     if (!m_vram || end <= begin)
     {
         markVramWritten(m_uploadRange.first, m_uploadRange.second);

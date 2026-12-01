@@ -1,5 +1,6 @@
 #include "gs_test_support.h"
 
+#include <array>
 #include <cstring>
 
 using namespace GSTest;
@@ -80,6 +81,96 @@ namespace
         expectEqual(f.sample(tex), kRed, "host upload does not implicitly flush texels");
         f.backend.TextureFlush();
         expectEqual(f.sample(tex), kGreen, "host upload visible after TEXFLUSH");
+    }
+
+    void movieTileUpload()
+    {
+        BackendFixture f;
+        const auto tex = texture();
+        constexpr uint32_t x = 96, y = 64;
+        constexpr uint64_t pageBytes = 8192;
+        constexpr uint64_t tilePage = 6 * pageBytes;
+        f.backend.WriteVram(tex.psm, tex.tbp0, tex.tbw, x, y, kRed);
+        f.backend.WriteVram(tex.psm, tex.tbp0, tex.tbw, x + 16, y, kRed);
+        expectEqual(f.sample(tex, x, y), kRed, "prime the movie tile");
+        const uint64_t nextPage = f.backend.newestWrite(tilePage + pageBytes, tilePage + 2 * pageBytes);
+
+        GSTransferCommand transfer{};
+        transfer.direction = 0;
+        transfer.bitbltbuf.dbp = tex.tbp0;
+        transfer.bitbltbuf.dbw = tex.tbw;
+        transfer.bitbltbuf.dpsm = tex.psm;
+        transfer.trxpos.dsax = x;
+        transfer.trxpos.dsay = y;
+        transfer.trxreg.rrw = transfer.trxreg.rrh = 16;
+        std::array<uint32_t, 16 * 8> green;
+        std::array<uint32_t, 16 * 8> blue;
+        green.fill(kGreen);
+        blue.fill(kBlue);
+        const auto upload = [&]
+        {
+            f.backend.BeginTransfer(transfer);
+            f.backend.UploadImage(reinterpret_cast<const uint8_t *>(green.data()), sizeof(green));
+            expectEqual(f.backend.GetTransferSnapshot().copiedPixels, 16 * 8, "first IMAGE chunk advances within the tile");
+            f.backend.UploadImage(reinterpret_cast<const uint8_t *>(blue.data()), sizeof(blue));
+            expectEqual(f.backend.GetTransferSnapshot().direction, 3, "second IMAGE chunk finishes the tile");
+        };
+        upload();
+        expectEqual(f.sample(tex, x, y), kRed, "tile upload leaves cached texels until TEXFLUSH");
+        f.backend.TextureFlush();
+        expectEqual(f.sample(tex, x, y), kGreen, "first row of the tile");
+        expectEqual(f.sample(tex, x + 15, y + 15), kBlue, "last pixel after split uploads");
+        expectEqual(f.sample(tex, x + 16, y), kRed, "neighbor in the same page stays intact");
+        require(f.backend.newestWrite(tilePage + pageBytes, tilePage + 2 * pageBytes) == nextPage,
+                "upload must not invalidate a neighboring physical page");
+        const uint64_t changed = f.backend.newestWrite(tilePage, tilePage + pageBytes);
+        require(changed > nextPage, "upload invalidates changed texels on its physical page");
+        upload();
+        require(f.backend.newestWrite(tilePage, tilePage + pageBytes) == changed,
+                "identical uploads do not invalidate the physical page");
+    }
+
+    void wrappedTileUpload()
+    {
+        BackendFixture f;
+        const auto tex = texture(GS_PSM_CT32, 0);
+        f.backend.WriteVram(tex.psm, tex.tbp0, tex.tbw, 0, 0, kRed);
+        const uint64_t previous = f.backend.newestWrite(0, 8192);
+        GSTransferCommand transfer{};
+        transfer.direction = 0;
+        transfer.bitbltbuf.dbp = 511 * 32;
+        transfer.bitbltbuf.dbw = tex.tbw;
+        transfer.bitbltbuf.dpsm = tex.psm;
+        transfer.trxpos.dsax = 64;
+        transfer.trxreg.rrw = transfer.trxreg.rrh = 16;
+        std::array<uint32_t, 16 * 16> pixels;
+        pixels.fill(kGreen);
+        f.backend.BeginTransfer(transfer);
+        f.backend.UploadImage(reinterpret_cast<const uint8_t *>(pixels.data()), sizeof(pixels));
+        expectEqual(f.backend.ReadVram(tex.psm, tex.tbp0, tex.tbw, 0, 0), kGreen, "tile writes through the 4 MiB boundary");
+        require(f.backend.newestWrite(0, 8192) > previous, "tile invalidates its wrapped physical page");
+    }
+
+    void crossPageUpload()
+    {
+        BackendFixture f;
+        const auto tex = texture();
+        constexpr uint64_t pageBytes = 8192;
+        const uint64_t first = f.backend.newestWrite(pageBytes, 2 * pageBytes);
+        const uint64_t second = f.backend.newestWrite(2 * pageBytes, 3 * pageBytes);
+        GSTransferCommand transfer{};
+        transfer.direction = 0;
+        transfer.bitbltbuf.dbp = tex.tbp0;
+        transfer.bitbltbuf.dbw = tex.tbw;
+        transfer.bitbltbuf.dpsm = tex.psm;
+        transfer.trxpos.dsax = 63;
+        transfer.trxreg.rrw = 2;
+        transfer.trxreg.rrh = 1;
+        const std::array<uint32_t, 2> pixels{kRed, kGreen};
+        f.backend.BeginTransfer(transfer);
+        f.backend.UploadImage(reinterpret_cast<const uint8_t *>(pixels.data()), sizeof(pixels));
+        require(f.backend.newestWrite(pageBytes, 2 * pageBytes) > first, "first page of a crossing upload");
+        require(f.backend.newestWrite(2 * pageBytes, 3 * pageBytes) > second, "second page of a crossing upload");
     }
 
     void localCopyVisibility()
@@ -170,6 +261,8 @@ int main(int argc, char** argv)
         {"unaligned_texture", unalignedTexture}, {"unaligned_wrap", unalignedWrap},
         {"stale_mirror", staleMirror}, {"page_alternation", pageAlternation},
         {"flush_visibility", flushVisibility}, {"upload_visibility", uploadVisibility},
+        {"movie_tile_upload", movieTileUpload}, {"wrapped_tile_upload", wrappedTileUpload},
+        {"cross_page_upload", crossPageUpload},
         {"local_copy_visibility", localCopyVisibility}, {"raster_visibility", rasterVisibility},
         {"reset_and_rebind", resetAndRebind}, {"invalid_vram_size", invalidVramSize},
         {"reserved_psm", reservedPsm}
