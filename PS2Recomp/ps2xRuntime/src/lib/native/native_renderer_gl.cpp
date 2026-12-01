@@ -2543,9 +2543,13 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             glDisable(GL_CULL_FACE);
             if (!mirror && !backgroundOnly && !load && fogOn && native_renderer::tuning().skyImage)
             {
-                // The background as the PS2 shows it: bgEnd's reduced copy, stretched back.
                 glDisable(GL_STENCIL_TEST);
+#if defined(PS2X_NATIVE_VITA) || defined(__ANDROID__)
                 bindTexture(0, backgroundSmall.texture);
+#else
+                // bgEnd preserves the original colour and reduces a separate copy for zFog.
+                bindTexture(0, background.texture);
+#endif
                 quad(target, 0, QuadBlend::None);
             }
             useProgram(mainProgram);
