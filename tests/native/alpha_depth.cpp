@@ -26,6 +26,7 @@ struct Triangle {
     float u=1;
     float sampledTextureAlpha=128;
     float x=-1,y=-1,width=4,height=4;
+    float firstW=0; // optional different clip-space w at the first vertex
 };
 struct Layer {
     std::vector<Triangle> triangles;
@@ -53,8 +54,8 @@ std::array<uint8_t,3> reference(const std::vector<Layer>&layers,bool probe) {
     auto primitive=[&](const Triangle&t,const Layer&l) {
         const float x=(1.0f/64-t.x)/t.width,y=(-1.0f/64-t.y)/t.height;
         if(x<0 || y<0 || x+y>1)return;
-        const float depth=1-.1f/t.w;
-        if(depth>storedDepth)return;
+        const float depth=t.firstW ? 1-.1f*((1-x-y)/t.firstW+(x+y)/t.w) : 1-.1f/t.w;
+        if(depth<0 || depth>storedDepth)return;
         const float gsAlpha=std::clamp(t.sampledTextureAlpha*(float(t.alpha)/128)*l.opacity,0.f,255.f);
         // Match the existing GS-to-GL modulation convention; TEST uses the
         // unsaturated byte value above, not this blend alpha.
@@ -82,7 +83,10 @@ std::vector<V> vertices(const std::vector<Triangle>&triangles) {
     for(const auto&t:triangles) {
         // A fullscreen triangle; all three vertices carry constant attributes.
         const float xy[3][2]={{t.x,t.y},{t.x+t.width,t.y},{t.x,t.y+t.height}};
-        for(const auto&p:xy)v.push_back(V{p[0]*t.w,p[1]*t.w,t.w,0,0,1,t.u,.5f,t.rgb[0],t.rgb[1],t.rgb[2],t.alpha});
+        for(unsigned i=0;i<3;++i) {
+            const float w=i==0 && t.firstW ? t.firstW : t.w;
+            v.push_back(V{xy[i][0]*w,xy[i][1]*w,w,0,0,1,t.u,.5f,t.rgb[0],t.rgb[1],t.rgb[2],t.alpha});
+        }
     }
     return v;
 }
@@ -242,6 +246,12 @@ int main() {
         run("offscreen-mixed",{islands});
         for(unsigned i=0;i<8;++i){islands.triangles[i].x=locations[i][0];islands.triangles[i].w=.15f;}
         run("disjoint-near-clip-fallback",{islands});
+        Layer clipped=one(Triangle{.06f,{128,0,0},96,1,128},1);
+        clipped.triangles.push_back(Triangle{-2,{0,128,0},96,1,128});
+        run("fully-behind-near-plane",{clipped});
+        clipped.triangles.front().w=2;
+        clipped.triangles.front().firstW=.075f;
+        run("crossing-near-plane",{clipped});
         // The first two mixed triangles batch. The third shares samples
         // with the first and is farther, so its colour must see the first Z.
         Layer boundary;

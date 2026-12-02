@@ -794,7 +794,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
     struct AlphaBounds
     {
         double left = 0, right = 0, bottom = 0, top = 0;
-        bool valid = false, computed = false;
+        bool valid = false, computed = false, behindNear = false;
 
         bool overlaps(const AlphaBounds &other) const
         {
@@ -803,7 +803,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 
         bool offscreen() const
         {
-            return valid && (right < -1 || left > 1 || top < -1 || bottom > 1);
+            return valid && (behindNear || right < -1 || left > 1 || top < -1 || bottom > 1);
         }
     };
 
@@ -876,7 +876,14 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         }
         const double w = coord[2] - margin[2];
         if (w < 2 * kNearW)
+        {
+            // gl_Position.z = w - 0.2. The near plane clips a triangle
+            // completely when even the upper bound on every w is below 0.1.
+            // Leave a margin for the shader's final subtraction as well.
+            if (coord[2] + margin[2] < kNearW - kAlphaPositionError)
+                return {0, 0, 0, 0, true, false, true};
             return {};
+        }
         const double x = coord[0] / coord[2], y = coord[1] / coord[2];
         const double dx = (margin[0] + std::abs(x) * margin[2]) / w + kAlphaPositionError * (std::abs(x) + 1) + padX;
         const double dy = (margin[1] + std::abs(y) * margin[2]) / w + kAlphaPositionError * (std::abs(y) + 1) + padY;
@@ -2337,6 +2344,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     return {};
                 if (!bounds.valid)
                     bounds = v;
+                else if (bounds.behindNear != v.behindNear)
+                    return {}; // crossing the near plane still needs GPU clipping
                 else
                 {
                     bounds.left = std::min(bounds.left, v.left);
@@ -3292,7 +3301,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                                     while (end < triangles && end - i < group.size() && !triangleKind(end))
                                     {
                                         const AlphaBounds next = bounds(end);
-                                        if (!next.valid || std::any_of(group.begin(), group.begin() + (end - i),
+                                        if (!next.valid || next.behindNear || std::any_of(group.begin(), group.begin() + (end - i),
                                                                        [&](const AlphaBounds &previous) { return previous.overlaps(next); }))
                                             break;
                                         group[end - i] = next;
