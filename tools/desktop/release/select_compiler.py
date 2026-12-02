@@ -22,6 +22,10 @@ BUILD_ID = re.compile(r"[0-9a-f]{24}")
 SYSTEMS = ("linux-x86_64", "windows-x86_64")
 LINUX_WORKFLOW = ".github/workflows/linux.yml"
 WINDOWS_WORKFLOW = ".github/workflows/windows.yml"
+WINDOWS_RUNTIME_SOURCES = {
+    "PS2Recomp/ps2xRuntime/src/lib/native/native_renderer_gl.cpp",
+    "game/overrides/sotc_native.cpp",
+}
 
 
 def launcher_only_path(path, system):
@@ -153,7 +157,10 @@ def select(system, archive, *, tag="", digest="", build_id="", force_build=False
         raise ValueError("Requested SHA-256 differs from GitHub's official package digest")
 
     git("fetch", "--no-tags", "--depth=1", f"https://github.com/{REPOSITORY}.git", f"refs/tags/{tag}")
-    if inputs := changed_inputs("FETCH_HEAD", system):
+    inputs = changed_inputs("FETCH_HEAD", system)
+    refresh_runtime = (system == "windows-x86_64" and bool(WINDOWS_RUNTIME_SOURCES & set(inputs))
+                       and set(inputs) <= WINDOWS_RUNTIME_SOURCES | {"tools/windows/package.py"})
+    if inputs and not refresh_runtime:
         reason = "Compiler inputs changed since " + tag + ": " + ", ".join(inputs)
         if manual:
             raise ValueError(reason)
@@ -168,7 +175,10 @@ def select(system, archive, *, tag="", digest="", build_id="", force_build=False
             raise ValueError("Requested build_id differs from the verified package manifest")
         prior.rename(archive)
     print(f"Selected {tag} {system} compiler kit {previous_id}")
-    return {"COMPILER_VERSION": tag, "COMPILER_SHA256": package.sha256, "COMPILER_BUILD_ID": previous_id}
+    result = {"COMPILER_VERSION": tag, "COMPILER_SHA256": package.sha256, "COMPILER_BUILD_ID": previous_id}
+    if refresh_runtime:
+        result["COMPILER_REFRESH_RUNTIME"] = "true"
+    return result
 
 
 def main():

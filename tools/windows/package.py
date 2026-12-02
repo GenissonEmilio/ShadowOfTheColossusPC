@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,6 +20,10 @@ PLATFORM = "windows-x86_64"
 UCRT_PACKAGE = "mingw-w64-ucrt-x86_64-"
 COMPILER_PACKAGES = ("gcc", "crt", "headers", "binutils", "winpthreads", "windows-default-manifest")
 LLD_EXECUTABLE = "toolchain/bin/ld.lld.exe"
+RUNTIME_REFRESH = {
+    "PS2Recomp/ps2xRuntime/src/lib/native/native_renderer_gl.cpp": "lib/libps2_runtime.a",
+    "game/overrides/sotc_native.cpp": "lib/libsotc-windows-base.a",
+}
 sys.path[:0] = [str(ROOT / "tools" / part) for part in ("desktop", "linux")]
 from compiler_manifest import enable_utf8
 from compile_inputs import guest_compile_inputs, guest_generator_metadata
@@ -113,13 +120,89 @@ def reuse_compiler(root, archive, expected_hash, expected_build_id):
     print(f"Reused compiler build_id {expected_build_id} from {archive.name}", flush=True)
 
 
-def package(build, prefix, destination, previous=None):
+def command_arguments(entry):
+    if "arguments" in entry:
+        return entry["arguments"]
+    split = ctypes.windll.shell32.CommandLineToArgvW
+    split.argtypes = (ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_int))
+    split.restype = ctypes.POINTER(ctypes.c_wchar_p)
+    count = ctypes.c_int()
+    values = split(entry["command"], ctypes.byref(count))
+    if not values:
+        raise ValueError("Invalid Windows CMake compilation command")
+    try:
+        return values[:count.value]
+    finally:
+        free = ctypes.windll.kernel32.LocalFree
+        free.argtypes = (ctypes.c_void_p,)
+        free.restype = ctypes.c_void_p
+        free(values)
+
+
+def refresh_runtime(root, build, prefix):
+    """Relink the corrected host units without changing the verified guest kit."""
+    compiler = root / "compiler"
+    toolchain = compiler / "toolchain"
+    metadata = compiler / "manifest.json"
+    manifest = json.loads(metadata.read_bytes())
+    expected = manifest["guest_compile_inputs"]
+    if guest_compile_inputs(compiler) != expected:
+        raise ValueError("Previous compiler kit does not match its guest input fingerprint")
+
+    raylib = build / "_deps/raylib-src"
+    upstream = json.loads((compiler / "upstream/sources.json").read_bytes())
+    if run("git", "-C", raylib, "rev-parse", "HEAD").strip() != upstream["raylib"]["commit"]:
+        raise ValueError("Runtime refresh requires the prior raylib and its private headers")
+    stage_source(ROOT, build, compiler)
+    if guest_compile_inputs(compiler) != expected:
+        raise ValueError("Updated source changed guest compiler inputs")
+
+    commands = json.loads((build / "compile_commands.json").read_bytes())
+    system = Path(os.environ["SystemRoot"])
+    environment = dict(os.environ, PATH=os.pathsep.join(map(str, (toolchain / "bin", system / "System32", system))))
+    # Reuse the configure step's per-target flags. Resolve toolchain include
+    # paths and driver helpers against the archived kit instead of current MSYS2.
+    destination = re.compile("|".join(re.escape(name) for name in (str(prefix), prefix.as_posix())), re.IGNORECASE)
+    args = [str(toolchain / "bin/g++.exe"), "--sysroot=" + toolchain.as_posix(),
+            "-B" + (toolchain / "bin").as_posix() + "/", "-B" + (toolchain / "lib").as_posix() + "/",
+            "-idirafter", str(toolchain / "include")]
+    archiver = prefix / "bin/ar.exe"
+    identity = hashlib.sha256(b"sotc-windows-runtime-refresh-v1\0" + manifest["build_id"].encode("ascii"))
+    with tempfile.TemporaryDirectory(prefix="sotc-runtime-") as temporary:
+        for source, archive in RUNTIME_REFRESH.items():
+            matches = [item for item in commands if Path(item["file"]).resolve() == ROOT / source]
+            if len(matches) != 1 or archive not in manifest["link_inputs"]:
+                raise ValueError(f"Missing compatible build command or archive for {source}")
+            entry = matches[0]
+            flags = [destination.sub(lambda _match: toolchain.as_posix(), value)
+                     for value in command_arguments(entry)[1:]]
+            output = flags.index("-o") + 1
+            obj = Path(temporary) / Path(flags[output]).name
+            flags[output] = str(obj)
+            library = compiler / archive
+            members = run(archiver, "t", library).splitlines()
+            if members.count(obj.name) != 1:
+                raise ValueError(f"Cannot replace a unique {obj.name} in {archive}")
+            subprocess.run([*args, *flags], cwd=entry["directory"], env=environment, check=True)
+            subprocess.run([str(archiver), "r", str(library), str(obj)], check=True)
+            if (run(archiver, "t", library).splitlines() != members
+                    or subprocess.check_output([str(archiver), "p", str(library), obj.name]) != obj.read_bytes()):
+                raise ValueError(f"Runtime archive member verification failed: {archive}")
+            identity.update(bytes.fromhex(sha256(library)))
+    manifest["build_id"] = identity.hexdigest()[:24]
+    metadata.write_text(json.dumps(manifest) + "\n", encoding="utf-8")
+    print(f"Refreshed Windows runtime {manifest['build_id']}, guest input fingerprint {expected}", flush=True)
+
+
+def package(build, prefix, destination, previous=None, *, refresh=False):
     destination.mkdir(parents=True, exist_ok=True)
     root = destination / PRODUCT
     root.mkdir()
     stage_launcher(root, build)
     if previous:
         reuse_compiler(root, *previous)
+        if refresh:
+            refresh_runtime(root, build, prefix)
     else:
         stage_compiler(build, prefix, root)
     write_archive(root)
@@ -293,8 +376,12 @@ if __name__ == "__main__":
     parser.add_argument("--reuse-compiler", type=Path)
     parser.add_argument("--compiler-sha256")
     parser.add_argument("--compiler-build-id")
+    parser.add_argument("--refresh-runtime", action="store_true")
     args = parser.parse_args()
     previous = (args.reuse_compiler, args.compiler_sha256, args.compiler_build_id)
     if any(previous) and not all(previous):
         parser.error("--reuse-compiler, --compiler-sha256 and --compiler-build-id must be supplied together")
-    package(args.build.resolve(), args.prefix.resolve(), args.destination.resolve(), previous if all(previous) else None)
+    if args.refresh_runtime and not all(previous):
+        parser.error("--refresh-runtime requires a verified previous Windows compiler kit")
+    package(args.build.resolve(), args.prefix.resolve(), args.destination.resolve(), previous if all(previous) else None,
+            refresh=args.refresh_runtime)
