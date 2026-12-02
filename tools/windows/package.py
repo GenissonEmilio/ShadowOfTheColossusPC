@@ -153,16 +153,18 @@ def refresh_runtime(root, build, prefix):
     upstream = json.loads((compiler / "upstream/sources.json").read_bytes())
     if run("git", "-C", raylib, "rev-parse", "HEAD").strip() != upstream["raylib"]["commit"]:
         raise ValueError("Runtime refresh requires the prior raylib and its private headers")
-    stage_source(ROOT, build, compiler)
-    if guest_compile_inputs(compiler) != expected:
-        raise ValueError("Updated source changed guest compiler inputs")
+    source_root = compiler / "source"
+    for relative in (*RUNTIME_REFRESH, "tools/windows/package.py", "tools/desktop/release/select_compiler.py"):
+        copy(ROOT / relative, source_root / relative)
 
     commands = json.loads((build / "compile_commands.json").read_bytes())
     system = Path(os.environ["SystemRoot"])
     environment = dict(os.environ, PATH=os.pathsep.join(map(str, (toolchain / "bin", system / "System32", system))))
     # Reuse the configure step's per-target flags. Resolve toolchain include
     # paths and driver helpers against the archived kit instead of current MSYS2.
-    destination = re.compile("|".join(re.escape(name) for name in (str(prefix), prefix.as_posix())), re.IGNORECASE)
+    sdk_path = re.compile("|".join(re.escape(name) for name in (str(prefix), prefix.as_posix())), re.IGNORECASE)
+    checkout_paths = "|".join(re.escape(name) for name in (str(ROOT), ROOT.as_posix()))
+    checkout_path = re.compile(rf"(?:{checkout_paths})(?=[\\/](?:PS2Recomp|game|tools)[\\/])", re.IGNORECASE)
     args = [str(toolchain / "bin/g++.exe"), "--sysroot=" + toolchain.as_posix(),
             "-B" + (toolchain / "bin").as_posix() + "/", "-B" + (toolchain / "lib").as_posix() + "/",
             "-idirafter", str(toolchain / "include")]
@@ -174,8 +176,10 @@ def refresh_runtime(root, build, prefix):
             if len(matches) != 1 or archive not in manifest["link_inputs"]:
                 raise ValueError(f"Missing compatible build command or archive for {source}")
             entry = matches[0]
-            flags = [destination.sub(lambda _match: toolchain.as_posix(), value)
+            flags = [checkout_path.sub(lambda _match: source_root.as_posix(),
+                                       sdk_path.sub(lambda _match: toolchain.as_posix(), value))
                      for value in command_arguments(entry)[1:]]
+            flags[flags.index("-c") + 1] = str(source_root / source)
             output = flags.index("-o") + 1
             obj = Path(temporary) / Path(flags[output]).name
             flags[output] = str(obj)
@@ -189,6 +193,8 @@ def refresh_runtime(root, build, prefix):
                     or subprocess.check_output([str(archiver), "p", str(library), obj.name]) != obj.read_bytes()):
                 raise ValueError(f"Runtime archive member verification failed: {archive}")
             identity.update(bytes.fromhex(sha256(library)))
+    if guest_compile_inputs(compiler) != expected:
+        raise ValueError("Runtime refresh changed guest compiler inputs")
     manifest["build_id"] = identity.hexdigest()[:24]
     metadata.write_text(json.dumps(manifest) + "\n", encoding="utf-8")
     print(f"Refreshed Windows runtime {manifest['build_id']}, guest input fingerprint {expected}", flush=True)
