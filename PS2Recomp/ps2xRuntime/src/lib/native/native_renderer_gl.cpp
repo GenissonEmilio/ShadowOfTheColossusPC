@@ -2825,6 +2825,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             glDisable(GL_STENCIL_TEST);
             uint32_t shadowOrder = 0;
             float shadowAmount = 0.0f;
+            int logicalDepthMask = -1; // backdrops inherit the requested mask, even after a colour-only draw
             auto resolveShadows = [&]
             {
                 if (!shadowAmount)
@@ -2848,7 +2849,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 glDepthFunc(GL_LEQUAL);
                 glDepthMask(GL_TRUE);
                 shadowAmount = 0.0f;
-                cache.blend = cache.depthTest = cache.depthMask = -1;
+                cache.blend = cache.depthTest = cache.depthMask = logicalDepthMask = -1;
                 cache.buffer = cache.texture = ~0u;
             };
             cache.blend = cache.depthTest = cache.depthMask = -1;
@@ -3004,7 +3005,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     glDisable(GL_STENCIL_TEST);
                     shadowOrder = d.state.order;
                     shadowAmount = d.state.shadow;
-                    cache.blend = cache.depthTest = cache.depthMask = -1;
+                    cache.blend = cache.depthTest = cache.depthMask = logicalDepthMask = -1;
                     continue;
                 }
                 if (static_cast<int>(d.state.blend) != cache.blend)
@@ -3017,8 +3018,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 const bool backdrop = d.state.screen || d.state.background;
                 const int depthTest = backdrop && !d.state.screenDepthTest ? 0 : 1;
                 const int depthMask = d.state.screenDepthTest ? 0
-                                      : backdrop ? cache.depthMask
+                                      : backdrop ? logicalDepthMask
                                                : (d.state.overlay || (d.state.blend == native_renderer::Blend::Additive && !d.state.writeDepth) || d.state.noDepthWrite ? 0 : 1);
+                logicalDepthMask = depthMask;
                 if (depthTest != cache.depthTest)
                 {
                     if (depthTest)
@@ -3030,15 +3032,24 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         glDisable(GL_DEPTH_TEST);
                     cache.depthTest = depthTest;
                 }
-                if (depthMask != cache.depthMask)
-                {
-                    glDepthMask(depthMask ? GL_TRUE : GL_FALSE);
-                    cache.depthMask = depthMask;
-                }
                 auto tex = d.state.texture ? textures.find(d.state.texture) : textures.end();
                 if (d.state.texture && tex == textures.end())
                     ++texStats.missing;
                 const int textured = d.state.previousFrame ? 5 : d.state.reflectionSample ? 2 : (d.state.refractionSample ? 3 : (d.state.screenCopy ? 4 : (tex != textures.end() ? 1 : 0)));
+#if !defined(PS2X_NATIVE_VITA) && !defined(SOTC_ALPHA_LEGACY_TEST)
+                const bool conditionalAlpha = d.state.framebufferOnlyAlphaFail && !backdrop && !d.state.fresnel && textured <= 1 && !d.state.debugColour;
+#else
+                constexpr bool conditionalAlpha = false;
+#endif
+                const auto setDepthMask = [&](int mask) {
+                    if (mask != cache.depthMask)
+                    {
+                        glDepthMask(mask ? GL_TRUE : GL_FALSE);
+                        cache.depthMask = mask;
+                    }
+                };
+                if (!conditionalAlpha || !depthMask)
+                    setDepthMask(depthMask);
                 if (textured == 5)
                 {
                     bindTexture(0, previous.texture);
@@ -3176,17 +3187,15 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 }
 #endif
 #if !defined(PS2X_NATIVE_VITA)
-                if (
-#if defined(SOTC_ALPHA_LEGACY_TEST)
-                    false && // ROM-free negative control: the old unconditional Z path
-#endif
-                    d.state.framebufferOnlyAlphaFail && !backdrop && !d.state.fresnel && textured <= 1 && !d.state.debugColour)
+                if (conditionalAlpha)
                 {
                     float alphaTest[4] = {1.0f, static_cast<float>(d.state.alphaReference), 0.0f, 0.0f};
-                    uniform4(uAlphaTest, alphaTest, 1);
                     const Mesh &m = mesh->second;
                     if (!depthMask)
+                    {
+                        uniform4(uAlphaTest, alphaTest, 1);
                         drawMesh(m, firstVertex); // ZMSK/overlay: every alpha writes only colour
+                    }
                     else
                     {
                         const float texMin = tex != textures.end() ? tex->second.alphaMin : 128.0f;
@@ -3204,6 +3213,25 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         };
                         const uint32_t triangles = m.count / 3u;
                         const int meshKind = classify({m.alphaMin, m.alphaMax});
+#if !defined(__ANDROID__)
+                        if (meshKind < 0 && alphaBatching())
+                        {
+                            // Every fragment takes FB_ONLY. Keep the depth test and colour
+                            // shader active; only the depth replay consumes the reference.
+                            setDepthMask(0);
+                            alphaTest[1] = 0.0f;
+                            uniform4(uAlphaTest, alphaTest, 1);
+                            if (triangles)
+                            {
+                                bindMeshIndices(m);
+                                drawMeshRange(m, firstVertex, 0u, triangles * 3u);
+                                ++alphaRangeDraws;
+                            }
+                            continue;
+                        }
+#endif
+                        setDepthMask(1);
+                        uniform4(uAlphaTest, alphaTest, 1);
 #if !defined(__ANDROID__)
                         const bool depthWritersOverwrite = d.state.blend == native_renderer::Blend::Opaque ||
                             (d.state.blend == native_renderer::Blend::Normal && d.state.alphaReference >= 128u);
@@ -3355,6 +3383,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
             }
             resolveShadows();
+            if (logicalDepthMask == 1 && cache.depthMask == 0)
+            {
+                glDepthMask(GL_TRUE);
+                cache.depthMask = 1;
+            }
             if (!writeAlpha)
                 glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
             for (GLuint i = 1; i < 6; ++i)

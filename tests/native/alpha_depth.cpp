@@ -38,6 +38,9 @@ struct Layer {
 };
 unsigned checks=0,failures=0;
 unsigned calls=0;
+#ifdef SOTC_ALPHA_STATE_CALL_TEST
+unsigned depthMaskCalls=0,uniformCalls=0;
+#endif
 FILE *dump=nullptr;
 uint64_t nextMesh=100;
 const float projection[16]={1,0,0,0, 0,1,0,0, 0,0,0,1, 0,0,0,0};
@@ -139,7 +142,14 @@ void frame(const std::string&name,const std::vector<Layer>&layers,MeshKind kind,
     unsigned order=1;for(const auto&l:layers)emit(l,kind,order++);
     if(probe){Layer marker;marker.triangles={Triangle{2.5f,{0,0,255},128,1,128}};marker.blend=B::Opaque;marker.alphaTest=false;emit(marker,MeshKind::Static,order);}
     calls=0;
+#ifdef SOTC_ALPHA_STATE_CALL_TEST
+    depthMaskCalls=0;uniformCalls=0;
+#endif
     native_renderer::endFrame(64,64);
+#ifdef SOTC_ALPHA_STATE_CALL_TEST
+    if(name=="whole-mesh-clouds")
+        std::printf("ALPHA-STATE: %s/%s/%s %u %u\n",name.c_str(),kindName(kind),probe?"depth-probe":"colour",depthMaskCalls,uniformCalls);
+#endif
     std::vector<uint8_t> rgba;uint32_t w=0,h=0;
     require(native_renderer::latestFrame(rgba,w,h)&&w==64&&h==64,"frame readback");
     if(dump)require(std::fwrite(rgba.data(),1,rgba.size(),dump)==rgba.size(),"write frame comparison");
@@ -165,6 +175,18 @@ extern "C" void __wrap_glDrawElements(GLenum mode,GLsizei count,GLenum type,cons
     ++calls;
     __real_glDrawElements(mode,count,type,indices);
 }
+#ifdef SOTC_ALPHA_STATE_CALL_TEST
+extern "C" void __real_glDepthMask(GLboolean);
+extern "C" void __wrap_glDepthMask(GLboolean enabled) {
+    ++depthMaskCalls;
+    __real_glDepthMask(enabled);
+}
+extern "C" void __real_glUniform4fv(GLint,GLsizei,const GLfloat*);
+extern "C" void __wrap_glUniform4fv(GLint location,GLsizei count,const GLfloat *v) {
+    ++uniformCalls;
+    __real_glUniform4fv(location,count,v);
+}
+#endif
 int main() {
     setenv("SOTC_NATIVE_GL","1",1);SetTraceLogLevel(LOG_WARNING);SetConfigFlags(FLAG_WINDOW_HIDDEN);
     InitWindow(160,120,"SotC alpha and depth fixture");require(IsWindowReady(),"window context");
@@ -193,6 +215,16 @@ int main() {
         Layer fur=one(Triangle{2,{128,128,128},28,1,128});
         Layer glow=one(Triangle{3,{0,128,0},128,1,128},0,B::Additive);
         run("fur-scar-glow",{scar,fur,glow});
+        // All three material references exceed the maximum modulated alpha.
+        // The far cloud is occluded; alpha=1 still writes opaque RGB on FB_ONLY.
+        Layer farCloud=one(Triangle{5,{0,128,0},128,1,128},0,B::Normal,255);
+        Layer midCloud=one(Triangle{3,{0,128,0},84,1,128},0,B::Normal,254);
+        Layer thinCloud=one(Triangle{2,{128,0,128},1,1,128},0,B::Opaque,253);
+        run("whole-mesh-cloud-behind-depth",{scar,farCloud});
+        run("whole-mesh-clouds",{scar,farCloud,midCloud,thinCloud});
+        Layer writer=one(Triangle{2.25f,{0,128,0},128,1,128},0,B::Opaque);
+        writer.alphaTest=false;
+        run("whole-mesh-clouds-next-writer",{scar,farCloud,midCloud,thinCloud,writer});
         // Dormin's fur writes colour with both low and high alpha, while
         // even the high-alpha primitive leaves Z available to the body.
         Layer neverFur=one(Triangle{2,{128,0,0},28,1,200},2,B::Normal,0,1,true);
