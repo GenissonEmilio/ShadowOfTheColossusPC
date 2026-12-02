@@ -27,6 +27,7 @@ struct Triangle {
     float sampledTextureAlpha=128;
     float x=-1,y=-1,width=4,height=4;
     float firstW=0; // optional different clip-space w at the first vertex
+    float rightU=0; // optional U override at the right vertex
 };
 struct Layer {
     std::vector<Triangle> triangles;
@@ -88,7 +89,8 @@ std::vector<V> vertices(const std::vector<Triangle>&triangles) {
         const float xy[3][2]={{t.x,t.y},{t.x+t.width,t.y},{t.x,t.y+t.height}};
         for(unsigned i=0;i<3;++i) {
             const float w=i==0 && t.firstW ? t.firstW : t.w;
-            v.push_back(V{xy[i][0]*w,xy[i][1]*w,w,0,0,1,t.u,.5f,t.rgb[0],t.rgb[1],t.rgb[2],t.alpha});
+            const float u=i==1 && t.rightU ? t.rightU : t.u;
+            v.push_back(V{xy[i][0]*w,xy[i][1]*w,w,0,0,1,u,.5f,t.rgb[0],t.rgb[1],t.rgb[2],t.alpha});
         }
     }
     return v;
@@ -201,12 +203,14 @@ int main() {
     const uint8_t uniform[]={128,128,128,128},mixed[]={128,128,128,0,128,128,128,128};
     const uint8_t high[]={128,128,128,200},below[]={128,128,128,190};
     const uint8_t mixedHigh[]={128,128,128,0,128,128,128,200};
+    const uint8_t mixedMiddle[]={128,128,128,64,128,128,128,128};
     const uint8_t mipHigh[]={128,128,128,0,128,128,128,0,128,128,128,128};
     const uint8_t mipLow[]={128,128,128,128,128,128,128,128,128,128,128,0};
     native_renderer::uploadTexture(10,1,1,uniform);native_renderer::uploadTexture(11,2,1,mixed);
     native_renderer::uploadTexture(12,1,1,high);native_renderer::uploadTexture(13,1,1,below);
     native_renderer::uploadTexture(14,2,1,mipHigh,2);native_renderer::uploadTexture(15,2,1,mipLow,2);
     native_renderer::uploadTexture(16,2,1,mixedHigh);
+    native_renderer::uploadTexture(17,2,1,mixedMiddle);
     require(native_renderer::gpuSkinning(),"GL GPU skinning must be active; CPU fallback is not a GPU check");
     using K=MeshKind;
     for(auto kind:{K::Static,K::DynamicIndexed,K::Skinned}) {
@@ -258,6 +262,38 @@ int main() {
         overwrites.triangles[1].u=.5f;
         overwrites.triangles[1].sampledTextureAlpha=100;
         run("overlap-translucent-depth-writes",{overwrites});
+        Layer paired;
+        paired.textureKind=7;
+        paired.triangles={Triangle{4,{128,20,0},96,1,128},
+                          Triangle{3,{0,128,0},96,.25f,64},
+                          Triangle{2,{0,0,128},96,1,128},
+                          Triangle{2,{96,64,32},96,.25f,64},
+                          Triangle{3,{40,128,10},96,1,128}};
+        run("paired-overlap-and-equal-depth",{scar,paired});
+        paired.blend=B::Additive;
+        run("paired-additive",{scar,paired});
+        paired.blend=B::Subtract;
+        run("paired-subtract",{scar,paired});
+        Layer gradient=paired;
+        // Across the image both ranges pass and fail AREF. At the centre the
+        // U coordinates reach opposite constant ends of the two-texel ramp.
+        gradient.triangles[0].u=0;gradient.triangles[0].rightU=3;
+        gradient.triangles[1].u=1;gradient.triangles[1].rightU=-2;
+        run("paired-texture-coverage",{scar,gradient});
+        Layer slopes=paired;
+        slopes.triangles[0].firstW=1.5f;
+        slopes.triangles[2].firstW=5;
+        run("paired-intersecting-depth-planes",{scar,slopes});
+        paired.blend=B::Normal;
+        auto passing=paired.triangles[1], failing=paired.triangles[3];
+        passing.alpha=192;
+        failing.alpha=32;
+        paired.triangles.insert(paired.triangles.begin()+2,passing);
+        paired.triangles.insert(paired.triangles.begin()+5,failing);
+        run("paired-known-kind-boundaries",{scar,paired});
+        paired.triangles[2].alpha=96;
+        paired.triangles[2].w=.06f;
+        run("paired-offscreen-boundary",{scar,paired});
         Layer islands;
         islands.textureKind=1;
         const float locations[8][2]={{-.18f,-.18f},{-.9f,-.9f},{-.45f,-.9f},{.1f,-.9f},

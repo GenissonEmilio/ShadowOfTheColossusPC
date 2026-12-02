@@ -3301,6 +3301,43 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                                 depthWrites = enabled;
                             }
                         };
+#if defined(PS2X_NATIVE_GL_SHARED)
+                        static const bool enablePhasePairing = [] {
+                            const char *value = std::getenv("SOTC_GL_ALPHA_PHASE_PAIR");
+                            return !value || std::strcmp(value, "0") != 0;
+                        }();
+                        const bool pairPhases = enablePhasePairing && alphaBatching() && !meshKind && triangles > 1u;
+#else
+                        constexpr bool pairPhases = false;
+#endif
+                        bool depthOnly = false;
+                        const auto setDepthOnly = [&](bool enabled) {
+                            if (enabled == depthOnly)
+                                return;
+                            depthOnly = enabled;
+                            const GLboolean colour = enabled ? GL_FALSE : GL_TRUE;
+                            glColorMask(colour, colour, colour, !enabled && writeAlpha ? GL_TRUE : GL_FALSE);
+                            alphaTest[2] = enabled ? 1.0f : 0.0f;
+                            uniform4(uAlphaTest, alphaTest, 1);
+                        };
+                        const auto drawRange = [&](uint32_t from, uint32_t end, bool onlyDepth, bool updateDepth) {
+                            setDepthOnly(onlyDepth);
+                            writeDepth(updateDepth);
+                            drawMeshRange(m, firstVertex, from * 3u, (end - from) * 3u);
+                            if (onlyDepth)
+                                ++alphaDepthDraws;
+                            else
+                                ++alphaRangeDraws;
+                        };
+                        uint32_t pendingFirst = 0, pendingEnd = 0;
+                        bool pendingDepth = false;
+                        const auto finishPending = [&] {
+                            if (pendingFirst != pendingEnd)
+                            {
+                                drawRange(pendingFirst, pendingEnd, pendingDepth, pendingDepth);
+                                pendingFirst = pendingEnd;
+                            }
+                        };
                         for (uint32_t i = 0; i < triangles;)
                         {
                             const int kind = triangleKind(i);
@@ -3315,6 +3352,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                                 const AlphaBounds first = bounds(i);
                                 if (first.offscreen())
                                 {
+                                    finishPending();
                                     ++alphaCulledTriangles;
                                     ++i;
                                     continue;
@@ -3338,24 +3376,32 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                                 }
                             }
 #endif
-                            writeDepth(kind > 0);
-                            drawMeshRange(m, firstVertex, i * 3u, (end - i) * 3u);
-                            ++alphaRangeDraws;
-                            if (!kind)
+                            if (kind)
                             {
+                                finishPending();
+                                drawRange(i, end, false, kind > 0);
+                            }
+                            else
+                            {
+                                // In a single primitive or a disjoint group each passing
+                                // fragment passes GL_LEQUAL against its own Z, and failed
+                                // alpha leaves Z untouched. Its Z can precede its colour.
+                                // Keep primitive order in each phase: colour A, Z A+B,
+                                // colour B+C, Z C+D. Never bridge a culled or known range.
                                 alphaSplitTriangles += end - i;
-                                ++alphaDepthDraws;
-                                glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-                                writeDepth(true);
-                                alphaTest[2] = 1.0f;
-                                uniform4(uAlphaTest, alphaTest, 1);
-                                drawMeshRange(m, firstVertex, i * 3u, (end - i) * 3u);
-                                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, writeAlpha ? GL_TRUE : GL_FALSE);
-                                alphaTest[2] = 0.0f;
-                                uniform4(uAlphaTest, alphaTest, 1);
+                                const bool hasPending = pendingFirst != pendingEnd;
+                                const bool startWithDepth = hasPending && pendingDepth;
+                                drawRange(hasPending ? pendingFirst : i, end, startWithDepth, startWithDepth);
+                                pendingFirst = i;
+                                pendingEnd = end;
+                                pendingDepth = !startWithDepth;
+                                if (!pairPhases)
+                                    finishPending();
                             }
                             i = end;
                         }
+                        finishPending();
+                        setDepthOnly(false);
                         writeDepth(true);
                         cache.depthMask = 1;
                     }
