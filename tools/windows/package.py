@@ -189,9 +189,13 @@ def refresh_runtime(root, build, prefix):
                 raise ValueError(f"Cannot replace a unique {obj.name} in {archive}")
             subprocess.run([*args, *flags], cwd=entry["directory"], env=environment, check=True)
             subprocess.run([str(archiver), "r", str(library), str(obj)], check=True)
-            if (run(archiver, "t", library).splitlines() != members
-                    or subprocess.check_output([str(archiver), "p", str(library), obj.name]) != obj.read_bytes()):
-                raise ValueError(f"Runtime archive member verification failed: {archive}")
+            if run(archiver, "t", library).splitlines() != members:
+                raise ValueError(f"Runtime archive member order changed: {archive}")
+            verified = Path(temporary) / "verified"
+            verified.mkdir(exist_ok=True)
+            subprocess.run([str(archiver), "x", str(library), obj.name], cwd=verified, check=True)
+            if sha256(verified / obj.name) != sha256(obj):
+                raise ValueError(f"Runtime archive member contents differ: {archive}/{obj.name}")
             identity.update(bytes.fromhex(sha256(library)))
     if guest_compile_inputs(compiler) != expected:
         raise ValueError("Runtime refresh changed guest compiler inputs")
