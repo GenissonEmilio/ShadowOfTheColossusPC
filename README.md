@@ -336,8 +336,9 @@ launch. They prevent normal health or grip depletion. Wander’s maximum health
 and grip and the game’s scripted events are retained. [Assist scope and tests](docs/ASSISTS.md)
 
 The **European PAL edition (SCES-53326)** has its own recompilation cache.
-Choose **PAL renderer** in the launcher to try native rendering or use
-the default GS compatibility renderer. Save progress on the memory card.
+**PAL renderer → Automatic** uses native rendering on Linux and GS compatibility
+on Windows. Select either renderer manually in the launcher. Save progress on
+the memory card.
 [PAL support](docs/PAL-SUPPORT.md)
 
 | Keyboard | PS2 control |

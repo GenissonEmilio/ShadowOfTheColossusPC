@@ -8,7 +8,7 @@ import sys
 LANGUAGES = {"pt": "Português", "en": "English", "es": "Español", "ja": "日本語"}
 DEFAULT_LANGUAGE = "en"
 PROMPTS = ("auto", "playstation", "xbox", "keyboard")
-PAL_RENDERERS = ("gs", "native")
+PAL_RENDERERS = ("auto", "native", "gs")
 active = DEFAULT_LANGUAGE
 PREFERENCES = "launcher-preferences.json"
 

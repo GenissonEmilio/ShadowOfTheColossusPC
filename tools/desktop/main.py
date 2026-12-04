@@ -956,7 +956,7 @@ class Launcher:
         self.pal_renderer_row = box(spacing=6)
         self.pal_renderer_row.pack_start(label(tr("Renderizador PAL"), "muted"), False, False, 0)
         self.pal_renderer = style(Gtk.ComboBoxText(), "graphics-select")
-        for mode, name in zip(PAL_RENDERERS, ("GS · compatibilidade", "Nativo · experimental")):
+        for mode, name in zip(PAL_RENDERERS, ("Automático", "Nativo · experimental", "GS · compatibilidade")):
             self.pal_renderer.append(mode, tr(name))
         self.pal_renderer.connect("changed", self.save_pal_renderer)
         self.pal_renderer_row.pack_start(self.pal_renderer, False, False, 0)
