@@ -794,7 +794,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
     struct AlphaBounds
     {
         double left = 0, right = 0, bottom = 0, top = 0;
-        bool valid = false, computed = false;
+        bool valid = false, computed = false, behindNear = false;
 
         bool overlaps(const AlphaBounds &other) const
         {
@@ -803,7 +803,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 
         bool offscreen() const
         {
-            return valid && (right < -1 || left > 1 || top < -1 || bottom > 1);
+            return valid && (behindNear || right < -1 || left > 1 || top < -1 || bottom > 1);
         }
     };
 
@@ -876,7 +876,14 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         }
         const double w = coord[2] - margin[2];
         if (w < 2 * kNearW)
+        {
+            // gl_Position.z = w - 0.2. The near plane clips a triangle
+            // completely when even the upper bound on every w is below 0.1.
+            // Leave a margin for the shader's final subtraction as well.
+            if (coord[2] + margin[2] < kNearW - kAlphaPositionError)
+                return {0, 0, 0, 0, true, false, true};
             return {};
+        }
         const double x = coord[0] / coord[2], y = coord[1] / coord[2];
         const double dx = (margin[0] + std::abs(x) * margin[2]) / w + kAlphaPositionError * (std::abs(x) + 1) + padX;
         const double dy = (margin[1] + std::abs(y) * margin[2]) / w + kAlphaPositionError * (std::abs(y) + 1) + padY;
@@ -1275,8 +1282,15 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         uint64_t bufferedAfter = 0;
         bool sharePresentation = false;
         const bool bufferPresentation = [] {
-            const char *value = std::getenv("SOTC_NATIVE_SHARED_BUFFER");
-            return value && std::strcmp(value, "1") == 0;
+            if (const char *value = std::getenv("SOTC_NATIVE_SHARED_BUFFER"))
+                return std::strcmp(value, "1") == 0;
+#if defined(_WIN32)
+            // Windows does not wait for an imminent shared frame. Retain one
+            // fresh frame during catch-up so the next swap can use it.
+            return true;
+#else
+            return false;
+#endif
         }();
 #endif
 #if defined(__ANDROID__)
@@ -2337,6 +2351,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     return {};
                 if (!bounds.valid)
                     bounds = v;
+                else if (bounds.behindNear != v.behindNear)
+                    return {}; // crossing the near plane still needs GPU clipping
                 else
                 {
                     bounds.left = std::min(bounds.left, v.left);
@@ -2816,6 +2832,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             glDisable(GL_STENCIL_TEST);
             uint32_t shadowOrder = 0;
             float shadowAmount = 0.0f;
+            int logicalDepthMask = -1; // backdrops inherit the requested mask, even after a colour-only draw
             auto resolveShadows = [&]
             {
                 if (!shadowAmount)
@@ -2839,7 +2856,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 glDepthFunc(GL_LEQUAL);
                 glDepthMask(GL_TRUE);
                 shadowAmount = 0.0f;
-                cache.blend = cache.depthTest = cache.depthMask = -1;
+                cache.blend = cache.depthTest = cache.depthMask = logicalDepthMask = -1;
                 cache.buffer = cache.texture = ~0u;
             };
             cache.blend = cache.depthTest = cache.depthMask = -1;
@@ -2995,7 +3012,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     glDisable(GL_STENCIL_TEST);
                     shadowOrder = d.state.order;
                     shadowAmount = d.state.shadow;
-                    cache.blend = cache.depthTest = cache.depthMask = -1;
+                    cache.blend = cache.depthTest = cache.depthMask = logicalDepthMask = -1;
                     continue;
                 }
                 if (static_cast<int>(d.state.blend) != cache.blend)
@@ -3008,8 +3025,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 const bool backdrop = d.state.screen || d.state.background;
                 const int depthTest = backdrop && !d.state.screenDepthTest ? 0 : 1;
                 const int depthMask = d.state.screenDepthTest ? 0
-                                      : backdrop ? cache.depthMask
+                                      : backdrop ? logicalDepthMask
                                                : (d.state.overlay || (d.state.blend == native_renderer::Blend::Additive && !d.state.writeDepth) || d.state.noDepthWrite ? 0 : 1);
+                logicalDepthMask = depthMask;
                 if (depthTest != cache.depthTest)
                 {
                     if (depthTest)
@@ -3021,15 +3039,24 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         glDisable(GL_DEPTH_TEST);
                     cache.depthTest = depthTest;
                 }
-                if (depthMask != cache.depthMask)
-                {
-                    glDepthMask(depthMask ? GL_TRUE : GL_FALSE);
-                    cache.depthMask = depthMask;
-                }
                 auto tex = d.state.texture ? textures.find(d.state.texture) : textures.end();
                 if (d.state.texture && tex == textures.end())
                     ++texStats.missing;
                 const int textured = d.state.previousFrame ? 5 : d.state.reflectionSample ? 2 : (d.state.refractionSample ? 3 : (d.state.screenCopy ? 4 : (tex != textures.end() ? 1 : 0)));
+#if !defined(PS2X_NATIVE_VITA) && !defined(SOTC_ALPHA_LEGACY_TEST)
+                const bool conditionalAlpha = d.state.framebufferOnlyAlphaFail && !backdrop && !d.state.fresnel && textured <= 1 && !d.state.debugColour;
+#else
+                constexpr bool conditionalAlpha = false;
+#endif
+                const auto setDepthMask = [&](int mask) {
+                    if (mask != cache.depthMask)
+                    {
+                        glDepthMask(mask ? GL_TRUE : GL_FALSE);
+                        cache.depthMask = mask;
+                    }
+                };
+                if (!conditionalAlpha || !depthMask)
+                    setDepthMask(depthMask);
                 if (textured == 5)
                 {
                     bindTexture(0, previous.texture);
@@ -3167,17 +3194,15 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 }
 #endif
 #if !defined(PS2X_NATIVE_VITA)
-                if (
-#if defined(SOTC_ALPHA_LEGACY_TEST)
-                    false && // ROM-free negative control: the old unconditional Z path
-#endif
-                    d.state.framebufferOnlyAlphaFail && !backdrop && !d.state.fresnel && textured <= 1 && !d.state.debugColour)
+                if (conditionalAlpha)
                 {
                     float alphaTest[4] = {1.0f, static_cast<float>(d.state.alphaReference), 0.0f, 0.0f};
-                    uniform4(uAlphaTest, alphaTest, 1);
                     const Mesh &m = mesh->second;
                     if (!depthMask)
+                    {
+                        uniform4(uAlphaTest, alphaTest, 1);
                         drawMesh(m, firstVertex); // ZMSK/overlay: every alpha writes only colour
+                    }
                     else
                     {
                         const float texMin = tex != textures.end() ? tex->second.alphaMin : 128.0f;
@@ -3195,6 +3220,25 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         };
                         const uint32_t triangles = m.count / 3u;
                         const int meshKind = classify({m.alphaMin, m.alphaMax});
+#if !defined(__ANDROID__)
+                        if (meshKind < 0 && alphaBatching())
+                        {
+                            // Every fragment takes FB_ONLY. Keep the depth test and colour
+                            // shader active; only the depth replay consumes the reference.
+                            setDepthMask(0);
+                            alphaTest[1] = 0.0f;
+                            uniform4(uAlphaTest, alphaTest, 1);
+                            if (triangles)
+                            {
+                                bindMeshIndices(m);
+                                drawMeshRange(m, firstVertex, 0u, triangles * 3u);
+                                ++alphaRangeDraws;
+                            }
+                            continue;
+                        }
+#endif
+                        setDepthMask(1);
+                        uniform4(uAlphaTest, alphaTest, 1);
 #if !defined(__ANDROID__)
                         const bool depthWritersOverwrite = d.state.blend == native_renderer::Blend::Opaque ||
                             (d.state.blend == native_renderer::Blend::Normal && d.state.alphaReference >= 128u);
@@ -3264,6 +3308,43 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                                 depthWrites = enabled;
                             }
                         };
+#if defined(PS2X_NATIVE_GL_SHARED)
+                        static const bool enablePhasePairing = [] {
+                            const char *value = std::getenv("SOTC_GL_ALPHA_PHASE_PAIR");
+                            return !value || std::strcmp(value, "0") != 0;
+                        }();
+                        const bool pairPhases = enablePhasePairing && alphaBatching() && !meshKind && triangles > 1u;
+#else
+                        constexpr bool pairPhases = false;
+#endif
+                        bool depthOnly = false;
+                        const auto setDepthOnly = [&](bool enabled) {
+                            if (enabled == depthOnly)
+                                return;
+                            depthOnly = enabled;
+                            const GLboolean colour = enabled ? GL_FALSE : GL_TRUE;
+                            glColorMask(colour, colour, colour, !enabled && writeAlpha ? GL_TRUE : GL_FALSE);
+                            alphaTest[2] = enabled ? 1.0f : 0.0f;
+                            uniform4(uAlphaTest, alphaTest, 1);
+                        };
+                        const auto drawRange = [&](uint32_t from, uint32_t end, bool onlyDepth, bool updateDepth) {
+                            setDepthOnly(onlyDepth);
+                            writeDepth(updateDepth);
+                            drawMeshRange(m, firstVertex, from * 3u, (end - from) * 3u);
+                            if (onlyDepth)
+                                ++alphaDepthDraws;
+                            else
+                                ++alphaRangeDraws;
+                        };
+                        uint32_t pendingFirst = 0, pendingEnd = 0;
+                        bool pendingDepth = false;
+                        const auto finishPending = [&] {
+                            if (pendingFirst != pendingEnd)
+                            {
+                                drawRange(pendingFirst, pendingEnd, pendingDepth, pendingDepth);
+                                pendingFirst = pendingEnd;
+                            }
+                        };
                         for (uint32_t i = 0; i < triangles;)
                         {
                             const int kind = triangleKind(i);
@@ -3278,6 +3359,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                                 const AlphaBounds first = bounds(i);
                                 if (first.offscreen())
                                 {
+                                    finishPending();
                                     ++alphaCulledTriangles;
                                     ++i;
                                     continue;
@@ -3292,7 +3374,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                                     while (end < triangles && end - i < group.size() && !triangleKind(end))
                                     {
                                         const AlphaBounds next = bounds(end);
-                                        if (!next.valid || std::any_of(group.begin(), group.begin() + (end - i),
+                                        if (!next.valid || next.behindNear || std::any_of(group.begin(), group.begin() + (end - i),
                                                                        [&](const AlphaBounds &previous) { return previous.overlaps(next); }))
                                             break;
                                         group[end - i] = next;
@@ -3301,24 +3383,32 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                                 }
                             }
 #endif
-                            writeDepth(kind > 0);
-                            drawMeshRange(m, firstVertex, i * 3u, (end - i) * 3u);
-                            ++alphaRangeDraws;
-                            if (!kind)
+                            if (kind)
                             {
+                                finishPending();
+                                drawRange(i, end, false, kind > 0);
+                            }
+                            else
+                            {
+                                // In a single primitive or a disjoint group each passing
+                                // fragment passes GL_LEQUAL against its own Z, and failed
+                                // alpha leaves Z untouched. Its Z can precede its colour.
+                                // Keep primitive order in each phase: colour A, Z A+B,
+                                // colour B+C, Z C+D. Never bridge a culled or known range.
                                 alphaSplitTriangles += end - i;
-                                ++alphaDepthDraws;
-                                glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-                                writeDepth(true);
-                                alphaTest[2] = 1.0f;
-                                uniform4(uAlphaTest, alphaTest, 1);
-                                drawMeshRange(m, firstVertex, i * 3u, (end - i) * 3u);
-                                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, writeAlpha ? GL_TRUE : GL_FALSE);
-                                alphaTest[2] = 0.0f;
-                                uniform4(uAlphaTest, alphaTest, 1);
+                                const bool hasPending = pendingFirst != pendingEnd;
+                                const bool startWithDepth = hasPending && pendingDepth;
+                                drawRange(hasPending ? pendingFirst : i, end, startWithDepth, startWithDepth);
+                                pendingFirst = i;
+                                pendingEnd = end;
+                                pendingDepth = !startWithDepth;
+                                if (!pairPhases)
+                                    finishPending();
                             }
                             i = end;
                         }
+                        finishPending();
+                        setDepthOnly(false);
                         writeDepth(true);
                         cache.depthMask = 1;
                     }
@@ -3346,6 +3436,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
             }
             resolveShadows();
+            if (logicalDepthMask == 1 && cache.depthMask == 0)
+            {
+                glDepthMask(GL_TRUE);
+                cache.depthMask = 1;
+            }
             if (!writeAlpha)
                 glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
             for (GLuint i = 1; i < 6; ++i)

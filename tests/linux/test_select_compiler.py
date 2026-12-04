@@ -95,6 +95,21 @@ class StableCompilerTests(unittest.TestCase):
                 selector.select(WINDOWS, archive)
             self.assertEqual(list(Path(folder).iterdir()), [])
 
+    def test_windows_runtime_refresh_keeps_the_prior_compiler_only_for_supported_sources(self):
+        payload = package_bytes(WINDOWS)
+        paths = [*selector.WINDOWS_RUNTIME_SOURCES, "tools/windows/package.py"]
+        with (tempfile.TemporaryDirectory() as folder,
+              patch.object(selector, "official_release", return_value=release(WINDOWS, payload)),
+              patch.object(selector, "git"), patch.object(selector, "changed_inputs", return_value=paths),
+              patch("updates.urlopen", return_value=Download(payload))):
+            archive = Path(folder) / "prior.zip"
+            result = selector.select(WINDOWS, archive)
+            self.assertEqual(result["COMPILER_REFRESH_RUNTIME"], "true")
+            self.assertEqual(result["COMPILER_BUILD_ID"], BUILD_ID)
+            self.assertEqual(archive.read_bytes(), payload)
+            paths.append("PS2Recomp/ps2xRuntime/include/runtime/native_renderer.h")
+            self.assertIsNone(selector.select(WINDOWS, Path(folder) / "unsupported.zip"))
+
     def test_dispatch_requires_all_inputs_and_verifies_digest_and_build_id(self):
         payload = package_bytes(WINDOWS)
         with (tempfile.TemporaryDirectory() as folder,

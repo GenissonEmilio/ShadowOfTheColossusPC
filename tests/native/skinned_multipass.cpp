@@ -273,7 +273,8 @@ namespace {
             check(!state.noDepthWrite && !state.framebufferOnlyAlphaFail && state.alphaReference==0,message);
             put(textureHeaders+offset,old);
         };
-        invalid(0x80,4,"different alpha comparison retains legacy behavior");
+        put(textureHeaders+0x84,254u);
+        invalid(0x80,4,"EQUAL below the maximum cannot use a GEQUAL threshold");
         invalid(0x84,256,"out-of-range AREF cannot leak into AFAIL");
         invalid(0x88,0,"AFAIL KEEP is not treated as FB_ONLY");
         invalid(0x88,5,"raw AFAIL bits that enable DATE are rejected");
@@ -311,6 +312,30 @@ namespace {
         setup(true,true,true,true);put(textureHeaders+0x200+0x80,0u);
         sotc_native::modelDispHook(ram.data(),&ctx,nullptr);
         check(draws.size()==2 && !draws[0].state.noDepthWrite && draws[0].state.framebufferOnlyAlphaFail && draws[1].state.noDepthWrite && draws[1].state.framebufferOnlyAlphaFail && draws[1].state.alphaReference==0,"context 2 NEVER keeps its own depth mask");
+
+        // USA op1_cut01's cloud material uses TEST_1 0x51ff9. Source
+        // alpha 128 is fully blended yet fails the game's depth comparison.
+        setup(false,true,true,false);
+        put(textureHeaders+0x80,4u);put(textureHeaders+0x84,255u);
+        put(surface+0x60,0x44u);
+        sotc_native::modelDispHook(ram.data(),&ctx,nullptr);
+        check(draws.size()==2 && draws[0].state.framebufferOnlyAlphaFail &&
+              draws[0].state.alphaReference==255 && !draws[0].state.noDepthWrite &&
+              draws[0].state.blend==native_renderer::Blend::Normal &&
+              draws[1].state.framebufferOnlyAlphaFail && draws[1].state.alphaReference==193,
+              "USA EQUAL 255 keeps cloud colour and requires full GS alpha before writing depth");
+        put(textureHeaders+0x80,5u);put(textureHeaders+0x84,37u);
+        put(textureHeaders+0x200+0x80,4u);put(textureHeaders+0x200+0x84,255u);
+        draws.clear();
+        sotc_native::modelDispHook(ram.data(),&ctx,nullptr);
+        check(draws.size()==2 && draws[0].state.alphaReference==37 &&
+              draws[1].state.framebufferOnlyAlphaFail && draws[1].state.alphaReference==255,
+              "USA EQUAL 255 on context 2 keeps the first pass's own depth threshold");
+        sotc_native::g_palNativeCompare=true;
+        resolve(0x3cu);
+        check(!state.framebufferOnlyAlphaFail && state.alphaReference==0,
+              "PAL retains its existing EQUAL handling");
+        sotc_native::g_palNativeCompare=false;
     }
 }
 

@@ -1114,7 +1114,10 @@ namespace sotc_native
             state.noDepthWrite = true;
             return;
         }
-        if (atst != 5u)
+        // The SCUS opening sky and boss clouds use EQUAL 255. The GS
+        // clamps source alpha to a byte, so only 255 also passes GEQUAL 255.
+        const bool equalMax = !g_palNativeCompare && atst == 4u && reference == 255u;
+        if (atst != 5u && !equalMax)
             return;
         state.framebufferOnlyAlphaFail = true;
         state.alphaReference = static_cast<uint8_t>(reference);
