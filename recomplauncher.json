@@ -28,19 +28,20 @@
       "id": "launcher",
       "format": "json",
       "file": [{ "path": "{local}/ShadowOfTheColossusPC/launcher-preferences.json" }],
-      "new": { "pal_renderer": "\"gs\"" }
+      "new": { "pal_renderer": "\"auto\"" }
     }
   ],
   "settings": [
     {
       "id": "pal_renderer",
       "label": "PAL renderer",
-      "help": "Choose the renderer for the PAL disc. Switch back to GS compatibility if the experimental native renderer has display issues.",
+      "help": "Automatic selects the native renderer on Linux and GS compatibility on Windows. Choose GS compatibility if a scene has display issues.",
       "in": "launcher",
-      "defaults": { "pal_renderer": "\"gs\"" },
+      "defaults": { "pal_renderer": "\"auto\"" },
       "choices": [
-        { "label": "GS compatibility", "set": { "pal_renderer": "\"gs\"" } },
-        { "label": "Native (experimental)", "set": { "pal_renderer": "\"native\"" } }
+        { "label": "Automatic", "set": { "pal_renderer": "\"auto\"" } },
+        { "label": "Native (experimental)", "set": { "pal_renderer": "\"native\"" } },
+        { "label": "GS compatibility", "set": { "pal_renderer": "\"gs\"" } }
       ]
     },
     {

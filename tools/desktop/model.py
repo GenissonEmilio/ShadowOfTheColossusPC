@@ -491,7 +491,10 @@ class Library:
                 environment.pop(name, None)
             if not test:
                 environment.pop("PS2X_HIDDEN_WINDOW", None)
-            if selected_preferences["pal_renderer"] == "native":
+            pal_renderer = selected_preferences["pal_renderer"]
+            if pal_renderer == "auto":
+                pal_renderer = "native" if sys.platform == "linux" else "gs"
+            if pal_renderer == "native":
                 environment.update(SOTC_PAL_NATIVE_PREVIEW="play", PS2X_GS_NODRAW="1")
         campaign_options = self.campaign_language_options()
         campaign_choice = self.campaign_language_choice(campaign_options, selected_preferences)
@@ -527,7 +530,7 @@ class Library:
                   f"campaignChoice={campaign_choice}",
                   file=output, flush=True)
             if boot.name == PAL_BOOT:
-                print(f"[launcher] pal_renderer={selected_preferences['pal_renderer']}", file=output, flush=True)
+                print(f"[launcher] pal_renderer={pal_renderer}", file=output, flush=True)
             if gpu_status:
                 print(f"[gpu] {gpu_status}", file=output, flush=True)
             try:

@@ -15,12 +15,12 @@ verified v1.00 `MANAGER.XFF`. Other revisions and programs without a compiled
 entry use the interpreter. The launcher links the programs into the local PAL
 executable and reuses that executable on subsequent launches.
 
-The OpenGL compatibility renderer, **GS**, is the default. To try the native
-renderer, choose **Graphics → PAL renderer → Native (experimental)** in
-the standalone launcher, then press **Play**. RecompLauncher exposes the
-same preference under **PAL renderer**. Changes take effect the next time
-you open the game. You can select **GS compatibility** for scenes that
-still have visual differences.
+The default **Automatic** setting selects native rendering on Linux and
+GS compatibility on Windows. Choose **Graphics → PAL renderer** in the
+standalone launcher to select either renderer manually. RecompLauncher exposes
+the same preference under **PAL renderer**. Changes take effect the next time
+you open the game. An existing renderer preference is kept. You can select
+**GS compatibility** for scenes that still have visual differences.
 
 Both renderers honor the game's original 50/60 Hz selection. Open F1 and
 enable **Show FPS** to see the rate of new pictures and how often the game

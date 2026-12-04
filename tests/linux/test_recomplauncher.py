@@ -36,7 +36,7 @@ class RecompLauncherTests(unittest.TestCase):
         self.assertEqual(set(files["main"]["new"]), set(RECOMP_SETTINGS_KEYS))
         self.assertEqual(files["launcher"]["format"], "json")
         self.assertEqual(files["launcher"]["file"], [{"path": profile_path + "/" + PREFERENCES}])
-        self.assertEqual(json.loads(files["launcher"]["new"]["pal_renderer"]), "gs")
+        self.assertEqual(json.loads(files["launcher"]["new"]["pal_renderer"]), "auto")
         for option in profile["settings"]:
             defaults = files[option.get("in", "main")]["new"]
             for key, value in option["defaults"].items():
@@ -61,9 +61,17 @@ class RecompLauncherTests(unittest.TestCase):
                                              "PS2X_GS_NODRAW": "1", "PS2X_MODULE_CAPTURE": "1"}),
                   patch("gpu.prefer_windows_gpu"), patch("gpu.prefer_discrete_gpu"),
                   patch("model.subprocess.Popen", return_value=Mock(wait=Mock(return_value=0))) as play):
-                for saved, mode in (({}, "gs"), ({"pal_renderer": "native"}, "native"),
-                                    ({"pal_renderer": "gs"}, "gs"), ({"pal_renderer": "present"}, "gs")):
-                    with self.subTest(saved=saved):
+                cases = (
+                    ("linux", {}, "native"),
+                    ("win32", {}, "gs"),
+                    ("linux", {"pal_renderer": "native"}, "native"),
+                    ("win32", {"pal_renderer": "native"}, "native"),
+                    ("linux", {"pal_renderer": "gs"}, "gs"),
+                    ("linux", {"pal_renderer": "auto"}, "native"),
+                    ("linux", {"pal_renderer": "present"}, "native"),
+                )
+                for platform, saved, mode in cases:
+                    with self.subTest(platform=platform, saved=saved), patch("model.sys.platform", platform):
                         atomic_json(library.directory / PREFERENCES, saved)
                         self.assertEqual(run(["--play", "--data-dir", str(library.directory)]), 0)
                         self.assertEqual(play.call_args.args[0], [str(game), str(boot)])
