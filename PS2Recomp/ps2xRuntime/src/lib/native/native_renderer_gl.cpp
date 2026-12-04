@@ -1282,8 +1282,15 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         uint64_t bufferedAfter = 0;
         bool sharePresentation = false;
         const bool bufferPresentation = [] {
-            const char *value = std::getenv("SOTC_NATIVE_SHARED_BUFFER");
-            return value && std::strcmp(value, "1") == 0;
+            if (const char *value = std::getenv("SOTC_NATIVE_SHARED_BUFFER"))
+                return std::strcmp(value, "1") == 0;
+#if defined(_WIN32)
+            // Windows does not wait for an imminent shared frame. Retain one
+            // fresh frame during catch-up so the next swap can use it.
+            return true;
+#else
+            return false;
+#endif
         }();
 #endif
 #if defined(__ANDROID__)

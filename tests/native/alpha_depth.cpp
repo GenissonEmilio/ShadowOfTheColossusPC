@@ -229,6 +229,10 @@ int main() {
         Layer writer=one(Triangle{2.25f,{0,128,0},128,1,128},0,B::Opaque);
         writer.alphaTest=false;
         run("whole-mesh-clouds-next-writer",{scar,farCloud,midCloud,thinCloud,writer});
+        // With AREF 255, the modulated alpha must saturate before the depth
+        // test. Both samples cover the probe, but only one may occlude it.
+        run("reference255-below",{one(Triangle{2,{128,0,0},162,1,200},2,B::Normal,255)});
+        run("reference255-saturated",{one(Triangle{2,{128,0,0},164,1,200},2,B::Normal,255)});
         // Dormin's fur writes colour with both low and high alpha, while
         // even the high-alpha primitive leaves Z available to the body.
         Layer neverFur=one(Triangle{2,{128,0,0},28,1,200},2,B::Normal,0,1,true);
