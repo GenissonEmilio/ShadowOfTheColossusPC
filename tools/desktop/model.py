@@ -12,9 +12,11 @@ import sys
 import tempfile
 from import_disc import PROFILES, import_disc, validate_disc
 from language import PREFERENCES, preferences, translate as tr
-from pipeline import CompilationError, PAL_BOOT, Pipeline, PROCESS_FLAGS, WINDOWS, compiler_tool, executable_name
+from compile_inputs import file_sha256
+from pipeline import (BOOT, CompilationError, PAL_BOOT, Pipeline, PROCESS_FLAGS, WINDOWS,
+                      build_directory, compatible_build_ids, compiler_tool, executable_name, read_completion_stamp)
 
-VERSION = "1.2.25"
+VERSION = "1.2.26"
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 APPLICATION_ID = "io.github.GenissonEmilio.ShadowOfTheColossusPC"
 PORTABLE_MARKER_NAME = "portable.ini"
@@ -121,15 +123,17 @@ def copy_profile_entry(source, target):
 def copy_completed_builds(program, source, target):
     manifest_path = program / "compiler/manifest.json"
     try:
-        build_id = json.loads(manifest_path.read_text(encoding="utf-8"))["build_id"]
+        compiler_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        current_build = compiler_manifest["build_id"]
     except (FileNotFoundError, KeyError, TypeError, ValueError):
         return
-    if not isinstance(build_id, str) or not build_id or PureWindowsPath(build_id).name != build_id or build_id == "..":
+    if (not isinstance(current_build, str) or not current_build or PureWindowsPath(current_build).name != current_build
+            or current_build == ".."):
         return
-    for edition in (Path(), Path(SERIAL_BY_BOOT[PAL_BOOT])):
-        for compiler, folder in (("clang", edition), ("gcc", edition / "gcc")):
-            relative = Path("builds", build_id, folder)
-            work = source / relative
+    for build_id in (current_build, *compatible_build_ids(compiler_manifest)):
+        for boot_name, compiler in ((BOOT, "clang"), (BOOT, "gcc"), (PAL_BOOT, "clang"), (PAL_BOOT, "gcc")):
+            work = build_directory(source, build_id, boot_name, compiler)
+            relative = work.relative_to(source)
             if not all(check_portable_path(source / parent, stat.S_IFDIR)
                        for parent in (*reversed(relative.parents), relative) if parent != Path()):
                 continue
@@ -139,23 +143,15 @@ def copy_completed_builds(program, source, target):
                     and check_portable_path(binary.parent, stat.S_IFDIR)
                     and check_portable_path(binary, stat.S_IFREG)):
                 continue
-            try:
-                manifest = json.loads(stamp.read_text(encoding="utf-8"))
-            except (FileNotFoundError, ValueError):
-                continue
-            if (not isinstance(manifest, dict) or manifest.get("build_id", build_id) != build_id
-                    or manifest.get("compiler", "clang") != compiler):
+            record = read_completion_stamp(stamp, build_id, compiler)
+            if record is None:
                 continue
             copied = target / relative / "gamecore" / binary.name
             copy_profile_entry(binary, copied)
-            digest = hashlib.sha256()
-            with copied.open("rb") as stream:
-                for block in iter(lambda: stream.read(1024 * 1024), b""):
-                    digest.update(block)
-            if digest.hexdigest() == manifest.get("sha256"):
-                atomic_json(target / relative / stamp.name, manifest)
+            if copied.is_file() and file_sha256(copied) == record.get("sha256"):
+                atomic_json(target / relative / stamp.name, record)
             else:
-                copied.unlink()
+                copied.unlink(missing_ok=True)
 
 
 class Library:

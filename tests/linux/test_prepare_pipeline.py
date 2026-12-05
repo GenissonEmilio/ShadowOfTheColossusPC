@@ -658,3 +658,67 @@ class PreparePipelineTests(unittest.TestCase):
         self.assertEqual(fallback.work, gcc.work)
         with patch.object(fallback, "prepare_stages", side_effect=AssertionError("GCC cache should be reused")):
             self.assertEqual(fallback.prepare(data / "disc"), gcc_game)
+
+    def completed_build(self, work, contents, **record):
+        game = work / "gamecore" / executable_name("game")
+        game.parent.mkdir(parents=True, exist_ok=True)
+        game.write_bytes(contents)
+        stamp = work / "complete.json"
+        stamp.write_text(json.dumps({"sha256": hashlib.sha256(contents).hexdigest(), **record}))
+        return game
+
+    def test_preparation_prefers_the_current_id_then_uses_verified_predecessors_in_place(self):
+        self.pipeline.clang.parent.mkdir(parents=True)
+        self.pipeline.clang.touch()
+        pipeline = Pipeline(self.pipeline.program, self.pipeline.data, {})
+        recent, archived, unrelated = "a" * 24, "b" * 24, "c" * 24
+        pipeline.manifest["compatible_build_ids"] = [recent, archived]
+        builds = pipeline.work.parent
+        self.completed_build(builds / recent, b"modified", build_id=recent, sha256="0" * 64)
+        predecessor = self.completed_build(builds / archived, b"verified predecessor", build_id=archived)
+        stamp = builds / archived / "complete.json"
+        original = stamp.read_bytes()
+        self.completed_build(builds / unrelated, b"verified unrelated", build_id=unrelated)
+        with patch.object(pipeline, "generate_boot", side_effect=AssertionError("cache should be reused")):
+            self.assertEqual(pipeline.prepare(pipeline.data / "disc"), predecessor)
+            self.assertFalse((pipeline.work / "complete.json").exists())
+            self.assertEqual(stamp.read_bytes(), original)
+            current = self.completed_build(pipeline.work, b"verified current", build_id=pipeline.build_id)
+            self.assertEqual(pipeline.prepare(pipeline.data / "disc"), current)
+
+    def test_preparation_rebuilds_when_only_undeclared_or_mismatched_builds_exist(self):
+        pipeline = self.pipeline
+        recent, unrelated = "a" * 24, "b" * 24
+        pipeline.manifest["compatible_build_ids"] = [recent, "../", unrelated.upper(), None, 5]
+        builds = pipeline.work.parent.parent
+        self.completed_build(builds / unrelated / "gcc", b"unrelated", build_id=unrelated, compiler="gcc")
+        self.completed_build(builds / recent / "gcc", b"mismatched stamp", build_id=unrelated, compiler="gcc")
+
+        def build(*args):
+            self.completed_build(pipeline.work, b"new executable", compiler="gcc")
+
+        with patch.object(pipeline, "generate_boot"), patch.object(pipeline, "prepare_stages", side_effect=build) as job:
+            self.assertEqual(pipeline.prepare(pipeline.data / "disc"), pipeline.work / "gamecore" / executable_name("game"))
+            job.assert_called_once()
+        self.assertEqual(json.loads((pipeline.work / "complete.json").read_text())["build_id"], pipeline.build_id)
+
+    @unittest.skipUnless(sys.platform == "linux", "PAL AOT is available in the Linux kit")
+    def test_predecessor_keeps_the_edition_compiler_and_requested_pal_mode(self):
+        self.pipeline.clang.parent.mkdir(parents=True)
+        self.pipeline.clang.touch()
+        pipeline = Pipeline(self.pipeline.program, self.pipeline.data, {}, boot_name=PAL_BOOT)
+        recent, archived, fallback = "a" * 24, "b" * 24, "c" * 24
+        pipeline.manifest.update(compatible_build_ids=[recent, archived, fallback], pal_vu1_aot=1)
+        builds = pipeline.work.parent.parent
+        self.completed_build(builds / recent, b"wrong edition", build_id=recent)
+        self.completed_build(builds / recent / "SCES-53326/gcc", b"wrong compiler", build_id=recent, compiler="gcc",
+                             pal_vu1_mode=PAL_VU1_AOT_MODE)
+        interpreter = self.completed_build(builds / archived / "SCES-53326", b"PAL interpreter", build_id=archived)
+        aot_fallback = self.completed_build(builds / fallback / "SCES-53326", b"PAL interpreter fallback",
+                                           build_id=fallback, pal_vu1_mode="interpreter",
+                                           pal_vu1_requested_mode=PAL_VU1_AOT_MODE)
+        with (patch.object(pipeline, "generate_boot", side_effect=AssertionError("cache should be reused")),
+              patch("pipeline.verified_images", return_value=[object()]) as verified):
+            self.assertEqual(pipeline.prepare(pipeline.data / "disc"), aot_fallback)
+            verified.return_value = []
+            self.assertEqual(pipeline.prepare(pipeline.data / "disc"), interpreter)

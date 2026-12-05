@@ -47,15 +47,17 @@ jobs:
           options=()
           [[ "$FORCE_COMPILER_BUILD" != true ]] || options+=(--force-build)
           python3 tools/desktop/release/select_compiler.py linux-x86_64 \
-            "$RUNNER_TEMP/sotc-previous-linux.tar.gz" "${options[@]}"
+            "$RUNNER_TEMP/sotc-previous-linux.tar.gz" --allow-recipe-refresh "${options[@]}"
       - name: Build ROM-free compiler and desktop package
         if: ${{ env.COMPILER_VERSION == '' }}
         run: tools/linux/build.sh
       - name: Package a launcher update with the prior compiler kit
         if: ${{ env.COMPILER_VERSION != '' }}
         run: |
+          options=()
+          [[ "$COMPILER_REFRESH_RECIPE" != true ]] || options+=(--refresh-recipe)
           python3 tools/linux/reuse_compiler.py "$RUNNER_TEMP/sotc-previous-linux.tar.gz" "$COMPILER_VERSION" \
-            "$COMPILER_SHA256" "$COMPILER_BUILD_ID" artifacts
+            "$COMPILER_SHA256" "$COMPILER_BUILD_ID" artifacts "${options[@]}"
           docker build -t sotc-linux-builder -f tools/linux/Dockerfile .
           docker build -t sotc-desktop-builder -f tools/desktop/release/Dockerfile .
           docker run --rm --init --cpus=2 --memory=1600m --memory-swap=1600m \
@@ -82,6 +84,9 @@ jobs:
           test -f artifacts/compiler/manifest.json
           python3 tools/desktop/release/test_recomplauncher.py --program dist/ShadowOfTheColossusPC
           python3 tools/linux/test_guest_object_cache.py --program dist/ShadowOfTheColossusPC
+      - name: Reuse valid Linux cache fixtures from the prior build ID
+        if: ${{ env.COMPILER_VERSION != '' }}
+        run: python3 tools/desktop/release/test_compiler_reuse.py dist/ShadowOfTheColossusPC
       - name: Execute EE branch, video timing and IOP audio checks (no ROM)
         run: |
           # Test/analyzer setup fetches its pinned JSON dependency; execution is offline.

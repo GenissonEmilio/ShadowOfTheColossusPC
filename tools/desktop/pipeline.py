@@ -428,6 +428,35 @@ def helper(source, name, arguments):
         runpy.run_path(sys.argv[0], run_name="__main__")
 
 
+def compatible_build_ids(manifest):
+    declared = manifest.get("compatible_build_ids")
+    if not isinstance(declared, list):
+        return ()
+    return tuple(dict.fromkeys(build_id for build_id in declared
+                               if isinstance(build_id, str) and re.fullmatch(r"[0-9a-f]{24}", build_id)
+                               and build_id != manifest["build_id"]))
+
+
+def build_directory(data, build_id, boot_name, compiler):
+    work = data / "builds" / build_id
+    if boot_name == PAL_BOOT:
+        work /= "SCES-53326"
+    # Keep the published Clang kit's layout and isolate GCC intermediates.
+    return work if compiler == "clang" else work / "gcc"
+
+
+def read_completion_stamp(path, build_id, compiler):
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    # Published legacy Clang markers could omit the compiler and kit ID.
+    if (isinstance(record, dict) and record.get("build_id", build_id) == build_id
+            and record.get("compiler", "clang") == compiler):
+        return record
+    return None
+
+
 class Pipeline:
     def __init__(self, program, data, environment, progress=lambda s: None, *, boot_name=BOOT):
         self.program, self.data = Path(program), Path(data)
@@ -438,18 +467,12 @@ class Pipeline:
         self.build_id = self.manifest["build_id"]
         self.boot_name = boot_name
         self.boot_config = BOOT_CONFIGS[boot_name]
-        self.work = self.data / "builds" / self.build_id
-        if boot_name == PAL_BOOT:
-            self.work /= "SCES-53326"
         self.clang = self.bundle / "toolchain/bin" / executable_name("clang++")
         self.use_clang = self.clang.is_file() and self.env.get("SOTC_BUILD_CLANG") != "0"
         self.compiler = "clang" if self.use_clang else "gcc"
         self._prepared_linker = None
         self.quoted_generated_headers = False
-        # Keep the published Clang kit's existing layout. GCC builds must never
-        # read or overwrite a Clang executable or its intermediate files.
-        if not self.use_clang:
-            self.work /= "gcc"
+        self.work = build_directory(self.data, self.build_id, self.boot_name, self.compiler)
         self.work.mkdir(parents=True, exist_ok=True)
         self.log = self.data / "last-prepare.log"
 
@@ -936,6 +959,24 @@ class Pipeline:
                                    .format(code=launch_error, path=self.log))
         raise CompilationError(tr("Não foi possível carregar {name}. Consulte {path}").format(name=name, path=self.log))
 
+    def prepared_game(self, pal_vu1_mode):
+        for build_id in (self.build_id, *compatible_build_ids(self.manifest)):
+            work = build_directory(self.data, build_id, self.boot_name, self.compiler)
+            final = work / "gamecore" / executable_name("game")
+            stamp = work / "complete.json"
+            if not final.is_file() or not stamp.is_file():
+                continue
+            record = read_completion_stamp(stamp, build_id, self.compiler)
+            if record is None or (pal_vu1_mode is not None and record.get(
+                    "pal_vu1_requested_mode", record.get("pal_vu1_mode", "interpreter")) != pal_vu1_mode):
+                continue
+            try:
+                if record.get("sha256") == file_sha256(final):
+                    return final
+            except OSError:
+                continue
+        return None
+
     def prepare(self, disc):
         disc = Path(disc).resolve()
         with build_lock(self.data / ".build.lock"):
@@ -947,22 +988,12 @@ class Pipeline:
                 except (OSError, UnsupportedManager):
                     pass
             mode = PAL_VU1_AOT_MODE if images else "interpreter"
+            prepared = self.prepared_game(mode if pal_vu1 else None)
+            if prepared is not None:
+                self.progress(tr("Compilação já pronta. Reutilizando o cache…"))
+                return prepared
             final = self.work / "gamecore" / executable_name("game")
             stamp = self.work / "complete.json"
-            if final.is_file() and stamp.is_file():
-                try:
-                    manifest = json.loads(stamp.read_text())
-                except (OSError, ValueError):
-                    manifest = None
-                # Markers from the published default Clang pipeline had only
-                # the digest and, optionally, the kit ID.
-                if (isinstance(manifest, dict) and manifest.get("build_id", self.build_id) == self.build_id
-                        and manifest.get("compiler", "clang") == self.compiler
-                        and (not pal_vu1 or manifest.get(
-                            "pal_vu1_requested_mode", manifest.get("pal_vu1_mode", "interpreter")) == mode)
-                        and manifest.get("sha256") == hashlib.sha256(final.read_bytes()).hexdigest()):
-                    self.progress(tr("Compilação já pronta. Reutilizando o cache…"))
-                    return final
             self.log.write_text("Local static recompilation — "+self.build_id+"\n", encoding="utf-8")
             if pal_vu1:
                 with self.log.open("a", encoding="utf-8") as stream:
@@ -1014,7 +1045,7 @@ class Pipeline:
             pending = stamp.with_suffix(".tmp")
             try:
                 manifest = {"build_id": self.build_id, "compiler": self.compiler,
-                            "sha256": hashlib.sha256(final.read_bytes()).hexdigest()}
+                            "sha256": file_sha256(final)}
                 if pal_vu1:
                     manifest["pal_vu1_mode"] = PAL_VU1_AOT_MODE if prepared_aot else "interpreter"
                     manifest["pal_vu1_requested_mode"] = mode
