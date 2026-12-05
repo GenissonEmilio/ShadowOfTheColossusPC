@@ -24,7 +24,8 @@ SYSTEMS = ("linux-x86_64", "windows-x86_64")
 LINUX_WORKFLOW = ".github/workflows/linux.yml"
 WINDOWS_WORKFLOW = ".github/workflows/windows.yml"
 PIPELINE = "tools/desktop/pipeline.py"
-RECIPE_INPUTS = {PIPELINE, "PS2Recomp/android/README.md", "tools/windows/package.py"}
+RECIPE_INPUTS = {PIPELINE, "PS2Recomp/android/README.md", "tools/windows/package.py",
+                 "tools/linux/test_guest_object_cache.py"}
 WINDOWS_RUNTIME_SOURCES = {
     "PS2Recomp/ps2xRuntime/src/lib/native/native_renderer_gl.cpp",
     "game/overrides/sotc_native.cpp",
@@ -164,8 +165,9 @@ def select(system, archive, *, tag="", digest="", build_id="", force_build=False
     inputs = changed_inputs("FETCH_HEAD", system)
     refresh_runtime = (system == "windows-x86_64" and bool(WINDOWS_RUNTIME_SOURCES & set(inputs))
                        and set(inputs) <= WINDOWS_RUNTIME_SOURCES | {"tools/windows/package.py"})
-    refresh_recipe = (allow_recipe_refresh and VERSION == RECIPE_VERSION and tag == RECIPE_BASE_TAG
-                      and PIPELINE in inputs and set(inputs) <= RECIPE_INPUTS)
+    refresh_recipe = allow_recipe_refresh and VERSION == RECIPE_VERSION and tag == RECIPE_BASE_TAG
+    if refresh_recipe and (PIPELINE not in inputs or not set(inputs) <= RECIPE_INPUTS):
+        raise ValueError("Compiler inputs changed outside the v1.2.26 recipe: " + ", ".join(inputs))
     if refresh_recipe and (package.sha256 != RECIPE_BASE_SHA256[system]
                            or git("rev-parse", "FETCH_HEAD^{commit}").strip() != RECIPE_BASE_COMMIT):
         raise ValueError("The recipe refresh requires the exact published v1.2.25 compiler kit")
