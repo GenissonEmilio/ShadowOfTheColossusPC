@@ -106,6 +106,7 @@ class PreparePipelineTests(unittest.TestCase):
         previous = self.pipeline
         pipeline = self.pipeline = Pipeline(previous.program, previous.data, previous.env, boot_name=PAL_BOOT)
         pipeline.manifest["pal_vu1_aot"] = 1
+        pipeline.env["SOTC_BUILD_JOBS"] = "2"
         pipeline.env["SOTC_BUILD_PCH"] = "0"
         disc = pipeline.data / "disc:fixture"
         disc.mkdir()
@@ -127,9 +128,12 @@ class PreparePipelineTests(unittest.TestCase):
         images = [(name, bytes(0x4000), entries) for name, _, entries in recipes]
         generator = pipeline.work / "manager" / executable_name("game")
         workspaces = []
+        vu1_workers = threading.Barrier(2)
 
         def run(args, cwd=None, env=None, *, timeout=None):
             if timeout is None:
+                if "-c" in args and Path(args[-3]).name.startswith("vu1rec_"):
+                    vu1_workers.wait(timeout=5)
                 if "-c" not in args:
                     self.assertEqual(game.read_bytes(), b"interpreter")
                     Path(args[-1]).write_bytes(b"compiled VU1")
@@ -363,16 +367,27 @@ class PreparePipelineTests(unittest.TestCase):
         self.pipeline.env["SOTC_BUILD_BATCH_SIZE"] = "2"
         submitted = []
         submit = concurrent.futures.ThreadPoolExecutor.submit
+        now = 0
 
         def record(pool, function, item):
             index, files = item
             submitted.append((index, [source.stem for source in files]))
             return submit(pool, function, item)
 
+        def completed(futures):
+            nonlocal now
+            for future in futures:
+                now += 4
+                yield future
+
         with (patch("pipeline.build_workers", return_value=2),
-              patch.object(concurrent.futures.ThreadPoolExecutor, "submit", record)):
+              patch.object(concurrent.futures.ThreadPoolExecutor, "submit", record),
+              patch("pipeline.concurrent.futures.as_completed", side_effect=completed),
+              patch("pipeline.time.monotonic", side_effect=lambda: now),
+              patch("pipeline.remaining_time", return_value="6 s") as estimate):
             self.pipeline.compile(folder)
         self.assertEqual(submitted, [(2, ["e", "f"]), (1, ["c", "d"]), (3, ["g", "h"]), (0, ["a", "b"])])
+        self.assertAlmostEqual(estimate.call_args_list[0].args[0], 4 * (10 + 10 + 2) / 14)
         response = folder / "link.rsp"
         arguments = ([line.strip('"') for line in response.read_text().splitlines()] if response.is_file()
                      else [str(argument) for argument in self.link_command])
@@ -406,7 +421,7 @@ class PreparePipelineTests(unittest.TestCase):
         commands = [command for command in self.commands if "-c" in command]
         self.assertTrue(all(Path(command[0]) == clang for command in commands))
         self.assertIn("-include-pch", commands[0])
-        self.assertIn("-O2", commands[0])
+        self.assertIn("-O1", commands[0])
         self.assertNotIn("-include-pch", commands[1])
         self.assertEqual(Path(self.link_command[0]).name, executable_name("g++"))
 
