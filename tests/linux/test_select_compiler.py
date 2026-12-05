@@ -106,9 +106,12 @@ class StableCompilerTests(unittest.TestCase):
                         selector.select(platform, archive, allow_recipe_refresh=True)
                     git.return_value = selector.RECIPE_BASE_COMMIT
                     inputs.return_value.append("game/new.cpp")
-                    self.assertIsNone(selector.select(platform, archive, allow_recipe_refresh=True))
+                    with self.assertRaisesRegex(ValueError, "Compiler inputs changed outside"):
+                        selector.select(platform, archive, allow_recipe_refresh=True)
                     self.assertFalse(archive.exists())
                     inputs.return_value.pop()
+                    if platform == LINUX:
+                        inputs.return_value.append("tools/linux/test_guest_object_cache.py")
 
                     result = selector.select(platform, archive, allow_recipe_refresh=True)
                 self.assertEqual(result["COMPILER_REFRESH_RECIPE"], "true")
