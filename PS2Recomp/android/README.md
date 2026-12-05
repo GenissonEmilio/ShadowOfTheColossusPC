@@ -42,6 +42,9 @@ from the touch controls.
 
 ## Playing on Android
 
+The public APK launches a prepared play bundle. Building that bundle on the
+phone is experimental. The supported setup uses a computer for preparation.
+
 1. Install the public Android ARM64 APK from the same release as the desktop
    packages. It requires Android 9 or later and OpenGL ES 3.0.
 2. On your computer, prepare `ShadowOfTheColossus.sotcplay` as described below
