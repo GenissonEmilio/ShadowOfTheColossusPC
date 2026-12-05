@@ -163,7 +163,8 @@ int main() {
         headers = [command for command in commands if "c++-header" in command]
         assert len(links) == (STAGE_COUNT if all_stages else 1), commands
         if all_stages:
-            assert len(headers) == 2 and "-O0" in headers[0] and "-O2" in headers[1], headers
+            final_optimization = "-O1" if clang else "-O2"
+            assert len(headers) == 2 and "-O0" in headers[0] and final_optimization in headers[1], headers
         if (shadow or angle) and pch and expected_builds:
             assert len(headers) == 1 and Path(headers[0][-1]).parent.name == "output", headers
         assert game.parent == stage
