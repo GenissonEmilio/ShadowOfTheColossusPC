@@ -6,9 +6,11 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/linux"))
-from reuse_compiler import PRODUCT, reuse_compiler
+from reuse_compiler import PLATFORM, PRODUCT, reuse_compiler
+import compiler_recipe
 
 
 class CompilerReuseTests(unittest.TestCase):
@@ -48,6 +50,31 @@ class CompilerReuseTests(unittest.TestCase):
         self.assertTrue((self.output / "distribution-licenses/native/SOURCES.txt").is_file())
         self.assertFalse((self.output / "data").exists())
         self.assertFalse((self.output / "release.json").exists())
+
+    def test_recipe_refresh_preserves_kit_payload_and_uses_distinct_cache_key(self):
+        manifest = {"build_id": self.build_id, "link_inputs": ["lib/base.a"],
+                    "guest_compile_inputs": "b" * 64}
+        version = compiler_recipe.RECIPE_BASE_TAG
+        digest = self.write_archive({
+            "release.json": json.dumps({"version": version[1:], "platform": PLATFORM}).encode(),
+            "compiler/manifest.json": json.dumps(manifest).encode(),
+            "compiler/lib/base.a": b"linked archive fixture",
+        })
+        with self.assertRaisesRegex(ValueError, "exact published"):
+            reuse_compiler(self.archive, version, digest, self.build_id, self.output, recipe_refresh=True)
+        self.assertFalse((self.output / "compiler").exists())
+
+        with (patch.object(compiler_recipe, "VERSION", compiler_recipe.RECIPE_VERSION),
+              patch.dict(compiler_recipe.RECIPE_BASE_SHA256, {PLATFORM: digest})):
+            reuse_compiler(self.archive, version, digest, self.build_id, self.output, recipe_refresh=True)
+
+        kit = self.output / "compiler"
+        new = json.loads((kit / "manifest.json").read_text(encoding="utf-8"))
+        self.assertNotEqual(new.pop("build_id"), manifest.pop("build_id"))
+        self.assertEqual(new.pop("compatible_build_ids"), [self.build_id])
+        self.assertEqual(new, manifest)
+        self.assertEqual((kit / "bin/ps2_recomp").read_bytes(), b"compiler fixture")
+        self.assertEqual((kit / "lib/base.a").read_bytes(), b"linked archive fixture")
 
     def test_rejects_mismatched_download_and_compiler_id(self):
         digest = self.write_archive()

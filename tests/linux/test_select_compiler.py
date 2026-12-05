@@ -25,8 +25,8 @@ class Download(io.BytesIO):
         return "https://release-assets.githubusercontent.com/example"
 
 
-def package_bytes(system):
-    files = {"release.json": {"version": TAG[1:], "platform": system},
+def package_bytes(system, tag=TAG):
+    files = {"release.json": {"version": tag[1:], "platform": system},
              "compiler/manifest.json": {"build_id": BUILD_ID}}
     result = io.BytesIO()
     if system == WINDOWS:
@@ -43,13 +43,13 @@ def package_bytes(system):
     return result.getvalue()
 
 
-def release(system, payload):
+def release(system, payload, tag=TAG):
     ext = "zip" if system == WINDOWS else "tar.gz"
-    name = f"{selector.NAME}-{TAG[1:]}-{system}.{ext}"
-    return {"tag_name": TAG, "prerelease": False, "draft": False, "assets": [
+    name = f"{selector.NAME}-{tag[1:]}-{system}.{ext}"
+    return {"tag_name": tag, "prerelease": False, "draft": False, "assets": [
         {"name": name, "size": len(payload), "digest": "sha256:" + hashlib.sha256(payload).hexdigest(),
          "state": "uploaded",
-         "browser_download_url": f"https://github.com/{selector.REPOSITORY}/releases/download/{TAG}/{name}"}
+         "browser_download_url": f"https://github.com/{selector.REPOSITORY}/releases/download/{tag}/{name}"}
     ]}
 
 
@@ -83,6 +83,38 @@ class StableCompilerTests(unittest.TestCase):
                 selector.select(LINUX, archive, tag=TAG, digest=hashlib.sha256(payload).hexdigest(),
                                 build_id=BUILD_ID)
             download.assert_not_called()
+
+    def test_recipe_refresh_requires_opt_in_exact_archive_and_compatible_changes(self):
+        tag = selector.RECIPE_BASE_TAG
+        for platform in (LINUX, WINDOWS):
+            payload = package_bytes(platform, tag)
+            release_data = release(platform, payload, tag)
+            digest = hashlib.sha256(payload).hexdigest()
+            with (self.subTest(platform=platform), tempfile.TemporaryDirectory() as folder,
+                  patch.object(selector, "official_release", return_value=release_data),
+                  patch.object(selector, "VERSION", selector.RECIPE_VERSION),
+                  patch.object(selector, "git", return_value=selector.RECIPE_BASE_COMMIT) as git,
+                  patch.object(selector, "changed_inputs", return_value=[selector.PIPELINE]) as inputs,
+                  patch("updates.urlopen", return_value=Download(payload))):
+                archive = Path(folder) / "previous-package"
+                self.assertIsNone(selector.select(platform, archive))
+                with self.assertRaisesRegex(ValueError, "exact published"):
+                    selector.select(platform, archive, allow_recipe_refresh=True)
+                with patch.dict(selector.RECIPE_BASE_SHA256, {platform: digest}):
+                    git.return_value = "another commit"
+                    with self.assertRaisesRegex(ValueError, "exact published"):
+                        selector.select(platform, archive, allow_recipe_refresh=True)
+                    git.return_value = selector.RECIPE_BASE_COMMIT
+                    inputs.return_value.append("game/new.cpp")
+                    self.assertIsNone(selector.select(platform, archive, allow_recipe_refresh=True))
+                    self.assertFalse(archive.exists())
+                    inputs.return_value.pop()
+
+                    result = selector.select(platform, archive, allow_recipe_refresh=True)
+                self.assertEqual(result["COMPILER_REFRESH_RECIPE"], "true")
+                self.assertNotIn("COMPILER_REFRESH_RUNTIME", result)
+                self.assertEqual(result["COMPILER_BUILD_ID"], BUILD_ID)
+                self.assertEqual(archive.read_bytes(), payload)
 
     def test_rejects_corrupted_download_before_staging_it(self):
         payload = package_bytes(WINDOWS)

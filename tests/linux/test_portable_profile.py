@@ -84,6 +84,28 @@ class PortableProfileTests(unittest.TestCase):
         atomic_json(self.standard / PREFERENCES, {"language": "ja"})
         self.assertEqual(preferences(Library.for_launch(program=self.program).directory)["language"], "es")
 
+    def test_migration_keeps_a_compatible_predecessor_under_its_original_id(self):
+        self.make_package()
+        old, current, unrelated = "a" * 24, "b" * 24, "c" * 24
+        atomic_json(self.program / "compiler/manifest.json", {"build_id": current, "compatible_build_ids": [old]})
+        clang = self.program / "compiler/toolchain/bin" / executable_name("clang++")
+        clang.parent.mkdir(parents=True)
+        clang.touch()
+        filename = executable_name("game")
+        for build_id in (old, unrelated):
+            work = f"builds/{build_id}"
+            binary = self.write_legacy(f"{work}/gamecore/{filename}", b"verified binary")
+            atomic_json(self.standard / work / "complete.json",
+                        {"build_id": build_id, "sha256": hashlib.sha256(binary.read_bytes()).hexdigest()})
+
+        library = Library.for_launch(program=self.program)
+        pipeline = Pipeline(self.program, library.directory, {})
+        with patch.object(pipeline, "generate_boot", side_effect=AssertionError("cache should be reused")):
+            self.assertEqual(pipeline.prepare(library.directory / "disc"),
+                             library.directory / f"builds/{old}/gamecore/{filename}")
+        self.assertFalse((pipeline.work / "complete.json").exists())
+        self.assertFalse((library.directory / f"builds/{unrelated}").exists())
+
     def test_explicit_standard_override_and_update_acknowledgment_skip_migration(self):
         self.make_package()
         atomic_json(self.standard / PREFERENCES, {"language": "es"})

@@ -6,15 +6,23 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import sys
 import tarfile
 import tempfile
 
+
+release_tools = str(Path(__file__).resolve().parents[1] / "desktop/release")
+sys.path.insert(0, release_tools)
+try:
+    from compiler_recipe import refresh_recipe
+finally:
+    sys.path.remove(release_tools)
 
 PRODUCT = "ShadowOfTheColossusPC"
 PLATFORM = "linux-x86_64"
 
 
-def reuse_compiler(archive, version, expected_hash, build_id, output):
+def reuse_compiler(archive, version, expected_hash, build_id, output, *, recipe_refresh=False):
     if not (re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version)
             and re.fullmatch(r"[0-9a-f]{64}", expected_hash)
             and re.fullmatch(r"[0-9a-f]{24}", build_id)):
@@ -61,6 +69,8 @@ def reuse_compiler(archive, version, expected_hash, build_id, output):
                          "third-party-sources.tar.gz"):
                 if not (staging / name).is_file():
                     raise ValueError(f"Missing compiler kit file: {name}")
+            if recipe_refresh:
+                refresh_recipe(staging / "compiler", PLATFORM, version, expected_hash)
             for name in targets:
                 destination = output / name
                 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -76,5 +86,6 @@ if __name__ == "__main__":
     parser.add_argument("sha256")
     parser.add_argument("build_id")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--refresh-recipe", action="store_true")
     args = parser.parse_args()
-    reuse_compiler(args.archive, args.version, args.sha256, args.build_id, args.output)
+    reuse_compiler(args.archive, args.version, args.sha256, args.build_id, args.output, recipe_refresh=args.refresh_recipe)

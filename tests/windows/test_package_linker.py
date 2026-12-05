@@ -10,6 +10,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/windows"))
 import package
+import compiler_recipe
 
 
 class LinkerPackageTests(unittest.TestCase):
@@ -64,6 +65,31 @@ class LinkerPackageTests(unittest.TestCase):
             installed = home / package.PRODUCT
             package.reuse_compiler(installed, archive, package.sha256(archive), manifest["build_id"])
             self.assertEqual(json.loads((installed / "compiler/manifest.json").read_text(encoding="utf-8")), manifest)
+
+    def test_recipe_refresh_preserves_windows_cached_linker_identity(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            archive = home / "v1.2.25.zip"
+            old_id = "2" * 24
+            version = compiler_recipe.RECIPE_BASE_TAG[1:]
+            manifest = {"build_id": old_id, "link_inputs": ["lib/base.a"],
+                        "guest_linker": {"driver": "clang-lld", "sha256": "3" * 64}}
+            with zipfile.ZipFile(archive, "w") as prior:
+                prior.writestr(f"{package.PRODUCT}/release.json",
+                               json.dumps({"version": version, "platform": package.PLATFORM}))
+                prior.writestr(f"{package.PRODUCT}/compiler/manifest.json", json.dumps(manifest))
+                prior.writestr(f"{package.PRODUCT}/compiler/{package.LLD_EXECUTABLE}", b"previous linker")
+            installed = home / package.PRODUCT
+            digest = package.sha256(archive)
+            with (patch.object(compiler_recipe, "VERSION", compiler_recipe.RECIPE_VERSION),
+                  patch.dict(compiler_recipe.RECIPE_BASE_SHA256, {package.PLATFORM: digest})):
+                package.reuse_compiler(installed, archive, digest, old_id, recipe_refresh=True)
+            kit = installed / "compiler"
+            new = json.loads((kit / "manifest.json").read_text(encoding="utf-8"))
+            self.assertRegex(new.pop("build_id"), r"^[0-9a-f]{24}$")
+            self.assertEqual(new.pop("compatible_build_ids"), [manifest.pop("build_id")])
+            self.assertEqual(new, manifest)
+            self.assertEqual((kit / package.LLD_EXECUTABLE).read_bytes(), b"previous linker")
 
 
 if __name__ == "__main__":

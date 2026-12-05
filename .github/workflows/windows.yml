@@ -53,7 +53,7 @@ jobs:
           $options = @()
           if ($env:FORCE_COMPILER_BUILD -eq 'true') { $options += '--force-build' }
           python tools/desktop/release/select_compiler.py windows-x86_64 `
-            (Join-Path $env:RUNNER_TEMP 'sotc-previous-windows.zip') @options
+            (Join-Path $env:RUNNER_TEMP 'sotc-previous-windows.zip') --allow-recipe-refresh @options
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Configure the native Windows build
         run: |
@@ -92,6 +92,9 @@ jobs:
           fi
           if [[ "$COMPILER_REFRESH_RUNTIME" == true ]]; then
             reuse+=(--refresh-runtime)
+          fi
+          if [[ "$COMPILER_REFRESH_RECIPE" == true ]]; then
+            reuse+=(--refresh-recipe)
           fi
           /ucrt64/bin/python.exe -X utf8 tools/windows/package.py \
             --build build/windows --prefix /ucrt64 --destination dist/windows "${reuse[@]}"
@@ -188,36 +191,7 @@ jobs:
           $env:PATH = "$prefix/bin;$env:SystemRoot\System32;$env:SystemRoot"
           $env:PYTHONHOME = $prefix
           $env:PYTHONDONTWRITEBYTECODE = '1'
-          @'
-          import hashlib
-          import json
-          import os
-          from pathlib import Path
-          import sys
-          import tempfile
-
-          program = Path(sys.argv[1])
-          sys.path.insert(0, str(program / 'desktop'))
-          from pipeline import BOOT, PAL_BOOT, Pipeline
-
-          with tempfile.TemporaryDirectory(prefix='sotc prior cache ') as folder:
-              data = Path(folder)
-              for edition in (BOOT, PAL_BOOT):
-                  work = data / 'builds' / os.environ['COMPILER_BUILD_ID']
-                  if edition == PAL_BOOT:
-                      work /= 'SCES-53326'
-                  executable = work / 'gamecore/game.exe'
-                  executable.parent.mkdir(parents=True)
-                  executable.write_bytes(b'prior Windows cache fixture')
-                  marker = work / 'complete.json'
-                  marker.write_text(json.dumps({'sha256': hashlib.sha256(executable.read_bytes()).hexdigest()}))
-                  before = [path.stat().st_mtime_ns for path in (executable, marker)]
-                  pipeline = Pipeline(program, data, os.environ, boot_name=edition)
-                  assert pipeline.prepare(data / 'disc fixture') == executable
-                  assert all(path.stat().st_mtime_ns == timestamp for path, timestamp in zip((executable, marker), before))
-                  assert not pipeline.log.exists()
-                  print(f'Reused unchanged {edition} cache for {pipeline.build_id}')
-          '@ | & "$prefix/bin/python.exe" -X utf8 - $program
+          & "$prefix/bin/python.exe" -X utf8 tools/desktop/release/test_compiler_reuse.py $program
           if ($LASTEXITCODE -ne 0) { throw 'Prior Windows cache reuse failed' }
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}

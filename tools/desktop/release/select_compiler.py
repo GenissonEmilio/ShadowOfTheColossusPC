@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from compiler_recipe import RECIPE_BASE_COMMIT, RECIPE_BASE_SHA256, RECIPE_BASE_TAG, RECIPE_VERSION, VERSION
 from updates import MAX_METADATA, NAME, REPOSITORY, download, https_context, release_package, release_version
 
 TAG = re.compile(r"v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}")
@@ -22,6 +23,8 @@ BUILD_ID = re.compile(r"[0-9a-f]{24}")
 SYSTEMS = ("linux-x86_64", "windows-x86_64")
 LINUX_WORKFLOW = ".github/workflows/linux.yml"
 WINDOWS_WORKFLOW = ".github/workflows/windows.yml"
+PIPELINE = "tools/desktop/pipeline.py"
+RECIPE_INPUTS = {PIPELINE, "PS2Recomp/android/README.md", "tools/windows/package.py"}
 WINDOWS_RUNTIME_SOURCES = {
     "PS2Recomp/ps2xRuntime/src/lib/native/native_renderer_gl.cpp",
     "game/overrides/sotc_native.cpp",
@@ -31,7 +34,7 @@ WINDOWS_RUNTIME_SOURCES = {
 def launcher_only_path(path, system):
     if path.startswith("tools/desktop/"):
         # The pipeline controls game recompilation and consumes these disc helpers.
-        return path not in {"tools/desktop/pipeline.py", "tools/desktop/import_disc.py",
+        return path not in {PIPELINE, "tools/desktop/import_disc.py",
                             "tools/desktop/compile_inputs.py"}
     if path.startswith(("tests/", "docs/", ".github/workflows/")):
         return True
@@ -134,7 +137,8 @@ def archived_build_id(archive, tag, system):
     return build_id
 
 
-def select(system, archive, *, tag="", digest="", build_id="", force_build=False):
+def select(system, archive, *, tag="", digest="", build_id="", force_build=False,
+           allow_recipe_refresh=False):
     manual = bool(tag or digest or build_id)
     if manual and (force_build or not (TAG.fullmatch(tag) and DIGEST.fullmatch(digest)
                                       and BUILD_ID.fullmatch(build_id))):
@@ -160,7 +164,12 @@ def select(system, archive, *, tag="", digest="", build_id="", force_build=False
     inputs = changed_inputs("FETCH_HEAD", system)
     refresh_runtime = (system == "windows-x86_64" and bool(WINDOWS_RUNTIME_SOURCES & set(inputs))
                        and set(inputs) <= WINDOWS_RUNTIME_SOURCES | {"tools/windows/package.py"})
-    if inputs and not refresh_runtime:
+    refresh_recipe = (allow_recipe_refresh and VERSION == RECIPE_VERSION and tag == RECIPE_BASE_TAG
+                      and PIPELINE in inputs and set(inputs) <= RECIPE_INPUTS)
+    if refresh_recipe and (package.sha256 != RECIPE_BASE_SHA256[system]
+                           or git("rev-parse", "FETCH_HEAD^{commit}").strip() != RECIPE_BASE_COMMIT):
+        raise ValueError("The recipe refresh requires the exact published v1.2.25 compiler kit")
+    if inputs and not (refresh_runtime or refresh_recipe):
         reason = "Compiler inputs changed since " + tag + ": " + ", ".join(inputs)
         if manual:
             raise ValueError(reason)
@@ -178,6 +187,8 @@ def select(system, archive, *, tag="", digest="", build_id="", force_build=False
     result = {"COMPILER_VERSION": tag, "COMPILER_SHA256": package.sha256, "COMPILER_BUILD_ID": previous_id}
     if refresh_runtime:
         result["COMPILER_REFRESH_RUNTIME"] = "true"
+    if refresh_recipe:
+        result["COMPILER_REFRESH_RECIPE"] = "true"
     return result
 
 
@@ -186,10 +197,11 @@ def main():
     parser.add_argument("system", choices=SYSTEMS)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--force-build", action="store_true")
+    parser.add_argument("--allow-recipe-refresh", action="store_true")
     args = parser.parse_args()
     prior = select(args.system, args.archive, tag=os.environ.get("COMPILER_VERSION", ""),
                    digest=os.environ.get("COMPILER_SHA256", ""), build_id=os.environ.get("COMPILER_BUILD_ID", ""),
-                   force_build=args.force_build)
+                   force_build=args.force_build, allow_recipe_refresh=args.allow_recipe_refresh)
     with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as environment:
         for key, value in (prior or {}).items():
             environment.write(f"{key}={value}\n")

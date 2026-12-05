@@ -428,6 +428,35 @@ def helper(source, name, arguments):
         runpy.run_path(sys.argv[0], run_name="__main__")
 
 
+def compatible_build_ids(manifest):
+    declared = manifest.get("compatible_build_ids")
+    if not isinstance(declared, list):
+        return ()
+    return tuple(dict.fromkeys(build_id for build_id in declared
+                               if isinstance(build_id, str) and re.fullmatch(r"[0-9a-f]{24}", build_id)
+                               and build_id != manifest["build_id"]))
+
+
+def build_directory(data, build_id, boot_name, compiler):
+    work = data / "builds" / build_id
+    if boot_name == PAL_BOOT:
+        work /= "SCES-53326"
+    # Keep the published Clang kit's layout and isolate GCC intermediates.
+    return work if compiler == "clang" else work / "gcc"
+
+
+def read_completion_stamp(path, build_id, compiler):
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    # Published legacy Clang markers could omit the compiler and kit ID.
+    if (isinstance(record, dict) and record.get("build_id", build_id) == build_id
+            and record.get("compiler", "clang") == compiler):
+        return record
+    return None
+
+
 class Pipeline:
     def __init__(self, program, data, environment, progress=lambda s: None, *, boot_name=BOOT):
         self.program, self.data = Path(program), Path(data)
@@ -438,18 +467,12 @@ class Pipeline:
         self.build_id = self.manifest["build_id"]
         self.boot_name = boot_name
         self.boot_config = BOOT_CONFIGS[boot_name]
-        self.work = self.data / "builds" / self.build_id
-        if boot_name == PAL_BOOT:
-            self.work /= "SCES-53326"
         self.clang = self.bundle / "toolchain/bin" / executable_name("clang++")
         self.use_clang = self.clang.is_file() and self.env.get("SOTC_BUILD_CLANG") != "0"
         self.compiler = "clang" if self.use_clang else "gcc"
         self._prepared_linker = None
         self.quoted_generated_headers = False
-        # Keep the published Clang kit's existing layout. GCC builds must never
-        # read or overwrite a Clang executable or its intermediate files.
-        if not self.use_clang:
-            self.work /= "gcc"
+        self.work = build_directory(self.data, self.build_id, self.boot_name, self.compiler)
         self.work.mkdir(parents=True, exist_ok=True)
         self.log = self.data / "last-prepare.log"
 
@@ -531,6 +554,10 @@ class Pipeline:
         return "clang-lld" if digest == expected else "gnu"
 
     def object_directory(self, name):
+        if name == "gamecore" and self.use_clang:
+            # A first build with the new recipe must leave the O2 objects
+            # available to a previous launcher after a rollback.
+            name = "gamecore-o1"
         return managed_directory(self.data, "guest-objects-v1", self.boot_config, self.compiler, name)
 
     def managed_stage(self, folder):
@@ -619,9 +646,13 @@ class Pipeline:
         includes = [self.source / path for path in INCLUDE_ROOTS]
         if not local_headers:
             includes.insert(0, generated)
-        link_flags, flags = self.compiler_flags(includes, optimization="-O0" if capture else "-O2")
-        flags.append("-DPS2X_VU1_TRUST_FPU=1")
+        # Capture executables only run until the next module is loaded. The
+        # final Clang build keeps scalar optimization without the extra O2
+        # passes over the large generated control-flow graphs.
         use_clang = self.use_clang
+        optimization = "-O0" if capture else "-O1" if use_clang else "-O2"
+        link_flags, flags = self.compiler_flags(includes, optimization=optimization)
+        flags.append("-DPS2X_VU1_TRUST_FPU=1")
         environment = self.compiler_env()
         portable_flags = None
         if shared:
@@ -757,13 +788,12 @@ class Pipeline:
                         target_obj.unlink(missing_ok=True)
             return obj, cached
 
-        def report_batches(done, fresh, started):
+        def report_batches(done, seconds=None):
             detail = tr("{done}/{total} blocos · {system}").format(
                 done=done, total=len(batches), system="Windows" if WINDOWS else "Linux")
             if done < len(batches):
-                if fresh:
-                    # Use aggregate throughput. Cached objects do not count as new work.
-                    eta = remaining_time((time.monotonic() - started) * (len(batches) - done) / fresh)
+                if seconds is not None:
+                    eta = remaining_time(seconds)
                     template = (tr("Restante estimado: {time}") if step == STAGE_COUNT
                                 else tr("Restante nesta etapa: {time}"))
                     detail += "\n" + template.format(time=eta)
@@ -775,30 +805,40 @@ class Pipeline:
         workers = build_workers(self.env, clang=use_clang)
         started = time.monotonic()
         fresh = 0
-        report_batches(0, fresh, started)
+        report_batches(0)
         order = list(range(len(batches)))
+        scheduling = time.monotonic()
+        try:
+            weights = [max(1, sum(sources[path.name].stat().st_size for path in files)) for files in batches]
+        except OSError:
+            # The normal source read below still handles inaccessible files.
+            weights = [1] * len(batches)
         if 1 < workers < len(batches):
-            scheduling = time.monotonic()
-            try:
-                order = sorted(order, key=lambda i: sum(sources[path.name].stat().st_size for path in batches[i]),
-                               reverse=True)
-            except OSError:
-                # Size only affects scheduling. The normal source read below
-                # still handles files that disappeared or became inaccessible.
-                pass
+            order.sort(key=weights.__getitem__, reverse=True)
             self.log_timing("batch-schedule", scheduling, stage=directory.name, sources=len(cpp))
         del sources
+        remaining_weight = sum(weights)
+        compiled_weight = 0
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             pending = {pool.submit(batch, (index, batches[index])): index for index in order}
             for done, future in enumerate(concurrent.futures.as_completed(pending), 1):
                 obj, cached = future.result()
-                result[pending[future]] = obj
-                fresh += not cached
+                index = pending[future]
+                result[index] = obj
+                weight = weights[index]
+                remaining_weight -= weight
+                if not cached:
+                    fresh += 1
+                    compiled_weight += weight
                 if done < len(batches):
-                    report_batches(done, fresh, started)
+                    # Large batches run first, so throughput by batch count
+                    # overstates how much work is left. Exclude cached work.
+                    seconds = ((time.monotonic() - started) * remaining_weight / compiled_weight
+                               if compiled_weight else None)
+                    report_batches(done, seconds)
         self.log_timing("compile", started, stage=directory.name, built=fresh,
                         cached=len(batches) - fresh, workers=workers,
-                        compiler=self.compiler, optimization="O0" if capture else "O2",
+                        compiler=self.compiler, optimization=optimization[1:],
                         cache="relocatable" if portable_flags else "path-bound" if shared else "local")
         self.report_stage(step, tr("Montando o executável…"), len(batches) / (len(batches) + 1))
         executable = directory / executable_name("game")
@@ -919,6 +959,24 @@ class Pipeline:
                                    .format(code=launch_error, path=self.log))
         raise CompilationError(tr("Não foi possível carregar {name}. Consulte {path}").format(name=name, path=self.log))
 
+    def prepared_game(self, pal_vu1_mode):
+        for build_id in (self.build_id, *compatible_build_ids(self.manifest)):
+            work = build_directory(self.data, build_id, self.boot_name, self.compiler)
+            final = work / "gamecore" / executable_name("game")
+            stamp = work / "complete.json"
+            if not final.is_file() or not stamp.is_file():
+                continue
+            record = read_completion_stamp(stamp, build_id, self.compiler)
+            if record is None or (pal_vu1_mode is not None and record.get(
+                    "pal_vu1_requested_mode", record.get("pal_vu1_mode", "interpreter")) != pal_vu1_mode):
+                continue
+            try:
+                if record.get("sha256") == file_sha256(final):
+                    return final
+            except OSError:
+                continue
+        return None
+
     def prepare(self, disc):
         disc = Path(disc).resolve()
         with build_lock(self.data / ".build.lock"):
@@ -930,22 +988,12 @@ class Pipeline:
                 except (OSError, UnsupportedManager):
                     pass
             mode = PAL_VU1_AOT_MODE if images else "interpreter"
+            prepared = self.prepared_game(mode if pal_vu1 else None)
+            if prepared is not None:
+                self.progress(tr("Compilação já pronta. Reutilizando o cache…"))
+                return prepared
             final = self.work / "gamecore" / executable_name("game")
             stamp = self.work / "complete.json"
-            if final.is_file() and stamp.is_file():
-                try:
-                    manifest = json.loads(stamp.read_text())
-                except (OSError, ValueError):
-                    manifest = None
-                # Markers from the published default Clang pipeline had only
-                # the digest and, optionally, the kit ID.
-                if (isinstance(manifest, dict) and manifest.get("build_id", self.build_id) == self.build_id
-                        and manifest.get("compiler", "clang") == self.compiler
-                        and (not pal_vu1 or manifest.get(
-                            "pal_vu1_requested_mode", manifest.get("pal_vu1_mode", "interpreter")) == mode)
-                        and manifest.get("sha256") == hashlib.sha256(final.read_bytes()).hexdigest()):
-                    self.progress(tr("Compilação já pronta. Reutilizando o cache…"))
-                    return final
             self.log.write_text("Local static recompilation — "+self.build_id+"\n", encoding="utf-8")
             if pal_vu1:
                 with self.log.open("a", encoding="utf-8") as stream:
@@ -997,7 +1045,7 @@ class Pipeline:
             pending = stamp.with_suffix(".tmp")
             try:
                 manifest = {"build_id": self.build_id, "compiler": self.compiler,
-                            "sha256": hashlib.sha256(final.read_bytes()).hexdigest()}
+                            "sha256": file_sha256(final)}
                 if pal_vu1:
                     manifest["pal_vu1_mode"] = PAL_VU1_AOT_MODE if prepared_aot else "interpreter"
                     manifest["pal_vu1_requested_mode"] = mode
@@ -1048,13 +1096,18 @@ class Pipeline:
                 # Use the same strict floating-point normalization as verification.
                 _, flags = self.compiler_flags(includes, optimization="-O3")
                 environment = self.compiler_env()
-                for source in sources:
+
+                def compile_vu1(source):
                     obj = source.with_suffix(".o")
                     self.run([*flags, "-c", source, "-o", obj], env=environment)
                     if not obj.is_file():
                         raise ValueError(f"VU1 compiler did not produce {obj.name}")
-                    objects.append(obj)
-                self.log_timing("pal-vu1-compile", started, built=len(objects))
+                    return obj
+
+                workers = min(len(sources), build_workers(self.env, clang=self.use_clang))
+                with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                    objects = list(pool.map(compile_vu1, sources))
+                self.log_timing("pal-vu1-compile", started, built=len(objects), workers=workers)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 objects.clear()
                 with self.log.open("a", encoding="utf-8") as stream:

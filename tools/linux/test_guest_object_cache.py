@@ -163,7 +163,8 @@ int main() {
         headers = [command for command in commands if "c++-header" in command]
         assert len(links) == (STAGE_COUNT if all_stages else 1), commands
         if all_stages:
-            assert len(headers) == 2 and "-O0" in headers[0] and "-O2" in headers[1], headers
+            final_optimization = "-O1" if clang else "-O2"
+            assert len(headers) == 2 and "-O0" in headers[0] and final_optimization in headers[1], headers
         if (shadow or angle) and pch and expected_builds:
             assert len(headers) == 1 and Path(headers[0][-1]).parent.name == "output", headers
         assert game.parent == stage
@@ -192,12 +193,17 @@ int main() {
     assert guest_compile_inputs(moved / "compiler") == manifest["guest_compile_inputs"]
     build_runtime(30, moved)
     relocation_profile = scratch / "Perfil realocado 文字"
+    rollback_objects = relocation_profile / "guest-objects-v1/scus/clang/gamecore/objects"
+    rollback_objects.mkdir(parents=True)
+    rollback_object = rollback_objects / "batch-0000.o"
+    rollback_object.write_bytes(b"previous O2 object")
     original = prepare("fixture-portable-original", data=relocation_profile, file_markers=True,
                        expected_builds=1)
+    assert rollback_object.read_bytes() == b"previous O2 object"
     assert original[0] == "20 1 1" and original[1].replace("\\", "/").endswith("/output/fixture.cpp"), original
     header_path = original[2].replace("\\", "/")
     assert header_path == "/sotc-compiler/" + runtime_header.relative_to(program / "compiler").as_posix(), original
-    relocated_object = relocation_profile / "guest-objects-v1/scus/clang/gamecore/objects/batch-0000.o"
+    relocated_object = relocation_profile / "guest-objects-v1/scus/clang/gamecore-o1/objects/batch-0000.o"
     relocated_key = relocated_object.with_suffix(".key")
     original_object, original_key = relocated_object.read_bytes(), relocated_key.read_bytes()
     reused = prepare("fixture-portable-moved", kit=moved, data=relocation_profile, file_markers=True,
@@ -226,7 +232,7 @@ int main() {
     assert prepare("fixture-header", expected_builds=1) == ["20 2 1", first[1]]
     assert prepare("fixture-flags", opt=False, expected_builds=1) == ["20 2 0", first[1]]
 
-    cached = profile / "guest-objects-v1/scus/clang/gamecore/objects/batch-0000.o"
+    cached = profile / "guest-objects-v1/scus/clang/gamecore-o1/objects/batch-0000.o"
     cached.write_bytes(b"damaged object")
     assert prepare("fixture-repair", opt=False, expected_builds=1) == ["20 2 0", first[1]]
     assert prepare("fixture-no-pch", opt=False, pch=False, expected_builds=1) == ["20 2 0", first[1]]

@@ -24,8 +24,9 @@ RUNTIME_REFRESH = {
     "PS2Recomp/ps2xRuntime/src/lib/native/native_renderer_gl.cpp": "lib/libps2_runtime.a",
     "game/overrides/sotc_native.cpp": "lib/libsotc-windows-base.a",
 }
-sys.path[:0] = [str(ROOT / "tools" / part) for part in ("desktop", "linux")]
+sys.path[:0] = [str(ROOT / "tools" / part) for part in ("desktop", "desktop/release", "linux")]
 from compiler_manifest import enable_utf8
+from compiler_recipe import refresh_recipe
 from compile_inputs import guest_compile_inputs, guest_generator_metadata
 from model import VERSION
 from stage_source import stage_source
@@ -107,7 +108,7 @@ def stage_launcher(root, build):
     copy(controller_db / "gamecontrollerdb.txt", root / "desktop/assets/gamecontrollerdb.txt")
 
 
-def reuse_compiler(root, archive, expected_hash, expected_build_id):
+def reuse_compiler(root, archive, expected_hash, expected_build_id, *, recipe_refresh=False):
     if sha256(archive) != expected_hash:
         raise ValueError(f"Previous Windows package SHA-256 mismatch: {archive}")
     with zipfile.ZipFile(archive) as source:
@@ -117,6 +118,8 @@ def reuse_compiler(root, archive, expected_hash, expected_build_id):
             raise ValueError("Previous Windows package platform or compiler build_id mismatch")
         files = [info for info in source.infolist() if info.filename.startswith(f"{PRODUCT}/compiler/")]
         source.extractall(root.parent, files)
+    if recipe_refresh:
+        refresh_recipe(root / "compiler", PLATFORM, f"v{release['version']}", expected_hash)
     print(f"Reused compiler build_id {expected_build_id} from {archive.name}", flush=True)
 
 
@@ -200,17 +203,18 @@ def refresh_runtime(root, build, prefix):
     if guest_compile_inputs(compiler) != expected:
         raise ValueError("Runtime refresh changed guest compiler inputs")
     manifest["build_id"] = identity.hexdigest()[:24]
+    manifest.pop("compatible_build_ids", None)
     metadata.write_text(json.dumps(manifest) + "\n", encoding="utf-8")
     print(f"Refreshed Windows runtime {manifest['build_id']}, guest input fingerprint {expected}", flush=True)
 
 
-def package(build, prefix, destination, previous=None, *, refresh=False):
+def package(build, prefix, destination, previous=None, *, refresh=False, recipe_refresh=False):
     destination.mkdir(parents=True, exist_ok=True)
     root = destination / PRODUCT
     root.mkdir()
     stage_launcher(root, build)
     if previous:
-        reuse_compiler(root, *previous)
+        reuse_compiler(root, *previous, recipe_refresh=recipe_refresh)
         if refresh:
             refresh_runtime(root, build, prefix)
     else:
@@ -387,11 +391,14 @@ if __name__ == "__main__":
     parser.add_argument("--compiler-sha256")
     parser.add_argument("--compiler-build-id")
     parser.add_argument("--refresh-runtime", action="store_true")
+    parser.add_argument("--refresh-recipe", action="store_true")
     args = parser.parse_args()
     previous = (args.reuse_compiler, args.compiler_sha256, args.compiler_build_id)
     if any(previous) and not all(previous):
         parser.error("--reuse-compiler, --compiler-sha256 and --compiler-build-id must be supplied together")
     if args.refresh_runtime and not all(previous):
         parser.error("--refresh-runtime requires a verified previous Windows compiler kit")
+    if args.refresh_recipe and (args.refresh_runtime or not all(previous)):
+        parser.error("--refresh-recipe requires a verified previous compiler kit with unchanged runtime")
     package(args.build.resolve(), args.prefix.resolve(), args.destination.resolve(), previous if all(previous) else None,
-            refresh=args.refresh_runtime)
+            refresh=args.refresh_runtime, recipe_refresh=args.refresh_recipe)
