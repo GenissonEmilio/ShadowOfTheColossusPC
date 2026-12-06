@@ -3351,6 +3351,14 @@ void PS2Runtime::run()
     desktop_video::FrameCounts lastStatsPresentation;
     double lastRealTime = -1.0;
     std::vector<double> realFrameGaps;
+    struct RealFrameTrace
+    {
+        uint64_t atUs = 0;
+        uint64_t hostFrame = 0;
+        uint64_t submissions = 0;
+        uint64_t guestVBlank = 0;
+        desktop_video::FrameSource source = desktop_video::FrameSource::Blank;
+    } lastRealTrace;
     struct DisplayTiming
     {
         uint64_t readUs = 0, uploadUs = 0, gsUs = 0, gsMaxUs = 0, interpolationUs = 0;
@@ -3403,7 +3411,16 @@ void PS2Runtime::run()
         const bool nativeRequested = native_renderer::shown();
 #endif
 #ifdef PS2X_DESKTOP_VIDEO
-        const bool logStats = statsEnabled || native_renderer::tuning().frameLog;
+        const bool frameLog = native_renderer::tuning().frameLog;
+        const bool logStats = statsEnabled || frameLog;
+        const bool traceRealGaps = tracePresentationStalls || frameLog;
+        if (!logStats && lastRealTime >= 0.0)
+        {
+            lastRealTime = -1.0;
+            realFrameGaps.clear();
+        }
+        if (!traceRealGaps && lastRealTrace.atUs)
+            lastRealTrace = {};
         desktop_video::setWindowResolution(hostmenu::settings().windowResolution);
         if (!IsWindowHidden()) desktop_video::setFullscreen(hostmenu::settings().fullscreen);
         const bool visible = !IsWindowHidden() && !IsWindowMinimized();
@@ -4145,12 +4162,36 @@ void PS2Runtime::run()
         // swapped several times while the window and overlay keep updating.
         const uint64_t previousRealFrames = presentation.real;
         presentation.submit(hostFrame);
-        if (statsEnabled && presentation.real != previousRealFrames)
+        if (presentation.real != previousRealFrames)
         {
-            const double now = GetTime();
-            if (lastRealTime >= 0.0)
-                realFrameGaps.push_back(now - lastRealTime);
-            lastRealTime = now;
+            if (logStats)
+            {
+                const double now = GetTime();
+                if (lastRealTime >= 0.0)
+                    realFrameGaps.push_back(now - lastRealTime);
+                lastRealTime = now;
+            }
+            if (traceRealGaps)
+            {
+                const RealFrameTrace current{native_renderer::nowUs(), hostFrames,
+                    ps2_stats::vif1Submissions.load(std::memory_order_relaxed),
+                    ps2_stats::vblanks.load(std::memory_order_relaxed), hostFrame.source};
+                const uint64_t gap = current.atUs - lastRealTrace.atUs;
+                if (lastRealTrace.atUs && desktop_video::presentationStalled(gap))
+                {
+                    const auto source = [](desktop_video::FrameSource value) {
+                        return value == desktop_video::FrameSource::Native ? "native" : "gs";
+                    };
+                    std::fprintf(stderr, "[present-gap] t=%.3f ms=%.2f source=%s->%s hostSwaps=%llu submissions=%llu guestVBlank=%llu->%llu mpegActiveNow=%d\n",
+                                 GetTime(), gap / 1000.0, source(lastRealTrace.source), source(current.source),
+                                 static_cast<unsigned long long>(current.hostFrame - lastRealTrace.hostFrame),
+                                 static_cast<unsigned long long>(current.submissions - lastRealTrace.submissions),
+                                 static_cast<unsigned long long>(lastRealTrace.guestVBlank),
+                                 static_cast<unsigned long long>(current.guestVBlank),
+                                 ps2_stubs::mpegPlaybackActive() ? 1 : 0);
+                }
+                lastRealTrace = current;
+            }
         }
         ++hostFrames;
         if (IsKeyPressed(KEY_F11))

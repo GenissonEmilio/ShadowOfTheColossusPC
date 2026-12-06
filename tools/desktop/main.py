@@ -1251,7 +1251,7 @@ class Launcher:
         self.grip_choice = style(Gtk.CheckButton(label=tr("Resistência infinita")), "sound-option")
         self.grip_choice.set_active(self.preferences["infinite_grip"])
         preferences_panel.pack_start(self.grip_choice, False, False, 0)
-        preferences_panel.pack_start(label(tr("Desligadas por padrão. As assistências são aplicadas na próxima abertura do jogo."), "muted", wrap=True), False, False, 0)
+        preferences_panel.pack_start(label(tr("Disponíveis na edição USA. Desligadas por padrão. Aplicadas na próxima abertura do jogo."), "muted", wrap=True), False, False, 0)
         self.sound_choice = style(Gtk.CheckButton(label=tr("Sons da interface")), "sound-option")
         self.sound_choice.set_active(self.preferences["ui_sounds"])
         preferences_panel.pack_start(self.sound_choice, False, False, 0)
@@ -1621,6 +1621,9 @@ class Launcher:
         self.compile_button.set_sensitive(bool(self.library.disc) and idle)
         self.texture_panel.set_sensitive(idle)
         self.campaign_language_choice.set_sensitive(idle and bool(self.library.disc))
+        assists_available = idle and bool(self.library.disc) and not self.library.is_pal
+        self.health_choice.set_sensitive(assists_available)
+        self.grip_choice.set_sensitive(assists_available)
         self.more_options.refresh()
 
     def compile_game(self, *_):

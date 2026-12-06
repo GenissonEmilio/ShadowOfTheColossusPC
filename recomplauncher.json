@@ -10,8 +10,7 @@
   "prepare": {
     "program": ["ShadowOfTheColossusPC.exe", "ShadowOfTheColossusPC"],
     "args": ["--prepare", "--rom", "{game}", "--data-dir", "{local}/ShadowOfTheColossusPC"],
-    "label": "Import the disc and prepare the PC game",
-    "timeout": 7200
+    "label": "Import the disc and prepare the PC game"
   },
   "start": {
     "program": ["ShadowOfTheColossusPC.exe", "ShadowOfTheColossusPC"],
@@ -22,13 +21,13 @@
       "id": "main",
       "format": "ini",
       "file": [{ "path": "{local}/ShadowOfTheColossusPC/player/celosia_settings.cfg" }],
-      "new": { "fullscreen": "1", "screen": "0", "window_resolution": "0", "vsync": "1", "upscale_fsr": "0", "show_fps": "1", "volume": "10", "language": "0", "campaign_language": "1" }
+      "new": { "fullscreen": "1", "screen": "0", "window_resolution": "0", "vsync": "1", "upscale_fsr": "0", "show_fps": "1", "cap30": "0", "dbg_frame_log": "0", "volume": "10", "language": "0", "campaign_language": "1" }
     },
     {
       "id": "launcher",
       "format": "json",
       "file": [{ "path": "{local}/ShadowOfTheColossusPC/launcher-preferences.json" }],
-      "new": { "pal_renderer": "\"auto\"" }
+      "new": { "pal_renderer": "\"auto\"", "infinite_health": "false", "infinite_grip": "false" }
     }
   ],
   "settings": [
@@ -105,9 +104,19 @@
       ]
     },
     {
+      "id": "cap30",
+      "label": "30 FPS presentation limit",
+      "help": "Limit output to 30 FPS with frame generation disabled. Actual new-frame delivery still depends on the scene and the computer.",
+      "defaults": { "cap30": "0" },
+      "choices": [
+        { "label": "Off", "set": { "cap30": "0" } },
+        { "label": "On", "set": { "cap30": "1" } }
+      ]
+    },
+    {
       "id": "show_fps",
       "label": "FPS display",
-      "help": "Show the game and host frame rates on screen.",
+      "help": "Show new frames and game submissions. Generated frames are counted separately when enabled.",
       "defaults": { "show_fps": "1" },
       "choices": [
         { "label": "On", "set": { "show_fps": "1" } },
@@ -153,6 +162,42 @@
         { "label": "80%", "set": { "volume": "8" } },
         { "label": "90%", "set": { "volume": "9" } },
         { "label": "100%", "set": { "volume": "10" } }
+      ]
+    },
+    {
+      "id": "infinite_health",
+      "label": "Infinite health",
+      "group": "Assists (USA edition)",
+      "help": "Prevents health loss for Wander in the USA edition. Takes effect on the next launch.",
+      "in": "launcher",
+      "defaults": { "infinite_health": "false" },
+      "choices": [
+        { "label": "Off", "set": { "infinite_health": "false" } },
+        { "label": "On", "set": { "infinite_health": "true" } }
+      ]
+    },
+    {
+      "id": "infinite_grip",
+      "label": "Infinite grip",
+      "group": "Assists (USA edition)",
+      "help": "Prevents grip loss while climbing in the USA edition. Takes effect on the next launch.",
+      "in": "launcher",
+      "defaults": { "infinite_grip": "false" },
+      "choices": [
+        { "label": "Off", "set": { "infinite_grip": "false" } },
+        { "label": "On", "set": { "infinite_grip": "true" } }
+      ]
+    },
+    {
+      "id": "dbg_frame_log",
+      "label": "Frame timing log",
+      "group": "Diagnostics",
+      "advanced": true,
+      "help": "Record per-frame timings in last-game.log while reproducing stutter. Leave off for normal play.",
+      "defaults": { "dbg_frame_log": "0" },
+      "choices": [
+        { "label": "Off", "set": { "dbg_frame_log": "0" } },
+        { "label": "On", "set": { "dbg_frame_log": "1" } }
       ]
     }
   ],
