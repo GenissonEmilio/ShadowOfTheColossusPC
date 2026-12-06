@@ -42,8 +42,11 @@ from the touch controls.
 
 ## Playing on Android
 
-The public APK launches a prepared play bundle. Building that bundle on the
-phone is experimental. The supported setup uses a computer for preparation.
+The public APK launches from a prepared `.sotcplay` bundle and your
+`SCUS-97472` disc. The supported setup builds the bundle on a computer and
+imports both files into the APK. A compatible bundle built separately in
+Termux uses the same import flow. ISO-only preparation inside the app is
+being developed in the [experimental APK](https://github.com/GenissonEmilio/ShadowOfTheColossusPC/pull/50).
 
 1. Install the public Android ARM64 APK from the same release as the desktop
    packages. It requires Android 9 or later and OpenGL ES 3.0.
@@ -243,3 +246,25 @@ change. Compare `0/0/1` with `1/1/1` in the same scene and at the same resolutio
 The optional five-second log separates published native frames from host
 presentation, texture uploads, reused frames and readback/handoff time. Normal
 defaults enable parallel rendering and texture reuse, with diagnostics disabled.
+Changing this private file requires access to the app's data, for example
+through `adb shell run-as` with a debuggable development APK.
+
+## Reporting Android performance or preparation failures
+
+With USB debugging enabled and the phone connected, start the capture before
+reproducing the issue. Stop it with Ctrl+C afterwards.
+
+```sh
+adb logcat -v threadtime -s 'ps2x:I' 'SOTC:W' 'AndroidRuntime:E' > android-sotc.log
+```
+
+- For low FPS, report the phone model, Android version, APK version, source
+  revision used for the bundle, and a reproducible scene and camera angle.
+  Include both numbers from the FPS overlay. **Game FPS** counts game
+  submissions and **host FPS** counts iterations of the app's presentation loop.
+  If a development build has timing enabled, include the `[android:frame]` lines.
+- For a failure in the experimental APK, report the APK build and the last
+  preparation percentage shown. Include the `SOTC` exception and the end of the
+  stage log it names, if available. The error message on the launcher can
+  cover several stages, including source generation, compilation, linking,
+  module capture and runner loading.

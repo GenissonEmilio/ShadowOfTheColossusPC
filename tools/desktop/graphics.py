@@ -26,7 +26,7 @@ QUALITY_KEYS = {
 # Matches the Automatic, Portuguese and English values used by the F1 menu.
 MENU_LANGUAGES = {"0": "Automático", "1": "Português", "2": "English"}
 RECOMP_SETTINGS_KEYS = ("fullscreen", "screen", "window_resolution", "vsync", "upscale_fsr",
-                        "show_fps", "volume", "language", "campaign_language")
+                        "show_fps", "cap30", "dbg_frame_log", "volume", "language", "campaign_language")
 USA_CAMPAIGN_LANGUAGES = {"1": "auto", "2": "en", "3": "pt-BR"}
 
 

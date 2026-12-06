@@ -383,8 +383,8 @@ class Library:
             environment.setdefault("PS2X_AUDIO_STREAM_GUEST_CLOCK", "1")
         selected_preferences = preferences(self.directory)
         environment["SOTC_BUTTON_PROMPTS"] = selected_preferences["button_prompts"]
-        environment["SOTC_INFINITE_HEALTH"] = "1" if selected_preferences["infinite_health"] else "0"
-        environment["SOTC_INFINITE_GRIP"] = "1" if selected_preferences["infinite_grip"] else "0"
+        environment["SOTC_INFINITE_HEALTH"] = "1" if not pal and selected_preferences["infinite_health"] else "0"
+        environment["SOTC_INFINITE_GRIP"] = "1" if not pal and selected_preferences["infinite_grip"] else "0"
         environment["PS2X_GS_THREADS"] = "2"
         environment.setdefault("PS2X_STATS", "1")
         environment["PS2X_MEMCARD_DIR"] = str(self.player_directory / "memcards")

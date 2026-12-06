@@ -45,6 +45,11 @@ class RecompLauncherTests(unittest.TestCase):
                 self.assertLessEqual(choice["set"].keys(), defaults.keys())
         renderer = next(option for option in profile["settings"] if option["id"] == "pal_renderer")
         self.assertEqual(tuple(json.loads(choice["set"]["pal_renderer"]) for choice in renderer["choices"]), PAL_RENDERERS)
+        for key in ("infinite_health", "infinite_grip"):
+            option = next(option for option in profile["settings"] if option["id"] == key)
+            self.assertEqual(option["in"], "launcher")
+            self.assertIs(json.loads(option["defaults"][key]), False)
+            self.assertEqual([json.loads(choice["set"][key]) for choice in option["choices"]], [False, True])
 
     def test_pal_play_uses_profile_renderer_and_keeps_visible_original_boot(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -120,7 +125,10 @@ class RecompLauncherTests(unittest.TestCase):
             atomic_json(work / "complete.json", {"sha256": hashlib.sha256(game.read_bytes()).hexdigest()})
             graphics = Graphics(library)
             graphics.config.parent.mkdir()
-            graphics.config.write_text("render_scale=2.500\nfullscreen = 0\nscreen = 3\nvsync = 0\nvolume = 7\nlanguage = 2\ncampaign_language = 2\n")
+            graphics.config.write_text(
+                "render_scale=2.500\nfullscreen = 0\nscreen = 3\nvsync = 0\nvolume = 7\n"
+                "language = 2\ncampaign_language = 2\ncap30 = 1\ndbg_frame_log = 1\n")
+            atomic_json(library.directory / PREFERENCES, {"infinite_health": True, "infinite_grip": True})
             output = io.StringIO()
             with (patch.dict("os.environ", {"SOTC_BUILD_CLANG": "1"}),
                   patch("recomp_cli.Library.for_launch", return_value=library),
@@ -138,9 +146,13 @@ class RecompLauncherTests(unittest.TestCase):
             self.assertIn("progress 1 Ready to play", output.getvalue())
             self.assertEqual(play.call_args.args[0], [str(game), str(boot)])
             self.assertFalse(play.call_args.kwargs["start_new_session"])
+            environment = play.call_args.kwargs["env"]
+            self.assertEqual(environment["SOTC_INFINITE_HEALTH"], "1")
+            self.assertEqual(environment["SOTC_INFINITE_GRIP"], "1")
             contents = graphics.config.read_text()
             self.assertIn("render_scale=2.500\n", contents)
-            for line in ("fullscreen=0", "screen=3", "vsync=0", "volume=7", "language=2", "campaign_language=2"):
+            for line in ("fullscreen=0", "screen=3", "vsync=0", "volume=7", "language=2",
+                         "campaign_language=2", "cap30=1", "dbg_frame_log=1"):
                 self.assertIn(line + "\n", contents)
             self.assertEqual(game.read_bytes(), b"previously compiled fixture")
 
@@ -150,6 +162,7 @@ class RecompLauncherTests(unittest.TestCase):
             library = Library(root / "data", root / "program")
             atomic_json(library.program / "compiler/manifest.json", {"build_id": "kit", "link_inputs": []})
             self.bundled_clang(library.program)
+            atomic_json(library.directory / PREFERENCES, {"infinite_health": True, "infinite_grip": True})
             games = []
             for name in (BOOT, PAL_BOOT):
                 disc = root / name
@@ -165,7 +178,10 @@ class RecompLauncherTests(unittest.TestCase):
                             {"sha256": hashlib.sha256(executable.read_bytes()).hexdigest()})
                 library.state = {"disc": str(boot)}
                 environment = library.game_environment(boot=boot)
-                self.assertEqual(environment["SOTC_NATIVE"], "0" if name == PAL_BOOT else "1")
+                usa_only = "0" if name == PAL_BOOT else "1"
+                self.assertEqual(environment["SOTC_NATIVE"], usa_only)
+                self.assertEqual(environment["SOTC_INFINITE_HEALTH"], usa_only)
+                self.assertEqual(environment["SOTC_INFINITE_GRIP"], usa_only)
                 if name == PAL_BOOT:
                     self.assertEqual(environment.get("PS2X_GS_HW"), "1")
                 with (patch.dict("os.environ", {"SOTC_BUILD_CLANG": "1"}),
