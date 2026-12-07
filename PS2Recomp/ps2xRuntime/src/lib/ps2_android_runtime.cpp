@@ -1,5 +1,6 @@
 #include "runtime/ps2_android_runtime.h"
 #include "android_pad_input.h"
+#include "runtime/achievement_recomp.h"
 #include "runtime/android_state_identity.h"
 #include "runtime/desktop_video.h"
 #include "runtime/host_menu.h"
@@ -383,6 +384,12 @@ Java_com_genisson_sotc_NativeGameActivity_nativeConfigure(JNIEnv *env, jclass, j
              javaString(env, logFile), std::clamp<int>(resolutionPercent, 50, 400)};
     input.reset();
     isPaused.store(false, std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_genisson_sotc_NativeGameActivity_nativeSetAchievementSession(JNIEnv *env, jclass, jstring session)
+{
+    ps2x::achievements::setAndroidExternalSession(javaString(env, session));
 }
 
 extern "C" JNIEXPORT void JNICALL

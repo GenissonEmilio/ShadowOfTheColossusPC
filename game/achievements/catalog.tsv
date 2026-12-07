@@ -1,0 +1,18 @@
+id	rarity	points	name_en	description_en	name_pt	description_pt	icon
+colossus_01	common	5	The Earth Trembles	Defeat the first colossus in the campaign.	O chão estremece	Derrote o primeiro colosso na campanha.	colossus_01.png
+colossus_02	common	5	Horns in the Stone	Defeat the second colossus in the campaign.	Chifres na pedra	Derrote o segundo colosso na campanha.	colossus_02.png
+colossus_03	common	5	Blade Against the Sky	Defeat the third colossus in the campaign.	Lâmina contra o céu	Derrote o terceiro colosso na campanha.	colossus_03.png
+colossus_04	common	5	Beneath the Antlers	Defeat the fourth colossus in the campaign.	Sob a galhada	Derrote o quarto colosso na campanha.	colossus_04.png
+colossus_05	uncommon	10	Feathers Over Water	Defeat the fifth colossus in the campaign.	Penas sobre a água	Derrote o quinto colosso na campanha.	colossus_05.png
+colossus_06	uncommon	10	A Broken Crown	Defeat the sixth colossus in the campaign.	Uma coroa partida	Derrote o sexto colosso na campanha.	colossus_06.png
+colossus_07	uncommon	10	Lightning Below	Defeat the seventh colossus in the campaign.	Relâmpago nas profundezas	Derrote o sétimo colosso na campanha.	colossus_07.png
+colossus_08	uncommon	10	The Watchtower's Eye	Defeat the eighth colossus in the campaign.	O olho da torre	Derrote o oitavo colosso na campanha.	colossus_08.png
+colossus_09	uncommon	10	Under the Shell	Defeat the ninth colossus in the campaign.	Sob o casco	Derrote o nono colosso na campanha.	colossus_09.png
+colossus_10	uncommon	10	Trace in the Sand	Defeat the tenth colossus in the campaign.	Rastro na areia	Derrote o décimo colosso na campanha.	colossus_10.png
+colossus_11	rare	25	Embers and Horns	Defeat the eleventh colossus in the campaign.	Brasas e chifres	Derrote o décimo primeiro colosso na campanha.	colossus_11.png
+colossus_12	rare	25	Stones Above the Tide	Defeat the twelfth colossus in the campaign.	Pedras acima da maré	Derrote o décimo segundo colosso na campanha.	colossus_12.png
+colossus_13	rare	25	Wings Across the Dunes	Defeat the thirteenth colossus in the campaign.	Asas sobre as dunas	Derrote o décimo terceiro colosso na campanha.	colossus_13.png
+colossus_14	rare	25	Paws in the Ruins	Defeat the fourteenth colossus in the campaign.	Pegadas nas ruínas	Derrote o décimo quarto colosso na campanha.	colossus_14.png
+colossus_15	rare	25	A Hand of Stone	Defeat the fifteenth colossus in the campaign.	Uma mão de pedra	Derrote o décimo quinto colosso na campanha.	colossus_15.png
+colossus_16	legendary	50	The Sixteenth Silence	Defeat the sixteenth colossus in the campaign.	O décimo sexto silêncio	Derrote o décimo sexto colosso na campanha.	colossus_16.png
+campaign_complete	legendary	50	After the Silence	Complete the campaign.	Depois do silêncio	Conclua a campanha.	campaign_complete.png

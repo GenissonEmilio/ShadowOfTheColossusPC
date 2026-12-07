@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from achievement_data import PROGRESS_FILE
 from import_disc import PROFILES, import_disc, validate_disc
 from language import PREFERENCES, preferences, translate as tr
 from compile_inputs import file_sha256
@@ -223,7 +224,7 @@ class Library:
                     for entry in (
                         "launcher.json", PREFERENCES, "controllers", "shader.json", "shaders",
                         "texture-mods.json", "textures", "discs", "campaign-languages",
-                        "player/celosia_settings.cfg", "player/memcards", "player/savestates",
+                        "player/celosia_settings.cfg", f"player/{PROGRESS_FILE}", "player/memcards", "player/savestates",
                         "player/mc0", "player/mc1",
                     ):
                         copy_profile_entry(legacy / entry, staged / entry)

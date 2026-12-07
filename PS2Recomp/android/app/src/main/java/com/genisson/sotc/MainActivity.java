@@ -109,6 +109,11 @@ public final class MainActivity extends Activity {
         refresh();
     }
 
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+    }
+
     private void chooseLanguage() {
         new AlertDialog.Builder(this).setTitle(localized.getText(R.string.launcher_language))
                 .setSingleChoiceItems(LauncherLanguage.NAMES, LauncherLanguage.indexOf(LauncherLanguage.current(this)),
@@ -207,8 +212,13 @@ public final class MainActivity extends Activity {
         try {
             Intent intent = new Intent(this, NativeGameActivity.class);
             intent.putExtra("disc", verifiedDisc.directory().getAbsolutePath());
+            if (!gameRunning()) {
+                String session = getIntent().getStringExtra(NativeGameActivity.EXTRA_RECOMP_SESSION);
+                if (session != null) intent.putExtra(NativeGameActivity.EXTRA_RECOMP_SESSION, session);
+            }
             intent.putExtra(LauncherLanguage.EXTRA_LANGUAGE, LauncherLanguage.current(this));
             startActivity(intent);
+            getIntent().removeExtra(NativeGameActivity.EXTRA_RECOMP_SESSION);
         } catch (LinkageError | RuntimeException error) {
             launching = false;
             refresh();

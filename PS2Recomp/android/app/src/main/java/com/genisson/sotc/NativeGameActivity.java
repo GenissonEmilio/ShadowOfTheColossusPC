@@ -20,8 +20,10 @@ import java.io.IOException;
 
 public final class NativeGameActivity extends NativeActivity {
     static final String ADAPTIVE_WIDESCREEN = "adaptive_widescreen";
+    static final String EXTRA_RECOMP_SESSION = "RL_SESSION";
     static { System.loadLibrary(BuildConfig.PORTABLE ? "SotcBootstrap" : "ps2EntryRunner"); }
     private static native String nativeAttachRunner(String path);
+    private static native void nativeSetAchievementSession(String session);
     public static native boolean nativeHasGame();
     public static native void nativeConfigure(String disc, String bootElf, String saves, String log, int resolutionPercent);
     public static native void nativeSetInput(int buttons, float moveX, float moveY, float cameraX, float cameraY);
@@ -73,6 +75,14 @@ public final class NativeGameActivity extends NativeActivity {
             saves.mkdirs();
             nativeConfigure(disc, new File(disc, DiscImageImporter.BOOT_FILE).getAbsolutePath(),
                     saves.getAbsolutePath(), new File(getFilesDir(), "last-game.log").getAbsolutePath(), 100);
+        }
+        String session = getIntent().getStringExtra(EXTRA_RECOMP_SESSION);
+        if (session != null) {
+            try {
+                nativeSetAchievementSession(session);
+            } catch (UnsatisfiedLinkError legacyRunner) {
+                // Previously prepared runners can still play through the bootstrap.
+            }
         }
         GameOptions options = new GameOptions(getSharedPreferences("sotc-game-options", MODE_PRIVATE));
         super.onCreate(state);

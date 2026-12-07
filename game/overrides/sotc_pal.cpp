@@ -3,6 +3,7 @@
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/native_renderer.h"
+#include "sotc_achievements.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -299,6 +300,7 @@ namespace
 #endif
         g_gamecoreEntry = runtime.lookupFunction(kPalGamecoreEntry);
         runtime.registerFunction(kPalGamecoreEntry, enterGamecore);
+        sotc_achievements::install<sotc_achievements::pal>(runtime);
         installSotcPalNativeComparison(runtime);
         if (runtime.hasFunction(kPalBootChooseLanguage))
         {

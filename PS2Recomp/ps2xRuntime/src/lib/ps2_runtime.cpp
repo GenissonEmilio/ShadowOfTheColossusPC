@@ -17,6 +17,7 @@
 #endif
 #include <filesystem>
 #include "runtime/native_tuning.h"
+#include "runtime/achievements.h"
 #include "runtime/host_menu.h"
 #include "runtime/state_manager.h"
 #include "runtime/desktop_input.h"
@@ -3113,6 +3114,8 @@ void PS2Runtime::run()
         return;
     }
 
+    ps2x::achievements::start();
+
     // A blank image to use as a framebuffer
     Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLACK);
     Texture2D frameTex = LoadTextureFromImage(blank);
@@ -3234,6 +3237,7 @@ void PS2Runtime::run()
                 m_debugUiDrawCallback(*this, m_debugUiUserData);
             }
             hostmenu::draw(GetScreenWidth(), GetScreenHeight());
+            ps2x::achievements::draw(hostmenu::isOpen());
             if (!hostmenu::isOpen()) {
                 static std::string stateMessage;
                 static double stateMessageAt = 0;
@@ -4295,6 +4299,7 @@ void PS2Runtime::run()
     {
         gameThread.join();
     }
+    ps2x::achievements::stop();
 
     if (m_debugUiInitialized && m_debugUiShutdownCallback)
     {
