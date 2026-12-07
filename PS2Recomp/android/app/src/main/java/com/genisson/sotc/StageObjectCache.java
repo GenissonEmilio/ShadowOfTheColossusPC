@@ -62,6 +62,15 @@ final class StageObjectCache {
     }
     record PriorBatch(String key, List<String> sources) { }
 
+    static String optimization(boolean capture) {
+        // Capture runners only execute until the next module is relocated.
+        return capture ? "-O0" : "-O1";
+    }
+
+    static String recipeKey(String compilerKey, String optimization) {
+        return key(compilerKey, optimization);
+    }
+
     static List<Batch> plan(List<Path> sources, Path generated, String compilerKey,
                             List<PriorBatch> prior, int memberLimit, int byteLimit, int stage) throws IOException {
         byte[] functionHeader = Files.readAllBytes(generated.resolve(FUNCTION_HEADER));

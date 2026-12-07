@@ -82,6 +82,7 @@ public final class StageObjectCacheTest {
         check(kernel.get(0).key().equals(boot.get(0).key()), "unused or reordered declarations invalidated cache");
         check(!kernel.get(0).functions().contains(C), "unused declaration leaked into projected header");
         check(!kernel.get(2).key().equals(boot.get(1).key()), "registration key is shared across stages");
+        checkCompileRecipes(output, index, functionHeader, stubHeader, one, two, registration);
 
         write(one, sourceA.replace("<ps2_recompiled_functions.h>", "\"ps2_recompiled_functions.h\""));
         List<StageObjectCache.Batch> quoted = StageObjectCache.plan(sources, output, "compiler-A", prior, 2, 1024, 1);
@@ -199,6 +200,32 @@ public final class StageObjectCacheTest {
 
     private static String declaration(String name) {
         return "void " + name + "(uint8_t* rdram, R5900Context* ctx, PS2Runtime *runtime);\n";
+    }
+
+    private static void checkCompileRecipes(Path output, Path index, Path functionHeader, Path stubHeader,
+                                            Path one, Path two, Path registration) throws Exception {
+        String capture = StageObjectCache.optimization(true);
+        String gameplay = StageObjectCache.optimization(false);
+        check(capture.equals("-O0") && gameplay.equals("-O1"), "wrong stage optimization levels");
+        String captureKey = StageObjectCache.recipeKey("compiler-A", capture);
+        String finalKey = StageObjectCache.recipeKey("compiler-A", gameplay);
+        String legacyKey = StageObjectCache.recipeKey("compiler-A", "-O2");
+        check(!captureKey.equals(finalKey) && !captureKey.equals(legacyKey) && !finalKey.equals(legacyKey),
+                "compiler options share a cache identity");
+
+        List<Path> sources = List.of(one, two, registration);
+        var capturePlan = StageObjectCache.plan(sources, output, captureKey, List.of(), 2, 1024, 0);
+        StageObjectCache.writePlan(index, capturePlan);
+        var prior = StageObjectCache.readPlan(index);
+        var nextCapture = StageObjectCache.plan(sources, output, captureKey, prior, 2, 1024, 1);
+        var finalPlan = StageObjectCache.plan(sources, output, finalKey, prior, 2, 1024, 1);
+        check(capturePlan.get(0).key().equals(nextCapture.get(0).key()), "capture stages cannot share an object");
+        check(!nextCapture.get(0).key().equals(finalPlan.get(0).key()), "final recipe accepted a capture object");
+        check(!StageObjectCache.prefixKey(captureKey, functionHeader).equals(
+                StageObjectCache.prefixKey(finalKey, functionHeader)), "shared PCH key ignored the recipe");
+        check(!StageObjectCache.prefixKey(nextCapture.get(1).key(), functionHeader, stubHeader).equals(
+                StageObjectCache.prefixKey(finalPlan.get(1).key(), functionHeader, stubHeader)),
+                "full PCH key ignored the recipe");
     }
 
     private static void write(Path path, String value) throws Exception {

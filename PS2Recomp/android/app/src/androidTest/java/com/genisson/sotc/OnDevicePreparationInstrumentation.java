@@ -7,6 +7,8 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.function.IntConsumer;
@@ -66,7 +68,7 @@ final class OnDevicePreparationInstrumentation {
             constructor.setAccessible(true);
             var preparation = constructor.newInstance(context, temporary, temporary.toFile(), (IntConsumer) ignored -> { });
             invoke(preparation, "unpackKit", new Class<?>[0]);
-            Path stage = Files.createDirectories(temporary.resolve("work/boot"));
+            Path stage = Files.createDirectories(temporary.resolve("work/fast/boot"));
 
             Path python = stage.resolve("python-check.py");
             write(python, PYTHON_CHECK);
@@ -77,20 +79,27 @@ final class OnDevicePreparationInstrumentation {
                     stage, stage.resolve("python.log"), 60L, command);
 
             List<?> boot = compile(preparation, 0, stage, "");
-            Path kernelStage = Files.createDirectories(temporary.resolve("work/kernel"));
+            Path kernelStage = Files.createDirectories(temporary.resolve("work/fast/kernel"));
             List<?> kernel = compile(preparation, 1, kernelStage,
                     "void unused_0x100004(uint8_t* rdram, R5900Context* ctx, PS2Runtime *runtime);\n");
             if (!boot.get(0).equals(kernel.get(0)) || boot.get(1).equals(kernel.get(1))) {
                 throw new AssertionError("An unused declaration changed the cached function or the register was reused");
             }
-            Path runner = kernelStage.resolve("libps2EntryRunner.so");
+            Path finalStage = Files.createDirectories(temporary.resolve("work/fast/gamecore"));
+            List<?> finalObjects = compile(preparation, 3, finalStage, "");
+            if (boot.get(0).equals(finalObjects.get(0))) {
+                throw new AssertionError("Final optimization reused a capture object");
+            }
+            verifyCachedCompilation(preparation, finalStage, temporary.resolve("work/fast/guest-prefix"), finalObjects);
+            Path runner = finalStage.resolve("libps2EntryRunner.so");
             // Use the production linker, read-only publication and native load
             // probe. The one-slot synthetic table is the only guest input.
-            invoke(preparation, "link", new Class<?>[] {Path.class, List.class, Path.class}, kernelStage, kernel, runner);
+            invoke(preparation, "link", new Class<?>[] {Path.class, List.class, Path.class}, finalStage, finalObjects, runner);
             if (Files.isWritable(runner)) throw new AssertionError("The linked runner is writable");
             Method verifyElf = PlayerPackage.class.getDeclaredMethod("verifyArm64Library", File.class);
             verifyElf.setAccessible(true);
             verifyElf.invoke(null, runner.toFile());
+            verifyPublishedRunner(preparation, temporary, runner);
         } catch (InvocationTargetException error) {
             AssertionError failure = new AssertionError("Installed preparation kit smoke test failed", error.getCause());
             try (var files = Files.walk(temporary)) {
@@ -129,8 +138,73 @@ final class OnDevicePreparationInstrumentation {
                 """);
         write(generated.resolve("synthetic_0x100000.cpp"), SYNTHETIC_FUNCTION);
         write(generated.resolve("register_functions.cpp"), SYNTHETIC_REGISTRATION);
+        return compileExisting(preparation, index, stage);
+    }
+
+    private static List<?> compileExisting(OnDevicePreparation preparation, int index, Path stage) throws Exception {
         return (List<?>) invoke(preparation, "compile", new Class<?>[] {int.class, Path.class, Path.class},
-                index, stage, generated);
+                index, stage, stage.resolve("output"));
+    }
+
+    private static void verifyCachedCompilation(OnDevicePreparation preparation, Path stage, Path shared,
+                                                List<?> objects) throws Exception {
+        Path local = stage.resolve("objects");
+        for (Path pch : precompiledHeaders(local)) Files.delete(pch);
+        for (Path pch : precompiledHeaders(shared)) Files.delete(pch);
+
+        boolean sameObjects = compileExisting(preparation, 3, stage).equals(objects);
+        String log = new String(Files.readAllBytes(stage.resolve("compile.log")), StandardCharsets.UTF_8);
+        if (!sameObjects || !precompiledHeaders(local).isEmpty() || !precompiledHeaders(shared).isEmpty()
+                || !log.contains("compiled: 0, reused: 2, workers: 0")) {
+            throw new AssertionError("A fully cached compile started a worker or rebuilt a prefix");
+        }
+
+        damageObject((Path) objects.get(1));
+        if (!compileExisting(preparation, 3, stage).equals(objects)
+                || precompiledHeaders(local).size() != 1 || !precompiledHeaders(shared).isEmpty()
+                || !StageObjectCache.hasArtifact((Path) objects.get(1))) {
+            throw new AssertionError("A corrupt registration object required the wrong prefix");
+        }
+
+        for (Path pch : precompiledHeaders(local)) Files.delete(pch);
+        damageObject((Path) objects.get(0));
+        if (!compileExisting(preparation, 3, stage).equals(objects)
+                || !precompiledHeaders(local).isEmpty() || precompiledHeaders(shared).size() != 1
+                || !StageObjectCache.hasArtifact((Path) objects.get(0))) {
+            throw new AssertionError("A corrupt shared object required the wrong prefix");
+        }
+    }
+
+    private static List<Path> precompiledHeaders(Path directory) throws Exception {
+        try (var files = Files.newDirectoryStream(directory, "*.pch")) {
+            var paths = new ArrayList<Path>();
+            for (Path file : files) paths.add(file);
+            return paths;
+        }
+    }
+
+    private static void damageObject(Path object) throws Exception {
+        byte[] code = Files.readAllBytes(object);
+        code[0] ^= 1;
+        Files.write(object, code);
+    }
+
+    private static void verifyPublishedRunner(OnDevicePreparation preparation, Path directory, Path runner) throws Exception {
+        var source = Files.readAttributes(runner, BasicFileAttributes.class);
+        Path ready = directory.resolve("libps2EntryRunner.so");
+        invoke(preparation, "publishRunner", new Class<?>[] {Path.class, Path.class, Path.class}, directory, runner, ready);
+        if (source.fileKey() != null) {
+            var field = OnDevicePreparation.class.getDeclaredField("checkedRunner");
+            field.setAccessible(true);
+            Object revision = field.get(null);
+            if (revision == null) throw new AssertionError("Publication did not remember the verified runner");
+            Method path = revision.getClass().getDeclaredMethod("path");
+            path.setAccessible(true);
+            if (!ready.equals(path.invoke(revision))) throw new AssertionError("Publication remembered a different runner");
+        }
+        if (!ready.toFile().equals(invoke(preparation, "verifiedRunner", new Class<?>[] {Path.class}, directory))) {
+            throw new AssertionError("Could not verify the published runner");
+        }
     }
 
     private static Object invoke(OnDevicePreparation preparation, String name, Class<?>[] parameters, Object... args)

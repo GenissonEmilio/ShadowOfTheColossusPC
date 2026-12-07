@@ -59,7 +59,7 @@ final class OnDevicePreparation {
             #include "ps2_stubs.h"
             """;
     private static final List<String> COMPILER_OPTIONS = Arrays.asList(
-            "--target=aarch64-linux-android28", "-std=c++20", "-O2", "-fintegrated-cc1", "-fPIC", "-DNDEBUG",
+            "--target=aarch64-linux-android28", "-std=c++20", "-fintegrated-cc1", "-fPIC", "-DNDEBUG",
             "-fno-strict-aliasing", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden",
             "-DUSE_SSE2NEON", "-DPLATFORM_ANDROID", "-DPS2_RUNTIME_LOGS=1",
             "-DPS2X_ENABLE_IOP_RPC_TRACE=0", "-DPS2X_VU1_TRUST_FPU=1");
@@ -79,7 +79,9 @@ final class OnDevicePreparation {
     private OnDevicePreparation(Context context, Path directory, File disc, IntConsumer progress) {
         this.context = context.getApplicationContext();
         kit = directory.resolve("kit");
-        work = directory.resolve("work");
+        // A partially built O2 stage and its captures belong to the old recipe.
+        // Keep the verified published runner at its existing path.
+        work = directory.resolve("work/fast");
         Path productionRoot = context.getFilesDir().toPath().resolve("on-device");
         // The instrumentation uses a scratch directory and leaves no production objects behind.
         objectCache = productionRoot.equals(directory.getParent())
@@ -178,6 +180,20 @@ final class OnDevicePreparation {
         return checkedRunnerValid ? revision.path().toFile() : null;
     }
 
+    private static synchronized void rememberPublishedRunner(Path directory, BasicFileAttributes source, String hash) {
+        if (source.fileKey() == null) return;
+        try {
+            PublishedRunner revision = runnerRevision(directory);
+            if (revision != null && revision.hash().equals(hash) && source.fileKey().equals(revision.identity())
+                    && source.size() == revision.size() && source.lastModifiedTime().equals(revision.modified())) {
+                checkedRunner = revision;
+                checkedRunnerValid = true;
+            }
+        } catch (IOException unavailable) {
+            Log.d("SOTC", "Will verify the published runner when opened", unavailable);
+        }
+    }
+
     private static void verifyDisc(File directory) throws IOException {
         Path disc = directory.toPath();
         for (int index = 0; index < SOURCES.length; ++index) {
@@ -225,13 +241,20 @@ final class OnDevicePreparation {
                     + ", linked_ms=" + millisBetween(compiledAt, linkedAt)
                     + ", capture_ms=" + millisBetween(linkedAt, finished) + ", runner_reused=" + reused);
         }
+        publishRunner(directory, runner, ready);
+        Log.i("SOTC", "Preparation published: total_ms=" + millisBetween(started, System.nanoTime()));
+    }
+
+    private void publishRunner(Path directory, Path runner, Path ready) throws IOException, InterruptedException {
         checkInterrupted();
+        var source = Files.readAttributes(runner, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        String hash = DiscImageImporter.sha256(runner.toFile());
         Path manifest = directory.resolve("runner.manifest.part");
-        writeText(manifest, manifestPrefix(directory) + DiscImageImporter.sha256(runner.toFile()) + "\n");
+        writeText(manifest, manifestPrefix(directory) + hash + "\n");
         checkInterrupted();
         Files.move(runner, ready, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         Files.move(manifest, directory.resolve(MANIFEST), StandardCopyOption.ATOMIC_MOVE);
-        Log.i("SOTC", "Preparation published: total_ms=" + millisBetween(started, System.nanoTime()));
+        rememberPublishedRunner(directory, source, hash);
     }
 
     private static long millisBetween(long start, long end) {
@@ -306,78 +329,106 @@ final class OnDevicePreparation {
             compilerKey = StageObjectCache.compilerKey(new File(nativeDirectory, "libSotcClang.so").toPath(),
                     kit, COMPILER_OPTIONS, SHARED_PREFIX + "\n" + FULL_PREFIX);
         }
+        boolean capture = index + 1 < STAGES.length;
+        String optimization = StageObjectCache.optimization(capture);
+        String recipeKey = StageObjectCache.recipeKey(compilerKey, optimization);
         List<StageObjectCache.PriorBatch> prior = new ArrayList<>();
-        for (int previous = index - 1; previous >= 0; previous--) {
-            prior.addAll(StageObjectCache.readPlan(work.resolve(STAGES[previous]).resolve("batches.plan")));
+        if (capture) {
+            for (int previous = index - 1; previous >= 0; previous--) {
+                prior.addAll(StageObjectCache.readPlan(work.resolve(STAGES[previous]).resolve("batches.plan")));
+            }
         }
-        List<StageObjectCache.Batch> batches = StageObjectCache.plan(sources, generated, compilerKey,
+        List<StageObjectCache.Batch> batches = StageObjectCache.plan(sources, generated, recipeKey,
                 prior, BATCH_MEMBERS, BATCH_BYTES, index);
         StageObjectCache.writePlan(stage.resolve("batches.plan"), batches);
 
-        List<String> sharedFlags = compilerFlags();
-        List<String> stageFlags = new ArrayList<>(sharedFlags);
-        stageFlags.add(0, "-I" + generated);
-        stageFlags.add("-ffile-prefix-map=" + generated + "=/sotc/generated");
-        // The stage-local registration key already covers the full generated
-        // headers and compiler ABI. Clang also checks the header timestamps.
-        String registerKey = batches.get(batches.size() - 1).key();
-        String fullKey = StageObjectCache.prefixKey(registerKey, kit.resolve(".complete"),
-                generated.resolve(StageObjectCache.FUNCTION_HEADER),
-                generated.resolve(StageObjectCache.STUB_HEADER));
-        Path fullPch = precompile(directory, FULL_PREFIX, stageFlags, fullKey);
-        Path sharedPch = null;
-        if (batches.stream().anyMatch(StageObjectCache.Batch::reusable)) {
-            String sharedKey = StageObjectCache.prefixKey(compilerKey, kit.resolve(".complete"));
-            sharedPch = precompile(work.resolve("guest-prefix"), SHARED_PREFIX, sharedFlags, sharedKey);
-        }
         int batchCount = batches.size();
         List<Path> objects = new ArrayList<>(batchCount);
-        for (StageObjectCache.Batch batch : batches) {
-            Path bucket = batch.reusable() ? objectCache.resolve(batch.key().substring(0, 2)) : directory;
-            objects.add(bucket.resolve(batch.key() + ".o"));
-        }
-        int workers = compilerWorkers();
-        ExecutorService pool = Executors.newFixedThreadPool(workers);
-        Semaphore compilerSlots = new Semaphore(workers, true);
-        var completed = new ExecutorCompletionService<Boolean>(pool);
+        boolean[] missing = new boolean[batchCount];
+        boolean needsSharedPch = false;
+        boolean needsFullPch = false;
         int hits = 0;
-        try {
-            for (int position : StageObjectCache.compilationOrder(batches)) {
-                StageObjectCache.Batch batch = batches.get(position);
-                String name = String.format(Locale.ROOT, "batch-%05d", position);
-                Path object = objects.get(position);
-                Path pch = batch.reusable() ? sharedPch : fullPch;
-                List<String> flags = batch.reusable() ? sharedFlags : stageFlags;
-                // Registration and unusually large functions can consume all
-                // available compiler memory. Run each in isolation.
-                int slots = batch.bytes() > BATCH_BYTES ? workers : 1;
-                completed.submit(() -> {
-                    compilerSlots.acquire(slots);
-                    try {
-                        return compileBatch(directory, name, object, batch, pch, flags, generated);
-                    } finally {
-                        compilerSlots.release(slots);
-                    }
-                });
+        for (int position = 0; position < batchCount; ++position) {
+            checkInterrupted();
+            StageObjectCache.Batch batch = batches.get(position);
+            Path bucket = batch.reusable() ? objectCache.resolve(batch.key().substring(0, 2)) : directory;
+            Path object = bucket.resolve(batch.key() + ".o");
+            objects.add(object);
+            if (StageObjectCache.hasArtifact(object)) {
+                hits++;
+            } else {
+                missing[position] = true;
+                needsSharedPch |= batch.reusable();
+                needsFullPch |= !batch.reusable();
             }
-            for (int count = 1; count <= batchCount; ++count) {
-                if (completed.take().get()) hits++;
-                progress.accept(index * 25 + 4 + 18 * count / batchCount);
+        }
+        progress.accept(index * 25 + 4 + 18 * hits / batchCount);
+        int workers = 0;
+        if (hits < batchCount) {
+            List<String> sharedFlags = compilerFlags(optimization);
+            List<String> stageFlags = new ArrayList<>(sharedFlags);
+            stageFlags.add(0, "-I" + generated);
+            stageFlags.add("-ffile-prefix-map=" + generated + "=/sotc/generated");
+            Path fullPch = null;
+            if (needsFullPch) {
+                // The registration key covers the full generated headers and compiler ABI.
+                // Clang additionally checks the header timestamps.
+                String registerKey = batches.get(batchCount - 1).key();
+                String fullKey = StageObjectCache.prefixKey(registerKey, kit.resolve(".complete"),
+                        generated.resolve(StageObjectCache.FUNCTION_HEADER),
+                        generated.resolve(StageObjectCache.STUB_HEADER));
+                fullPch = precompile(directory, FULL_PREFIX, stageFlags, fullKey);
             }
-        } catch (ExecutionException error) {
-            Throwable reason = error.getCause();
-            if (reason instanceof IOException ioException) throw ioException;
-            throw new IOException("Compiler worker failed", reason);
-        } finally {
-            PreparationWorkers.stop(pool);
+            Path sharedPch = null;
+            if (needsSharedPch) {
+                String sharedKey = StageObjectCache.prefixKey(recipeKey, kit.resolve(".complete"));
+                sharedPch = precompile(work.resolve("guest-prefix"), SHARED_PREFIX, sharedFlags, sharedKey);
+            }
+            workers = compilerWorkers();
+            ExecutorService pool = Executors.newFixedThreadPool(workers);
+            Semaphore compilerSlots = new Semaphore(workers, true);
+            var completed = new ExecutorCompletionService<Void>(pool);
+            try {
+                for (int position : StageObjectCache.compilationOrder(batches)) {
+                    if (!missing[position]) continue;
+                    StageObjectCache.Batch batch = batches.get(position);
+                    String name = String.format(Locale.ROOT, "batch-%05d", position);
+                    Path object = objects.get(position);
+                    Path pch = batch.reusable() ? sharedPch : fullPch;
+                    List<String> flags = batch.reusable() ? sharedFlags : stageFlags;
+                    // Registration and unusually large functions can consume all
+                    // available compiler memory. Run each in isolation.
+                    int slots = batch.bytes() > BATCH_BYTES ? workers : 1;
+                    completed.submit(() -> {
+                        compilerSlots.acquire(slots);
+                        try {
+                            compileBatch(directory, name, object, batch, pch, flags, generated);
+                            return null;
+                        } finally {
+                            compilerSlots.release(slots);
+                        }
+                    });
+                }
+                for (int count = hits + 1; count <= batchCount; ++count) {
+                    completed.take().get();
+                    progress.accept(index * 25 + 4 + 18 * count / batchCount);
+                }
+            } catch (ExecutionException error) {
+                Throwable reason = error.getCause();
+                if (reason instanceof IOException ioException) throw ioException;
+                throw new IOException("Compiler worker failed", reason);
+            } finally {
+                PreparationWorkers.stop(pool);
+            }
         }
         writeText(stage.resolve("compile.log"), "Batches: " + batchCount + ", compiled: " + (batchCount - hits)
-                + ", reused: " + hits + ", workers: " + workers + "\n");
+                + ", reused: " + hits + ", workers: " + workers + ", optimization: " + optimization + "\n");
         return objects;
     }
 
-    private List<String> compilerFlags() {
+    private List<String> compilerFlags(String optimization) {
         List<String> flags = new ArrayList<>(COMPILER_OPTIONS);
+        flags.add(optimization);
         flags.add("--sysroot=" + kit.resolve("sysroot"));
         flags.add("-resource-dir=" + kit.resolve("resource"));
         flags.add("-I" + kit.resolve("include"));
@@ -422,10 +473,9 @@ final class OnDevicePreparation {
         return cores >= 6 && memory.totalMem >= 6 * gibibyte && memory.availMem >= 2 * gibibyte ? 4 : 2;
     }
 
-    private boolean compileBatch(Path directory, String name, Path object, StageObjectCache.Batch batch,
-                                 Path pch, List<String> flags, Path generated)
+    private void compileBatch(Path directory, String name, Path object, StageObjectCache.Batch batch,
+                              Path pch, List<String> flags, Path generated)
             throws IOException, InterruptedException {
-        if (StageObjectCache.hasArtifact(object)) return true;
         Files.createDirectories(object.getParent());
         Path source = directory.resolve(name + ".cpp");
         StringBuilder contents = new StringBuilder();
@@ -449,7 +499,6 @@ final class OnDevicePreparation {
         } finally {
             Files.deleteIfExists(partial);
         }
-        return false;
     }
 
     private void clang(Path directory, Path log, List<String> flags, List<String> task)
