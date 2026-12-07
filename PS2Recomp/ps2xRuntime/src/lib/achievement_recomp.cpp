@@ -45,8 +45,10 @@ namespace
     constexpr std::string_view hello =
         "{\"t\":\"hello\",\"sdk\":1,\"console\":\"ps2\",\"memory\":false,\"game\":\"shadowofthecolossuspc\"}\n";
     constexpr size_t maxQueuedMessages = 128;
+    constexpr size_t maxCommandLength = 64;
     using Clock = std::chrono::steady_clock;
     constexpr auto reconnectInterval = std::chrono::seconds(1);
+    std::atomic<bool> quiet{false};
 
     bool safeName(std::string_view value)
     {
@@ -54,6 +56,19 @@ namespace
             std::all_of(value.begin(), value.end(), [](char c) {
                 return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
             });
+    }
+
+    bool isQuietCommand(std::string_view line)
+    {
+        // Quiet is the only inbound command needed by an events source and has no payload.
+        for (const std::string_view token : {"{", "\"t\"", ":", "\"quiet\"", "}"})
+        {
+            line.remove_prefix(std::min(line.find_first_not_of(" \t\r"), line.size()));
+            if (!line.starts_with(token))
+                return false;
+            line.remove_prefix(token.size());
+        }
+        return line.find_first_not_of(" \t\r") == std::string_view::npos;
     }
 
     struct Endpoint
@@ -193,17 +208,19 @@ namespace
 #endif
         }
 
-        // The game's event list is interpreted by the launcher. Drain its
-        // replies so the other end can keep reading on the same connection.
-        bool drain()
+        // Returns bytes received, 0 when idle, or -1 on disconnect.
+        std::ptrdiff_t receive(char *input, size_t length)
         {
-            char input[1024];
 #if defined(_WIN32)
             DWORD bytes = 0;
-            return ReadFile(handle, input, sizeof(input), &bytes, nullptr) || GetLastError() == ERROR_NO_DATA;
+            if (ReadFile(handle, input, static_cast<DWORD>(length), &bytes, nullptr))
+                return bytes;
+            return GetLastError() == ERROR_NO_DATA ? 0 : -1;
 #else
-            const auto bytes = recv(fd, input, sizeof(input), 0);
-            return bytes > 0 || (bytes == -1 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR));
+            const auto bytes = recv(fd, input, length, 0);
+            if (bytes > 0)
+                return bytes;
+            return bytes == -1 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? 0 : -1;
 #endif
         }
 
@@ -289,16 +306,22 @@ namespace
                     prefix += casualLine(casualReason);
                 prefixOffset = 0;
                 messageOffset = 0;
+                command.clear();
+                discardCommand = false;
             }
             if (status != Connection::Status::Ready)
                 return;
-            if (!connection.drain())
+            if (!writeLine(prefix, prefixOffset))
+                return;
+            char input[1024];
+            const auto received = connection.receive(input, sizeof(input));
+            if (received < 0)
             {
                 connection.close();
                 return;
             }
-            if (!writeLine(prefix, prefixOffset))
-                return;
+            if (received > 0 && !externalQuiet())
+                readCommands({input, static_cast<size_t>(received)});
             while (!messages.empty())
             {
                 const auto &message = messages.front();
@@ -313,6 +336,31 @@ namespace
         uint64_t frame = 0;
 
     private:
+        void readCommands(std::string_view input)
+        {
+            for (const char character : input)
+            {
+                if (character == '\n')
+                {
+                    if (!discardCommand && isQuietCommand(command))
+                    {
+                        // As in the SDK, the launcher takes over toasts for this game session.
+                        quiet.store(true, std::memory_order_release);
+                        return;
+                    }
+                    command.clear();
+                    discardCommand = false;
+                }
+                else if (!discardCommand)
+                {
+                    if (command.size() == maxCommandLength)
+                        discardCommand = true;
+                    else
+                        command += character;
+                }
+            }
+        }
+
         bool writeLine(std::string_view line, size_t &offset)
         {
             if (offset == line.size())
@@ -332,6 +380,8 @@ namespace
         Clock::time_point nextConnect{};
         std::string prefix;
         size_t prefixOffset = 0;
+        std::string command;
+        bool discardCommand = false;
         std::deque<Message> messages;
         size_t messageOffset = 0;
         std::string casualReason;
@@ -379,6 +429,12 @@ void stopExternal()
         session->pump();
     session.reset();
     active.store(false, std::memory_order_release);
+    quiet.store(false, std::memory_order_release);
+}
+
+bool externalQuiet()
+{
+    return quiet.load(std::memory_order_acquire);
 }
 
 void pollExternal()
@@ -439,6 +495,7 @@ namespace ps2x::achievements
     void startExternal() {}
     void stopExternal() {}
     void pollExternal() {}
+    bool externalQuiet() { return false; }
     void reportExternal(std::string_view, bool) {}
     void markExternalSaveLoaded() {}
     void markExternalCasual(const char *) {}

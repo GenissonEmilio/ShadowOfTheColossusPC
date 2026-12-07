@@ -7,6 +7,7 @@ namespace ps2x::achievements
     void startExternal();
     void stopExternal();
     void pollExternal();
+    bool externalQuiet();
 
     void reportExternal(std::string_view id, bool casual);
     void markExternalSaveLoaded();

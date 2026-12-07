@@ -275,6 +275,20 @@ void draw(bool menuOpen)
     pollExternal();
     if (framesHaveWork.load(std::memory_order_acquire))
         flushEvents();
+    if (externalQuiet())
+    {
+        toastQueue.clear();
+        if (shown)
+        {
+            shown = nullptr;
+            if (toastIcon.id)
+                UnloadTexture(toastIcon);
+            toastIcon = {};
+            if (chime.frameCount)
+                StopSound(chime);
+        }
+        return;
+    }
     if (menuOpen || (!shown && toastQueue.empty()))
         return;
 
