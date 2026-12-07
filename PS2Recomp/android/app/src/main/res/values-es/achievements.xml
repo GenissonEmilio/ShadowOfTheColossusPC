@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="achievement_title">Logros</string>
+    <string name="achievement_summary">%1$d de %2$d desbloqueados</string>
+    <string name="achievement_rarity_points">%1$s · %2$d pts</string>
+    <string name="achievement_locked">Bloqueado</string>
+    <string name="achievement_unlocked_on">Desbloqueado el %1$s</string>
+    <string name="achievement_unlocked_notice">Logro desbloqueado</string>
+    <string name="achievement_unavailable">No se pudo cargar el catálogo de logros.</string>
+    <string name="achievement_common">Común</string>
+    <string name="achievement_uncommon">Poco común</string>
+    <string name="achievement_rare">Raro</string>
+    <string name="achievement_legendary">Legendario</string>
+</resources>

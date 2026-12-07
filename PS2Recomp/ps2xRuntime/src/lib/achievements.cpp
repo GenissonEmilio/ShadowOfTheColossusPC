@@ -75,6 +75,10 @@ namespace
     Texture2D toastIcon{};
     Sound chime{};
     double toastEnds = 0;
+#if defined(__ANDROID__)
+    std::atomic<bool> androidOverlay{false};
+    std::atomic<size_t> androidBadge{badgeCount};
+#endif
 
     size_t findBadge(std::string_view id)
     {
@@ -154,14 +158,21 @@ namespace
     {
         shown = &badges[badge];
         toastEnds = now + toastSeconds;
-        if (toastIcon.id)
-            UnloadTexture(toastIcon);
-        const Image image = LoadImageFromMemory(".png", shown->icon, shown->iconBytes);
-        toastIcon = image.data ? LoadTextureFromImage(image) : Texture2D{};
-        if (image.data)
-            UnloadImage(image);
-        if (toastIcon.id)
-            SetTextureFilter(toastIcon, TEXTURE_FILTER_BILINEAR);
+#if defined(__ANDROID__)
+        if (androidOverlay.load(std::memory_order_acquire))
+            androidBadge.store(badge, std::memory_order_release);
+        else
+#endif
+        {
+            if (toastIcon.id)
+                UnloadTexture(toastIcon);
+            const Image image = LoadImageFromMemory(".png", shown->icon, shown->iconBytes);
+            toastIcon = image.data ? LoadTextureFromImage(image) : Texture2D{};
+            if (image.data)
+                UnloadImage(image);
+            if (toastIcon.id)
+                SetTextureFilter(toastIcon, TEXTURE_FILTER_BILINEAR);
+        }
         if (IsAudioDeviceReady() && hostmenu::settings().volume.load(std::memory_order_relaxed) > 0)
         {
             if (!chime.frameCount)
@@ -169,6 +180,17 @@ namespace
             if (chime.frameCount)
                 PlaySound(chime);
         }
+    }
+
+    void clearToast()
+    {
+        shown = nullptr;
+        if (toastIcon.id)
+            UnloadTexture(toastIcon);
+        toastIcon = {};
+#if defined(__ANDROID__)
+        androidBadge.store(badgeCount, std::memory_order_release);
+#endif
     }
 
     void flushEvents()
@@ -232,13 +254,10 @@ void stop()
         progressThread.join();
     flushEvents();
     stopExternal();
-    if (toastIcon.id)
-        UnloadTexture(toastIcon);
+    clearToast();
     if (chime.frameCount)
         UnloadSound(chime);
-    toastIcon = {};
     chime = {};
-    shown = nullptr;
     toastQueue.clear();
 }
 
@@ -270,6 +289,16 @@ void markCasual(std::string_view reason)
     framesHaveWork.store(true, std::memory_order_release);
 }
 
+#if defined(__ANDROID__)
+const char *androidToast()
+{
+    // Java opts in before starting the game. Older launchers use the native toast.
+    androidOverlay.store(true, std::memory_order_release);
+    const auto badge = androidBadge.load(std::memory_order_acquire);
+    return badge < badgeCount && !externalQuiet() ? badges[badge].id : nullptr;
+}
+#endif
+
 void draw(bool menuOpen)
 {
     pollExternal();
@@ -280,10 +309,7 @@ void draw(bool menuOpen)
         toastQueue.clear();
         if (shown)
         {
-            shown = nullptr;
-            if (toastIcon.id)
-                UnloadTexture(toastIcon);
-            toastIcon = {};
+            clearToast();
             if (chime.frameCount)
                 StopSound(chime);
         }
@@ -297,17 +323,16 @@ void draw(bool menuOpen)
     {
         if (toastQueue.empty())
         {
-            shown = nullptr;
-            if (toastIcon.id)
-            {
-                UnloadTexture(toastIcon);
-                toastIcon = {};
-            }
+            clearToast();
             return;
         }
         beginToast(toastQueue.front(), now);
         toastQueue.erase(toastQueue.begin());
     }
+#if defined(__ANDROID__)
+    if (androidOverlay.load(std::memory_order_acquire))
+        return;
+#endif
 
     const int sw = GetScreenWidth();
     const int sh = GetScreenHeight();

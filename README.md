@@ -23,7 +23,7 @@ OpenGL ES 3.0. It includes a mobile launcher, customizable touch controls, a
 swipe camera, and **Adaptive fullscreen**, which shows more of the scene at
 the sides while preserving the vertical framing and interface proportions.
 
-Install the standalone ARM64 APK from a successful Android workflow run.
+Install the signed [Android 0.2.2 ARM64 APK](https://github.com/GenissonEmilio/ShadowOfTheColossusPC/releases/tag/android-v0.2.2).
 Select **Import ISO** with your own North American **SCUS-97472** disc image
 and let the phone prepare the game. Select **Play** when preparation finishes.
 Later launches reuse the prepared runner offline. The Android 0.2.1 APK in the
@@ -34,6 +34,7 @@ Tap **Map** for the original PS2 Start action and **Menu** for the port settings
 available through F1 on desktop. The Android launcher and port menu offer
 **Português**, **English**, **日本語**, and **Español**. These interface settings
 leave the campaign language as provided by the disc.
+[Graphics settings and 17 campaign achievements](PS2Recomp/android/README.md#port-options)
 [Android controls and options](PS2Recomp/android/README.md#controls)
 
 ![Opening shrine in adaptive fullscreen on Android with touch controls](docs/android-widescreen.png)

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="achievement_title">実績</string>
+    <string name="achievement_summary">%2$d 件中 %1$d 件解除</string>
+    <string name="achievement_rarity_points">%1$s · %2$d ポイント</string>
+    <string name="achievement_locked">未解除</string>
+    <string name="achievement_unlocked_on">%1$sに解除</string>
+    <string name="achievement_unlocked_notice">実績を解除しました</string>
+    <string name="achievement_unavailable">実績の一覧を読み込めませんでした。</string>
+    <string name="achievement_common">コモン</string>
+    <string name="achievement_uncommon">アンコモン</string>
+    <string name="achievement_rare">レア</string>
+    <string name="achievement_legendary">レジェンダリー</string>
+</resources>

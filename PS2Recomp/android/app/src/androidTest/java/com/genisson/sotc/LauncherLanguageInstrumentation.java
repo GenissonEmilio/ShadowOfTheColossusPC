@@ -18,6 +18,8 @@ final class LauncherLanguageInstrumentation {
 
             String[] playLabels = { "Jogar", "Play", "プレイ", "Jugar" };
             String[] languageLabels = { "Idioma", "Language", "言語", "Idioma" };
+            String[] settingsLabels = { "Configurações", "Settings", "設定", "Ajustes" };
+            String[] achievementLabels = { "Conquistas", "Achievements", "実績", "Logros" };
             for (int i = 0; i < LauncherLanguage.CODES.length; i++) {
                 String code = LauncherLanguage.CODES[i];
                 check(LauncherLanguage.set(test, code), "could not store language " + code);
@@ -31,6 +33,10 @@ final class LauncherLanguageInstrumentation {
                 launcher.applyLanguage(translated, true);
                 check(launcher.languageButton.getText().toString().equals(languageLabels[i]),
                         "language label did not update in place");
+                check(launcher.settingsButton.getText().toString().equals(settingsLabels[i]),
+                        "settings label did not update in place");
+                check(launcher.achievementsButton.getText().toString().equals(achievementLabels[i]),
+                        "achievement label did not update in place");
                 check(!launcher.playButton.isEnabled() && launcher.progress.getVisibility() == View.VISIBLE,
                         "language change reset the launcher operation");
             }
