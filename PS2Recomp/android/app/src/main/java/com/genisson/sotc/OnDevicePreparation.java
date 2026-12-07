@@ -49,6 +49,9 @@ final class OnDevicePreparation {
     private static final long NICO_BYTES = 2_667_340_678L;
     private static final int BATCH_MEMBERS = 64;
     private static final int BATCH_BYTES = 512 * 1024;
+    static final String WORK_DIRECTORY = "work/o1";
+    private static final String STATIC_WORK_DIRECTORY = "work/static-o1";
+    private static final String COMPILER_OPTIMIZATION = "-O1";
     private static final String SHARED_PREFIX = """
             #include "ps2_runtime_macros.h"
             """;
@@ -79,9 +82,9 @@ final class OnDevicePreparation {
     private OnDevicePreparation(Context context, Path directory, File disc, IntConsumer progress) {
         this.context = context.getApplicationContext();
         kit = directory.resolve("kit");
-        // A partially built O2 stage and its captures belong to the old recipe.
-        // Keep the verified published runner at its existing path.
-        work = directory.resolve("work/fast");
+        // Keep captures made by other compiler recipes isolated. A verified
+        // published runner for the same kit is still valid.
+        work = directory.resolve(WORK_DIRECTORY);
         Path productionRoot = context.getFilesDir().toPath().resolve("on-device");
         // The instrumentation uses a scratch directory and leaves no production objects behind.
         objectCache = productionRoot.equals(directory.getParent())
@@ -216,33 +219,46 @@ final class OnDevicePreparation {
         unpackKit();
         Files.createDirectories(work);
         Path runner = null;
-        for (int index = 0; index < STAGES.length; ++index) {
-            Path stage = work.resolve(STAGES[index]);
-            Files.createDirectories(stage);
-            runner = stage.resolve(RUNNER);
-            progress.accept(index * 25 + 1);
-            long stageStarted = System.nanoTime();
-            long generatedAt = stageStarted;
-            long compiledAt = stageStarted;
-            long linkedAt = stageStarted;
-            boolean reused = isLibrary(runner);
-            if (!reused) {
-                Path generated = generate(index, stage);
-                generatedAt = System.nanoTime();
-                List<Path> objects = compile(index, stage, generated);
-                compiledAt = System.nanoTime();
-                link(stage, objects, runner);
-                linkedAt = System.nanoTime();
+        if (Files.isRegularFile(kit.resolve("tools/scus-97472-layout.json"))) {
+            Path staticWork = directory.resolve(STATIC_WORK_DIRECTORY);
+            runner = buildStage(staticWork, STAGES.length - 1, true);
+        }
+        if (runner == null) {
+            for (int index = 0; index < STAGES.length; ++index) {
+                runner = buildStage(work, index, false);
             }
-            if (index + 1 < STAGES.length) capture(stage, runner, STAGES[index + 1]);
-            long finished = System.nanoTime();
-            Log.i("SOTC", "Preparation " + STAGES[index] + ": generated_ms=" + millisBetween(stageStarted, generatedAt)
-                    + ", compiled_ms=" + millisBetween(generatedAt, compiledAt)
-                    + ", linked_ms=" + millisBetween(compiledAt, linkedAt)
-                    + ", capture_ms=" + millisBetween(linkedAt, finished) + ", runner_reused=" + reused);
         }
         publishRunner(directory, runner, ready);
         Log.i("SOTC", "Preparation published: total_ms=" + millisBetween(started, System.nanoTime()));
+    }
+
+    private Path buildStage(Path stageWork, int index, boolean staticModules)
+            throws IOException, InterruptedException {
+        Path stage = Files.createDirectories(stageWork.resolve(STAGES[index]));
+        Path runner = stage.resolve(RUNNER);
+        progress.accept(staticModules ? 1 : index * 25 + 1);
+        long stageStarted = System.nanoTime();
+        long generatedAt = stageStarted;
+        long compiledAt = stageStarted;
+        long linkedAt = stageStarted;
+        boolean reused = isLibrary(runner);
+        if (!reused) {
+            Path generated = generate(index, stage, staticModules);
+            if (generated == null) return null;
+            generatedAt = System.nanoTime();
+            List<Path> objects = compile(index, stage, generated, staticModules);
+            compiledAt = System.nanoTime();
+            link(stage, objects, runner);
+            linkedAt = System.nanoTime();
+        }
+        if (index + 1 < STAGES.length) capture(stage, runner, STAGES[index + 1]);
+        long finished = System.nanoTime();
+        Log.i("SOTC", "Preparation " + STAGES[index] + ": generated_ms=" + millisBetween(stageStarted, generatedAt)
+                + ", compiled_ms=" + millisBetween(generatedAt, compiledAt)
+                + ", linked_ms=" + millisBetween(compiledAt, linkedAt)
+                + ", capture_ms=" + millisBetween(linkedAt, finished) + ", runner_reused=" + reused
+                + ", static_modules=" + staticModules);
+        return runner;
     }
 
     private void publishRunner(Path directory, Path runner, Path ready) throws IOException, InterruptedException {
@@ -288,15 +304,25 @@ final class OnDevicePreparation {
         Files.createFile(complete);
     }
 
-    private Path generate(int index, Path stage) throws IOException, InterruptedException {
+    private Path generate(int index, Path stage, boolean staticModules) throws IOException, InterruptedException {
         Path generated = stage.resolve("output");
         Path marker = stage.resolve(".generated");
         if (Files.isRegularFile(marker) && hasSources(generated)) return generated;
         Files.deleteIfExists(marker);
         removeIncompleteSources(generated);
-        run(stage, stage.resolve("inputs.log"), 600, tool("python", "-S",
+        Path log = stage.resolve("inputs.log");
+        List<String> inputs = tool("python", "-S",
                 kit.resolve("tools/prepare_stage.py").toString(), nativeDirectory.getAbsolutePath(),
-                disc.getAbsolutePath(), work.toString(), Integer.toString(index)));
+                disc.getAbsolutePath(), stage.getParent().toString(), Integer.toString(index));
+        if (staticModules) inputs.add("--static");
+        try {
+            run(stage, log, staticModules ? 60 : 600, inputs);
+        } catch (IOException error) {
+            if (!staticModules) throw error;
+            checkInterrupted();
+            Log.w("SOTC", "Static module preparation failed; capturing with the game loader. See " + log, error);
+            return null;
+        }
         run(stage, stage.resolve("recompile.log"), 1200, program("libSotcRecompile.so", "ps2_recomp",
                 Collections.singletonList(stage.resolve("config.toml").toString())));
         if (!hasSources(generated)) throw new IOException("Missing recompiler output in " + stage);
@@ -318,7 +344,9 @@ final class OnDevicePreparation {
         Files.delete(generated);
     }
 
-    private List<Path> compile(int index, Path stage, Path generated) throws IOException, InterruptedException {
+    private List<Path> compile(int index, Path stage, Path generated, boolean staticModules)
+            throws IOException, InterruptedException {
+        long started = System.nanoTime();
         ArrayList<Path> sources = new ArrayList<>();
         try (var entries = Files.newDirectoryStream(generated, "*.cpp")) {
             for (Path entry : entries) sources.add(entry);
@@ -329,18 +357,17 @@ final class OnDevicePreparation {
             compilerKey = StageObjectCache.compilerKey(new File(nativeDirectory, "libSotcClang.so").toPath(),
                     kit, COMPILER_OPTIONS, SHARED_PREFIX + "\n" + FULL_PREFIX);
         }
-        boolean capture = index + 1 < STAGES.length;
-        String optimization = StageObjectCache.optimization(capture);
-        String recipeKey = StageObjectCache.recipeKey(compilerKey, optimization);
+        String recipeKey = StageObjectCache.recipeKey(compilerKey, COMPILER_OPTIMIZATION);
         List<StageObjectCache.PriorBatch> prior = new ArrayList<>();
-        if (capture) {
-            for (int previous = index - 1; previous >= 0; previous--) {
-                prior.addAll(StageObjectCache.readPlan(work.resolve(STAGES[previous]).resolve("batches.plan")));
-            }
+        // GAMECORE can reuse matching objects from the capture runners because
+        // all stages now use the same options and projected declarations.
+        for (int previous = index - 1; previous >= 0; previous--) {
+            prior.addAll(StageObjectCache.readPlan(stage.getParent().resolve(STAGES[previous]).resolve("batches.plan")));
         }
         List<StageObjectCache.Batch> batches = StageObjectCache.plan(sources, generated, recipeKey,
                 prior, BATCH_MEMBERS, BATCH_BYTES, index);
         StageObjectCache.writePlan(stage.resolve("batches.plan"), batches);
+        long plannedAt = System.nanoTime();
 
         int batchCount = batches.size();
         List<Path> objects = new ArrayList<>(batchCount);
@@ -348,6 +375,8 @@ final class OnDevicePreparation {
         boolean needsSharedPch = false;
         boolean needsFullPch = false;
         int hits = 0;
+        long freshBytes = 0;
+        int isolatedBatches = 0;
         for (int position = 0; position < batchCount; ++position) {
             checkInterrupted();
             StageObjectCache.Batch batch = batches.get(position);
@@ -360,12 +389,18 @@ final class OnDevicePreparation {
                 missing[position] = true;
                 needsSharedPch |= batch.reusable();
                 needsFullPch |= !batch.reusable();
+                freshBytes += batch.bytes();
+                if (batch.bytes() > BATCH_BYTES) isolatedBatches++;
             }
         }
-        progress.accept(index * 25 + 4 + 18 * hits / batchCount);
+        long verifiedAt = System.nanoTime();
+        long prefixAt = verifiedAt;
+        int firstPercent = staticModules ? 4 : index * 25 + 4;
+        int compilePercent = staticModules ? 92 : 18;
+        progress.accept(firstPercent + compilePercent * hits / batchCount);
         int workers = 0;
         if (hits < batchCount) {
-            List<String> sharedFlags = compilerFlags(optimization);
+            List<String> sharedFlags = compilerFlags();
             List<String> stageFlags = new ArrayList<>(sharedFlags);
             stageFlags.add(0, "-I" + generated);
             stageFlags.add("-ffile-prefix-map=" + generated + "=/sotc/generated");
@@ -382,9 +417,13 @@ final class OnDevicePreparation {
             Path sharedPch = null;
             if (needsSharedPch) {
                 String sharedKey = StageObjectCache.prefixKey(recipeKey, kit.resolve(".complete"));
-                sharedPch = precompile(work.resolve("guest-prefix"), SHARED_PREFIX, sharedFlags, sharedKey);
+                sharedPch = precompile(stage.getParent().resolve("guest-prefix"), SHARED_PREFIX, sharedFlags, sharedKey);
             }
+            prefixAt = System.nanoTime();
             workers = compilerWorkers();
+            Log.i("SOTC", "Preparation " + STAGES[index] + " compiler: optimization=" + COMPILER_OPTIMIZATION
+                    + ", workers=" + workers + ", pending=" + (batchCount - hits)
+                    + ", isolated=" + isolatedBatches + ", source_bytes=" + freshBytes);
             ExecutorService pool = Executors.newFixedThreadPool(workers);
             Semaphore compilerSlots = new Semaphore(workers, true);
             var completed = new ExecutorCompletionService<Void>(pool);
@@ -398,11 +437,17 @@ final class OnDevicePreparation {
                     List<String> flags = batch.reusable() ? sharedFlags : stageFlags;
                     // Registration and unusually large functions can consume all
                     // available compiler memory. Run each in isolation.
-                    int slots = batch.bytes() > BATCH_BYTES ? workers : 1;
+                    boolean isolate = batch.bytes() > BATCH_BYTES;
+                    int slots = isolate ? workers : 1;
                     completed.submit(() -> {
                         compilerSlots.acquire(slots);
                         try {
+                            long batchStarted = System.nanoTime();
                             compileBatch(directory, name, object, batch, pch, flags, generated);
+                            if (isolate) {
+                                Log.i("SOTC", "Preparation " + STAGES[index] + " " + name + ": source_bytes="
+                                        + batch.bytes() + ", elapsed_ms=" + millisBetween(batchStarted, System.nanoTime()));
+                            }
                             return null;
                         } finally {
                             compilerSlots.release(slots);
@@ -411,7 +456,7 @@ final class OnDevicePreparation {
                 }
                 for (int count = hits + 1; count <= batchCount; ++count) {
                     completed.take().get();
-                    progress.accept(index * 25 + 4 + 18 * count / batchCount);
+                    progress.accept(firstPercent + compilePercent * count / batchCount);
                 }
             } catch (ExecutionException error) {
                 Throwable reason = error.getCause();
@@ -422,13 +467,17 @@ final class OnDevicePreparation {
             }
         }
         writeText(stage.resolve("compile.log"), "Batches: " + batchCount + ", compiled: " + (batchCount - hits)
-                + ", reused: " + hits + ", workers: " + workers + ", optimization: " + optimization + "\n");
+                + ", reused: " + hits + ", workers: " + workers + ", optimization: " + COMPILER_OPTIMIZATION + "\n"
+                + "plan_ms=" + millisBetween(started, plannedAt) + ", cache_check_ms="
+                + millisBetween(plannedAt, verifiedAt) + ", pch_ms=" + millisBetween(verifiedAt, prefixAt)
+                + ", workers_ms=" + (workers > 0 ? millisBetween(prefixAt, System.nanoTime()) : 0)
+                + ", source_bytes=" + freshBytes + ", isolated=" + isolatedBatches + "\n");
         return objects;
     }
 
-    private List<String> compilerFlags(String optimization) {
+    private List<String> compilerFlags() {
         List<String> flags = new ArrayList<>(COMPILER_OPTIONS);
-        flags.add(optimization);
+        flags.add(COMPILER_OPTIMIZATION);
         flags.add("--sysroot=" + kit.resolve("sysroot"));
         flags.add("-resource-dir=" + kit.resolve("resource"));
         flags.add("-I" + kit.resolve("include"));

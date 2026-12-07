@@ -25,13 +25,14 @@ PYTHON = (
 )
 PYTHON_PATH = "./prefix/lib/python3.14"
 EXECUTABLES = ("libSotcRecompile.so", "libSotcPrepare.so", "libSotcClang.so", "libSotcLld.so")
-PYTHON_MODULES = ("_struct", "_bisect", "_json", "math")
+PYTHON_MODULES = ("_struct", "_bisect", "_json", "math", "_sha2")
 PYTHON_LIBRARIES = ("libpython3.14.so", *(f"libpy_{module}.so" for module in PYTHON_MODULES))
 ANDROID_LIBS = (
     "libandroid.so", "libc.so", "libc++.a", "libdl.so", "liblog.so", "libm.so", "libEGL.so",
     "libGLESv2.so", "libGLESv3.so", "libOpenSLES.so", "libz.so",
 )
-TOOLS = ("build_elf.py", "elfmini.py", "funcmap_elf.py", "gen_config.py", "modimage.py", "xff.py", "stub_deny.txt")
+TOOLS = ("build_elf.py", "elfmini.py", "funcmap_elf.py", "gen_config.py", "modimage.py",
+         "reconstruct_xff.py", "xff.py", "stub_deny.txt")
 RECOMPILER_NOTICES = {
     "elfio": "LICENSE.txt",
     "fmt": "LICENSE",
@@ -197,6 +198,7 @@ def stage(args):
             if file.exists():
                 zip_file(zipper, file, Path("tools") / name)
         zip_file(zipper, REPO / "tools/android/kit/prepare_stage.py", Path("tools/prepare_stage.py"))
+        zip_file(zipper, REPO / "tools/android/kit/scus-97472-layout.json", Path("tools/scus-97472-layout.json"))
         for name in ("scus.toml", "extra_stubs.txt"):
             zip_file(zipper, REPO / "game" / name, Path("game") / name)
         runtime = Path("PS2Recomp/ps2xRuntime")

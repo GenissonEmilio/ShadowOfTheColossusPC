@@ -23,7 +23,8 @@ if (onDeviceKit != null) {
     if (!portable) throw new GradleException('sotcOnDeviceKit requires sotcPortable=true.')
     def kitDir = file(onDeviceKit)
     def tools = ['libSotcPrepare.so', 'libSotcRecompile.so', 'libSotcClang.so', 'libSotcLld.so',
-                 'libpython3.14.so', 'libpy__struct.so', 'libpy__bisect.so', 'libpy__json.so', 'libpy_math.so']
+                 'libpython3.14.so', 'libpy__struct.so', 'libpy__bisect.so', 'libpy__json.so', 'libpy_math.so',
+                 'libpy__sha2.so']
     def required = ['assets/sotc-ondevice.id', 'assets/sotc-ondevice.zip'] +
         tools.collect { "jniLibs/arm64-v8a/" + it }
     if (!required.every { new File(kitDir, it).isFile() }) {

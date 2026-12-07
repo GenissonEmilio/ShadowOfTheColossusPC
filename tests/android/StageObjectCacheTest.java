@@ -204,11 +204,8 @@ public final class StageObjectCacheTest {
 
     private static void checkCompileRecipes(Path output, Path index, Path functionHeader, Path stubHeader,
                                             Path one, Path two, Path registration) throws Exception {
-        String capture = StageObjectCache.optimization(true);
-        String gameplay = StageObjectCache.optimization(false);
-        check(capture.equals("-O0") && gameplay.equals("-O1"), "wrong stage optimization levels");
-        String captureKey = StageObjectCache.recipeKey("compiler-A", capture);
-        String finalKey = StageObjectCache.recipeKey("compiler-A", gameplay);
+        String captureKey = StageObjectCache.recipeKey("compiler-A", "-O0");
+        String finalKey = StageObjectCache.recipeKey("compiler-A", "-O1");
         String legacyKey = StageObjectCache.recipeKey("compiler-A", "-O2");
         check(!captureKey.equals(finalKey) && !captureKey.equals(legacyKey) && !finalKey.equals(legacyKey),
                 "compiler options share a cache identity");
@@ -219,8 +216,14 @@ public final class StageObjectCacheTest {
         var prior = StageObjectCache.readPlan(index);
         var nextCapture = StageObjectCache.plan(sources, output, captureKey, prior, 2, 1024, 1);
         var finalPlan = StageObjectCache.plan(sources, output, finalKey, prior, 2, 1024, 1);
+        StageObjectCache.writePlan(index, finalPlan);
+        var uniformFinal = StageObjectCache.plan(sources, output, finalKey,
+                StageObjectCache.readPlan(index), 2, 1024, 3);
         check(capturePlan.get(0).key().equals(nextCapture.get(0).key()), "capture stages cannot share an object");
         check(!nextCapture.get(0).key().equals(finalPlan.get(0).key()), "final recipe accepted a capture object");
+        check(finalPlan.get(0).key().equals(uniformFinal.get(0).key())
+                && !finalPlan.get(1).key().equals(uniformFinal.get(1).key()),
+                "uniform recipe must reuse functions without sharing final registration");
         check(!StageObjectCache.prefixKey(captureKey, functionHeader).equals(
                 StageObjectCache.prefixKey(finalKey, functionHeader)), "shared PCH key ignored the recipe");
         check(!StageObjectCache.prefixKey(nextCapture.get(1).key(), functionHeader, stubHeader).equals(

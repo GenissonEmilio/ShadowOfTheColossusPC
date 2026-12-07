@@ -62,11 +62,6 @@ final class StageObjectCache {
     }
     record PriorBatch(String key, List<String> sources) { }
 
-    static String optimization(boolean capture) {
-        // Capture runners only execute until the next module is relocated.
-        return capture ? "-O0" : "-O1";
-    }
-
     static String recipeKey(String compilerKey, String optimization) {
         return key(compilerKey, optimization);
     }

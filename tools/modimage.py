@@ -38,28 +38,20 @@ def find_header(xff_path, ram):
     return best
 
 
-class LoadedModule:
-    def __init__(self, xff_path, ram, header_addr):
-        self.xff = x = Xff(xff_path)
+class ModuleImage:
+    def __init__(self, xff_path, xff, header_addr, section_addresses, symbol_addresses, read_section):
+        self.xff = xff
         self.name = Path(xff_path).name
         self.base = header_addr
-        u32 = lambda a: struct.unpack_from("<I", ram, a & RAM_MASK)[0]
-        if ram[header_addr:header_addr + 4] != b"xff2":
-            raise ValueError(f"no xff2 header at {header_addr:#x}")
+        self.sect_addr = section_addresses
         self.sections = []
-        self.sect_addr = {}
-        for s in x.sections:
-            mem = u32(header_addr + x.sect_off + s.index * 0x20)
-            self.sect_addr[s.index] = mem
+        for s in xff.sections:
             if not s.size or s.type not in (1, 8, 0x7FFFF420) or s.name.startswith(".DVP") or s.name == ".reginfo":
                 continue
-            nobits = s.type == 8
-            data = None if nobits else bytes(ram[mem & RAM_MASK:(mem & RAM_MASK) + s.size])
-            self.sections.append(ModSection(s.name, mem, s.size, data, s.name == ".text"))
-        self.symbols = []
-        for s in x.symbols:
-            addr = u32(header_addr + x.sym_off + s.index * 0x10 + 4)
-            self.symbols.append((s, addr))
+            address = section_addresses[s.index]
+            data = None if s.type == 8 else read_section(s, address)
+            self.sections.append(ModSection(s.name, address, s.size, data, s.name == ".text"))
+        self.symbols = list(zip(xff.symbols, symbol_addresses))
 
     def text(self):
         return next(s for s in self.sections if s.exec)
@@ -77,3 +69,21 @@ class LoadedModule:
     def data_symbols(self):
         return {addr: s.name for s, addr in self.symbols
                 if s.name and s.type == 1 and s.shndx not in (0, 0xFFF1)}
+
+
+class LoadedModule(ModuleImage):
+    def __init__(self, xff_path, ram, header_addr):
+        xff = Xff(xff_path)
+        if ram[header_addr:header_addr + 4] != b"xff2":
+            raise ValueError(f"no xff2 header at {header_addr:#x}")
+
+        def u32(address):
+            return struct.unpack_from("<I", ram, address & RAM_MASK)[0]
+
+        def read_section(section, address):
+            start = address & RAM_MASK
+            return bytes(ram[start:start + section.size])
+
+        addresses = {s.index: u32(header_addr + xff.sect_off + s.index * 0x20) for s in xff.sections}
+        symbols = [u32(header_addr + xff.sym_off + s.index * 0x10 + 4) for s in xff.symbols]
+        super().__init__(xff_path, xff, header_addr, addresses, symbols, read_section)

@@ -40,18 +40,21 @@ the native library allowlist and checks the embedded kit for unexpected files.
 ## Preparation
 
 The APK installer extracts the tools into Android's read-only native library
-directory. The launcher starts the packaged executables there and uses CPython
-to run the same function-map and XFF helpers as the desktop launcher. It then
-uses each incomplete runner in a separate process to capture the relocated
-module needed for the next stage. The process links a shared library, marks
-it read-only and checks that it loads before it records a SHA-256 and
-publishes the final runner.
+directory. For the verified SCUS-97472 files, CPython applies the XFF
+relocations locally and verifies the resulting inputs against the reference
+captures. The APK carries only the layout and verification hashes. The
+recompiler generates GAMECORE in one pass. If the static input checks fail,
+the launcher builds intermediate runners and captures the modules with the
+game's loader. The process marks the linked library read-only and checks that
+it loads before recording its SHA-256 and publishing it.
 
-Preparation uses up to two compiler workers based on available memory. A retry can reuse finished stages
-and object files. Keep the launcher on screen during initial preparation.
-Diagnostics are in `files/on-device/<kit-id>/work/<stage>/*.log` in the
-app's private storage on debug builds. Each capture uses its own temporary
-memory cards in `work/capture-memcards`. Gameplay uses the normal `files/memcards`.
+Preparation uses one, two or four compiler workers based on available CPU
+and memory. Retrying can reuse completed objects, and subsequent launches
+reuse the verified runner for the installed kit. Keep the launcher on screen
+during initial preparation. Debug diagnostics are in
+`files/on-device/<kit-id>/work/static-o1/` and `work/o1/` under the kit directory.
+The fallback captures use separate temporary memory cards. Gameplay uses
+`files/memcards`.
 
 The existing private play-bundle build remains available without the kit.
 The on-device kit and the legacy player both target the SCUS-97472 game code.

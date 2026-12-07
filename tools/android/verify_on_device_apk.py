@@ -22,7 +22,7 @@ APK_LIBRARIES = {"libSotcBootstrap.so", *EXECUTABLES, *PYTHON_LIBRARIES}
 DISC_FILES = {"scus_974.72", "nico.dat", "kernel.xff", "manager.xff", "gamecore.xff"}
 FORBIDDEN_EXTENSIONS = (".iso", ".xff", ".elf", ".sotcplay")
 REQUIRED_KIT_ENTRIES = {
-    "tools/prepare_stage.py", "game/scus.toml", "game/extra_stubs.txt",
+    "tools/prepare_stage.py", "tools/scus-97472-layout.json", "game/scus.toml", "game/extra_stubs.txt",
     "python/lib/python3.14/encodings/__init__.py", "include/ps2_runtime.h",
     "include/Stubs/Unimplemented.h", "include/sse2neon.h",
     "PS2Recomp/ps2xRuntime/include/ps2_call_list.h",

@@ -23,7 +23,8 @@ final class OnDevicePreparationInstrumentation {
             script = tools + "/prepare_stage.py"
             sys.path.insert(0, tools)
             sys.argv = [script, native_directory]
-            runpy.run_path(script, run_name="prepare_kit_test")
+            prepare = runpy.run_path(script, run_name="prepare_kit_test")
+            prepare['register_extensions'](native_directory, ('_sha2',))
 
             import bisect
             import json
@@ -31,12 +32,14 @@ final class OnDevicePreparationInstrumentation {
             import struct
             import build_elf
             import funcmap_elf
+            from _sha2 import sha256
             from pathlib import Path
 
             assert struct.unpack("<I", bytes((4, 0, 0, 0))) == (4,)
             assert bisect.bisect_right([1, 2, 2, 3], 2) == 3
             assert json.loads('["KERNEL", "MANAGER", "GAMECORE"]')[2] == "GAMECORE"
             assert math.isqrt(144) == 12
+            assert sha256(b'abc').hexdigest() == 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
             assert callable(build_elf.main) and callable(funcmap_elf.main)
             config = Path(tools) / "gen_config.py"
             compile(config.read_bytes(), str(config), "exec")
@@ -68,7 +71,8 @@ final class OnDevicePreparationInstrumentation {
             constructor.setAccessible(true);
             var preparation = constructor.newInstance(context, temporary, temporary.toFile(), (IntConsumer) ignored -> { });
             invoke(preparation, "unpackKit", new Class<?>[0]);
-            Path stage = Files.createDirectories(temporary.resolve("work/fast/boot"));
+            Path work = temporary.resolve(OnDevicePreparation.WORK_DIRECTORY);
+            Path stage = Files.createDirectories(work.resolve("boot"));
 
             Path python = stage.resolve("python-check.py");
             write(python, PYTHON_CHECK);
@@ -79,18 +83,18 @@ final class OnDevicePreparationInstrumentation {
                     stage, stage.resolve("python.log"), 60L, command);
 
             List<?> boot = compile(preparation, 0, stage, "");
-            Path kernelStage = Files.createDirectories(temporary.resolve("work/fast/kernel"));
+            Path kernelStage = Files.createDirectories(work.resolve("kernel"));
             List<?> kernel = compile(preparation, 1, kernelStage,
                     "void unused_0x100004(uint8_t* rdram, R5900Context* ctx, PS2Runtime *runtime);\n");
             if (!boot.get(0).equals(kernel.get(0)) || boot.get(1).equals(kernel.get(1))) {
                 throw new AssertionError("An unused declaration changed the cached function or the register was reused");
             }
-            Path finalStage = Files.createDirectories(temporary.resolve("work/fast/gamecore"));
+            Path finalStage = Files.createDirectories(work.resolve("gamecore"));
             List<?> finalObjects = compile(preparation, 3, finalStage, "");
-            if (boot.get(0).equals(finalObjects.get(0))) {
-                throw new AssertionError("Final optimization reused a capture object");
+            if (!boot.get(0).equals(finalObjects.get(0)) || boot.get(1).equals(finalObjects.get(1))) {
+                throw new AssertionError("GAMECORE must reuse compatible functions and compile its own registration");
             }
-            verifyCachedCompilation(preparation, finalStage, temporary.resolve("work/fast/guest-prefix"), finalObjects);
+            verifyCachedCompilation(preparation, finalStage, work.resolve("guest-prefix"), finalObjects);
             Path runner = finalStage.resolve("libps2EntryRunner.so");
             // Use the production linker, read-only publication and native load
             // probe. The one-slot synthetic table is the only guest input.
@@ -142,8 +146,9 @@ final class OnDevicePreparationInstrumentation {
     }
 
     private static List<?> compileExisting(OnDevicePreparation preparation, int index, Path stage) throws Exception {
-        return (List<?>) invoke(preparation, "compile", new Class<?>[] {int.class, Path.class, Path.class},
-                index, stage, stage.resolve("output"));
+        return (List<?>) invoke(preparation, "compile",
+                new Class<?>[] {int.class, Path.class, Path.class, boolean.class},
+                index, stage, stage.resolve("output"), false);
     }
 
     private static void verifyCachedCompilation(OnDevicePreparation preparation, Path stage, Path shared,

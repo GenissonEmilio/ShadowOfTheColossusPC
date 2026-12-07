@@ -67,7 +67,13 @@ def module_specs(arguments):
     return specs
 
 
-def main(out_dir, boot_path, boot_syms, mods):
+def load_modules(mods):
+    for path, hdr, ram_path in module_specs(mods):
+        ram = pathlib.Path(ram_path).read_bytes()
+        yield LoadedModule(path, ram, find_header(path, ram) if hdr == "auto" else int(hdr, 0))
+
+
+def main(out_dir, boot_path, boot_syms, mods, *, module_images=None):
     boot = Elf(boot_path)
     sections = []
     for s in boot.sections:
@@ -91,9 +97,7 @@ def main(out_dir, boot_path, boot_syms, mods):
     syms = [l.split() for l in open(boot_syms)]
     dynamic = set()
 
-    for path, hdr, ram_path in module_specs(mods):
-        ram = open(ram_path, "rb").read()
-        m = LoadedModule(path, ram, find_header(path, ram) if hdr == "auto" else int(hdr, 0))
+    for m in load_modules(mods) if module_images is None else module_images:
         tag = m.name.split(".")[0]
         for s in m.sections:
             flags = SHF_ALLOC | (SHF_EXEC if s.exec else SHF_WRITE)

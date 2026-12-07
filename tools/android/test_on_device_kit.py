@@ -5,13 +5,18 @@ import io
 from pathlib import Path
 import struct
 import tempfile
+from types import SimpleNamespace
 import unittest
 import zipfile
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from stage_on_device_kit import LLVM, PYTHON, native, sha256
+from stage_on_device_kit import LLVM, PYTHON, REPO, native, sha256
 from verify_on_device_apk import REQUIRED_KIT_ENTRIES, verify_kit
+
+sys.path.insert(0, str(REPO / "tools"))
+from reconstruct_xff import relocate, verified_bytes
+from xff import R_MIPS_26, R_MIPS_32, R_MIPS_HI16, R_MIPS_LO16, Reloc, RelocTable
 
 
 class KitTests(unittest.TestCase):
@@ -48,6 +53,31 @@ class KitTests(unittest.TestCase):
             path.write_bytes(image)
             with self.assertRaises(ValueError):
                 native(path)
+
+    def test_static_relocations_preserve_opcode_and_pair_hi_lo(self):
+        words = (0x3C080000, 0x25088000, 0x0C000003, 0x20)
+        types = (R_MIPS_HI16, R_MIPS_LO16, R_MIPS_26, R_MIPS_32)
+        original = struct.pack("<4I", *words)
+        table = RelocTable(9, 0, [Reloc(i * 4, kind, 0, word) for i, (kind, word) in enumerate(zip(types, words))])
+        xff = SimpleNamespace(path=Path("synthetic.XFF"), sections=[None], reloc_tables=[table],
+                              section_bytes=lambda _: original)
+        contents = {0: bytearray(original)}
+        relocate(xff, [0x18000], contents)
+        self.assertEqual(struct.unpack("<4I", contents[0]), (0x3C080001, 0x25080000, 0x0C006003, 0x18020))
+
+        table.relocs = table.relocs[:1]
+        with self.assertRaisesRegex(ValueError, "unpaired HI16"):
+            relocate(xff, [0x18000], contents)
+
+    def test_static_input_is_pinned_before_parsing(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "disc.XFF"
+            path.write_bytes(b"synthetic")
+            expected = sha256(path)
+            self.assertEqual(verified_bytes(path, expected), b"synthetic")
+            path.write_bytes(b"mismatched")
+            with self.assertRaisesRegex(ValueError, "unsupported disc revision"):
+                verified_bytes(path, expected)
 
 
 def main():
