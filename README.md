@@ -6,7 +6,7 @@ and a local recompiler. See the [PAL compatibility details](docs/PAL-SUPPORT.md)
 Built on [Celosia](https://github.com/HenryKun55/celosia) and
 [PS2Recomp](https://github.com/ran-j/PS2Recomp).
 
-[![Discord community / Comunidade no Discord](https://img.shields.io/badge/Discord-Community%20%2F%20Comunidade-5865F2?logo=discord&logoColor=white)](https://discord.gg/8HuP8yUJCB)
+[![Discord community / Comunidade no Discord](docs/discord-community.svg)](https://discord.gg/8HuP8yUJCB)
 
 Join our [Discord community](https://discord.gg/8HuP8yUJCB) for project news,
 support, and bug reports in English and Brazilian Portuguese.
