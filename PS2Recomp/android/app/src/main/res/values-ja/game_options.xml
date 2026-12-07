@@ -52,6 +52,15 @@
     <string name="game_vsync">垂直同期</string>
     <string name="game_fsr">アップスケーリング（FSR）</string>
     <string name="game_frame_generation">フレーム生成</string>
+    <string name="game_frame_generation_help">画面の表示に余裕があるときに中間フレームを追加します。ゲーム本体のフレームレートは変わりません。</string>
+    <string name="launcher_settings">設定</string>
+    <string name="launcher_graphics">グラフィック</string>
+    <string name="launcher_graphics_resolution">内部解像度</string>
+    <string name="launcher_graphics_capabilities">レンダラーと端末が対応しているグラフィック設定は、ゲーム起動時に適用されます。</string>
+    <string name="launcher_graphics_default">既定値</string>
+    <string name="launcher_graphics_off">オフ</string>
+    <string name="launcher_graphics_on">オン</string>
+    <string name="game_renderer_gles_status">レンダラー · OpenGL ES</string>
     <string name="game_cap30">30 FPS に制限</string>
     <string name="game_show_fps">FPS を表示</string>
     <string name="game_volume">音量</string>

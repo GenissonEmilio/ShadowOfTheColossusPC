@@ -1,7 +1,14 @@
 package com.genisson.sotc;
 
+import static com.genisson.sotc.GameOptions.Option.*;
+
+import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.Uri;
+import android.os.Bundle;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 
 final class GameOptions {
     static final int FXAA = 1;
@@ -19,27 +26,52 @@ final class GameOptions {
         GLOW, DEPTH_OF_FIELD, SHADOWS, PARTICLES, SCREEN_BLUR, FEEDBACK, REFLECTIONS, REFRACTION
     }
 
+    record Effect(int label, Option option, int unit, float min, float max, float step, float initial) {
+        Effect(int label, Option option) { this(label, option, 0, 0, 0, 0, 0); }
+
+        boolean toggle() { return step == 0; }
+
+        String amount(Context labels, float value) {
+            return unit == 0 ? Integer.toString(Math.round(value)) : labels.getString(unit, value);
+        }
+    }
+
+    static final List<Effect> EFFECTS = List.of(
+            new Effect(R.string.game_bloom, BLOOM),
+            new Effect(R.string.game_bloom_strength, BLOOM_STRENGTH, R.string.game_times, 0, 2, .02f, 1),
+            new Effect(R.string.game_bloom_rounds, BLOOM_ROUNDS, 0, 1, 6, 1, 1),
+            new Effect(R.string.game_bloom_spread, BLOOM_SPREAD, R.string.game_times, 0, 4, .1f, 1),
+            new Effect(R.string.game_vertex_fog, VERTEX_FOG),
+            new Effect(R.string.game_fog_amount, FOG_AMOUNT, R.string.game_times, 0, 2, .05f, .55f),
+            new Effect(R.string.game_depth_fog, DEPTH_FOG),
+            new Effect(R.string.game_glow, GLOW),
+            new Effect(R.string.game_dof, DEPTH_OF_FIELD),
+            new Effect(R.string.game_shadows, SHADOWS),
+            new Effect(R.string.game_particles, PARTICLES),
+            new Effect(R.string.game_screen_blur, SCREEN_BLUR),
+            new Effect(R.string.game_feedback, FEEDBACK),
+            new Effect(R.string.game_reflections, REFLECTIONS),
+            new Effect(R.string.game_refraction, REFRACTION));
+
     private static final Option[] OPTIONS = Option.values();
     private static final Option[] PRESET_OPTIONS = {
         Option.RENDER_SCALE, Option.ANTI_ALIASING, Option.TEXTURE_FILTER,
         Option.MODEL_DETAIL, Option.EFFECT_DETAIL
     };
 
-    private final SharedPreferences preferences;
-    private boolean supported;
+    private final Context context;
+    private final boolean supported;
 
-    GameOptions(SharedPreferences preferences) {
-        this.preferences = preferences;
-        float[] values = emptyOptions();
-        for (Option option : OPTIONS) {
-            values[option.ordinal()] = preferences.getFloat(option.name(), Float.NaN);
-        }
+    GameOptions(Context context) {
+        this.context = context;
+        boolean applied = false;
         try {
-            NativeGameActivity.nativeApplyOptions(values);
-            supported = true;
+            NativeGameActivity.nativeApplyOptions(requested(context));
+            applied = true;
         } catch (UnsatisfiedLinkError legacyRunner) {
-            supported = false;
+            // Older portable runners still launch without the native options API.
         }
+        supported = applied;
     }
 
     boolean supported() {
@@ -56,13 +88,52 @@ final class GameOptions {
         return supported ? NativeGameActivity.nativeOptionCapabilities() : 0;
     }
 
+    boolean available(Option option, int capabilities) {
+        return switch (option) {
+            case ANTI_ALIASING -> (capabilities & FXAA) != 0;
+            case UPSCALE_FSR -> (capabilities & FSR) != 0;
+            case FRAME_GENERATION -> (capabilities & FRAME_GENERATION) != 0;
+            default -> true;
+        };
+    }
+
     void set(Option option, float value) {
-        if (!supported) return;
+        if (!supported || !available(option, capabilities())) return;
         float[] changed = emptyOptions();
         changed[option.ordinal()] = value;
         NativeGameActivity.nativeApplyOptions(changed);
-        SharedPreferences.Editor edit = preferences.edit().putFloat(option.name(), value);
-        if (option == Option.PRESET) {
+        store(context, option, value);
+    }
+
+    static float[] requested(Context context) {
+        Bundle settings = context.getContentResolver().call(settingsUri(context), "read", null, null);
+        return settings.getFloatArray("options");
+    }
+
+    static void store(Context context, Option option, float value) {
+        Bundle setting = new Bundle();
+        setting.putFloat("value", value);
+        context.getContentResolver().call(settingsUri(context), "write", option.name(), setting);
+    }
+
+    private static Uri settingsUri(Context context) {
+        return Uri.parse("content://" + context.getPackageName() + ".game-options");
+    }
+
+    static float[] readPreferences(SharedPreferences preferences) {
+        float[] values = emptyOptions();
+        Map<String, ?> stored = preferences.getAll();
+        for (Option option : OPTIONS) {
+            if (stored.get(option.name()) instanceof Float value) values[option.ordinal()] = value;
+        }
+        return values;
+    }
+
+    static void writePreference(SharedPreferences preferences, Option option, float value) {
+        SharedPreferences.Editor edit = preferences.edit();
+        if (Float.isFinite(value)) edit.putFloat(option.name(), value);
+        else edit.remove(option.name());
+        if (option == Option.PRESET && Float.isFinite(value)) {
             for (Option override : PRESET_OPTIONS) {
                 edit.remove(override.name());
             }

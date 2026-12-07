@@ -52,6 +52,17 @@
     <string name="game_vsync">Sincronização vertical</string>
     <string name="game_fsr">Upscaling (FSR)</string>
     <string name="game_frame_generation">Geração de quadros</string>
+    <string name="game_frame_generation_help">O jogo usa quadros intermediários quando a tela tem margem, mantendo a taxa de quadros do jogo.</string>
+    <string name="launcher_settings">Configurações</string>
+    <string name="launcher_settings_back_button" translatable="false">‹  %1$s</string>
+    <string name="launcher_graphics">Gráficos</string>
+    <string name="launcher_graphics_resolution">Resolução interna</string>
+    <string name="launcher_graphics_resolution_value" translatable="false">%1$d × %2$d (%3$s)</string>
+    <string name="launcher_graphics_capabilities">As opções gráficas são aplicadas ao iniciar o jogo, conforme o suporte do renderizador e do aparelho.</string>
+    <string name="launcher_graphics_default">Padrão</string>
+    <string name="launcher_graphics_off">Desligado</string>
+    <string name="launcher_graphics_on">Ligado</string>
+    <string name="game_renderer_gles_status">Renderizador · OpenGL ES</string>
     <string name="game_cap30">Limitar a 30 FPS</string>
     <string name="game_show_fps">Mostrar FPS</string>
     <string name="game_volume">Volume</string>

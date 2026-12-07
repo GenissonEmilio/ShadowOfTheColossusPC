@@ -1,6 +1,7 @@
 #include "runtime/ps2_android_runtime.h"
 #include "android_pad_input.h"
 #include "runtime/achievement_recomp.h"
+#include "runtime/achievements.h"
 #include "runtime/android_state_identity.h"
 #include "runtime/desktop_video.h"
 #include "runtime/host_menu.h"
@@ -390,6 +391,13 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_genisson_sotc_NativeGameActivity_nativeSetAchievementSession(JNIEnv *env, jclass, jstring session)
 {
     ps2x::achievements::setAndroidExternalSession(javaString(env, session));
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_genisson_sotc_NativeGameActivity_nativeAchievementToast(JNIEnv *env, jclass)
+{
+    const char *badge = ps2x::achievements::androidToast();
+    return badge ? env->NewStringUTF(badge) : nullptr;
 }
 
 extern "C" JNIEXPORT void JNICALL

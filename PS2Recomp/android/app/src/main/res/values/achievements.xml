@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="achievement_title">Conquistas</string>
+    <string name="achievement_summary">%1$d de %2$d desbloqueadas</string>
+    <string name="achievement_rarity_points">%1$s · %2$d pts</string>
+    <string name="achievement_locked">Bloqueada</string>
+    <string name="achievement_unlocked_on">Desbloqueada em %1$s</string>
+    <string name="achievement_unlocked_notice">Conquista desbloqueada</string>
+    <string name="achievement_unavailable">Não foi possível carregar o catálogo de conquistas.</string>
+    <string name="achievement_common">Comum</string>
+    <string name="achievement_uncommon">Incomum</string>
+    <string name="achievement_rare">Rara</string>
+    <string name="achievement_legendary">Lendária</string>
+</resources>

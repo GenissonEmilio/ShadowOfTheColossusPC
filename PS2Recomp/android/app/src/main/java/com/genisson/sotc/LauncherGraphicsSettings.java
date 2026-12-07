@@ -1,0 +1,378 @@
+package com.genisson.sotc;
+
+import static com.genisson.sotc.GameOptions.Option.*;
+import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Insets;
+import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.os.Build;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.function.IntConsumer;
+import java.util.function.IntSupplier;
+
+final class LauncherGraphicsSettings {
+    private final Activity activity;
+    private final Context labels;
+    private final ArrayDeque<Page> pages = new ArrayDeque<>();
+    private Dialog dialog;
+    private FrameLayout body;
+    private TextView heading;
+    private LinearLayout rows;
+    private float[] requested;
+
+    private record Page(int title, ScrollView scroll, List<Runnable> refresh) {}
+
+    LauncherGraphicsSettings(Activity activity, Context labels) {
+        this.activity = activity;
+        this.labels = labels;
+    }
+
+    void showSettings() {
+        requested = GameOptions.requested(activity);
+        dialog = new Dialog(activity, android.R.style.Theme_Material_NoActionBar);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout root = vertical();
+        root.setBackgroundColor(LauncherScreen.BACKGROUND);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+            }
+            return insets;
+        });
+
+        LinearLayout header = new LinearLayout(activity);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(20), dp(12), dp(20), dp(12));
+        root.addView(header, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+        Button back = action(text(R.string.game_menu_back), false);
+        back.setText(text(R.string.launcher_settings_back_button, text(R.string.game_menu_back)));
+        back.setContentDescription(text(R.string.game_menu_back));
+        back.setOnClickListener(view -> goBack());
+        header.addView(back, new LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
+
+        heading = label("", 25, LauncherScreen.CREAM);
+        heading.setGravity(Gravity.CENTER);
+        heading.setTypeface(Typeface.create("serif", Typeface.NORMAL));
+        heading.setAccessibilityHeading(true);
+        heading.setPadding(dp(10), 0, dp(10), 0);
+        header.addView(heading, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+
+        ImageView sigil = new ImageView(activity);
+        sigil.setImageResource(R.drawable.ic_launcher_sigil);
+        sigil.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        header.addView(sigil, new LinearLayout.LayoutParams(dp(40), dp(40)));
+
+        View divider = new View(activity);
+        divider.setBackgroundColor(0xff554633);
+        root.addView(divider, new LinearLayout.LayoutParams(MATCH_PARENT, dp(1)));
+
+        body = new FrameLayout(activity);
+        root.addView(body, new LinearLayout.LayoutParams(MATCH_PARENT, 0, 1));
+        dialog.setContentView(root);
+        dialog.setOnKeyListener((window, key, event) -> {
+            if (key != KeyEvent.KEYCODE_BACK) return false;
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) goBack();
+            return true;
+        });
+        if (Build.VERSION.SDK_INT >= 33) {
+            dialog.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::goBack);
+        }
+        Window window = dialog.getWindow();
+        window.setBackgroundDrawable(new ColorDrawable(LauncherScreen.BACKGROUND));
+        if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false);
+        dialog.show();
+        window.setLayout(MATCH_PARENT, MATCH_PARENT);
+        pushPage(R.string.launcher_settings, this::buildGraphics);
+    }
+
+    private void pushPage(int title, Runnable build) {
+        ScrollView scroll = new ScrollView(activity);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        LinearLayout frame = vertical();
+        frame.setGravity(Gravity.CENTER_HORIZONTAL);
+        int width = activity.getResources().getConfiguration().screenWidthDp;
+        int margin = width < 340 ? 14 : 20;
+        frame.setPadding(dp(margin), dp(16), dp(margin), dp(24));
+        scroll.addView(frame, new ScrollView.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        rows = vertical();
+        frame.addView(rows, new LinearLayout.LayoutParams(width > 980 ? dp(940) : MATCH_PARENT, WRAP_CONTENT));
+        Page page = new Page(title, scroll, new ArrayList<>());
+        pages.addLast(page);
+        build.run();
+        page.refresh().forEach(Runnable::run);
+        displayPage(page);
+    }
+
+    private void displayPage(Page page) {
+        body.removeAllViews();
+        body.addView(page.scroll(), new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
+        heading.setText(text(page.title()));
+    }
+
+    private void goBack() {
+        if (pages.size() <= 1) {
+            dialog.dismiss();
+            return;
+        }
+        pages.removeLast();
+        displayPage(pages.getLast());
+    }
+
+    private void buildGraphics() {
+        LinearLayout page = rows;
+        rows = panel();
+        add(page, rows, 0);
+        note(R.string.launcher_graphics, true);
+        note(R.string.game_renderer_gles_status, false);
+
+        boolean wide = activity.getResources().getConfiguration().screenWidthDp >= 700;
+        LinearLayout groups = new LinearLayout(activity);
+        groups.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        add(page, groups, 14);
+
+        rows = panel();
+        addGroup(groups, rows, wide, false);
+        note(R.string.game_quality, true);
+        String[] profiles = strings(R.array.game_profiles);
+        optionChoice(R.string.game_preset, PRESET, Arrays.copyOf(profiles, profiles.length - 1));
+        resolution();
+        optionToggle(R.string.game_fxaa, ANTI_ALIASING);
+        optionChoice(R.string.game_texture_filter, TEXTURE_FILTER, strings(R.array.game_filters));
+        optionChoice(R.string.game_model_detail, MODEL_DETAIL, strings(R.array.game_model_levels));
+        optionChoice(R.string.game_effect_detail, EFFECT_DETAIL, strings(R.array.game_effect_levels));
+        Button effects = row(text(R.string.game_effects), false);
+        effects.setOnClickListener(view -> pushPage(R.string.game_effects, this::buildEffects));
+
+        rows = panel();
+        addGroup(groups, rows, wide, true);
+        note(R.string.game_av, true);
+        optionToggle(R.string.game_vsync, VSYNC);
+        optionToggle(R.string.game_cap30, CAP_30);
+        optionToggle(R.string.game_fsr, UPSCALE_FSR);
+        optionToggle(R.string.game_frame_generation, FRAME_GENERATION);
+        note(R.string.game_frame_generation_help, false);
+        optionToggle(R.string.game_show_fps, SHOW_FPS);
+        String[] volumeLevels = new String[11];
+        for (int i = 0; i < volumeLevels.length; ++i) volumeLevels[i] = text(R.string.game_percent, i * 10);
+        optionChoice(R.string.game_volume, VOLUME, volumeLevels);
+        rows = page;
+        note(R.string.launcher_graphics_capabilities, false);
+    }
+
+    private void buildEffects() {
+        LinearLayout page = rows;
+        rows = panel();
+        add(page, rows, 0);
+        for (GameOptions.Effect effect : GameOptions.EFFECTS) {
+            if (effect.toggle()) optionToggle(effect.label(), effect.option());
+            else optionSlider(effect);
+        }
+    }
+
+    private void optionSlider(GameOptions.Effect effect) {
+        Button button = row("", false);
+        refresh(() -> {
+            float value = requested[effect.option().ordinal()];
+            String amount = Float.isFinite(value) ? effect.amount(labels, value) : text(R.string.launcher_graphics_default);
+            button.setText(text(R.string.game_option_value, text(effect.label()), amount));
+        });
+        button.setOnClickListener(view -> pushPage(effect.label(), () -> buildEffectSlider(effect)));
+    }
+
+    private void buildEffectSlider(GameOptions.Effect effect) {
+        LinearLayout page = rows;
+        rows = panel();
+        add(page, rows, 0);
+        TextView value = label("", 22, LauncherScreen.GOLD);
+        value.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(rows, value, 0);
+        SeekBar slider = new SeekBar(activity);
+        ColorStateList accent = ColorStateList.valueOf(LauncherScreen.GOLD);
+        slider.setProgressTintList(accent);
+        slider.setThumbTintList(accent);
+        slider.setProgressBackgroundTintList(ColorStateList.valueOf(0xff554633));
+        slider.setContentDescription(text(effect.label()));
+        slider.setMax(Math.round((effect.max() - effect.min()) / effect.step()));
+        float current = requested[effect.option().ordinal()];
+        float initial = Float.isFinite(current) ? current : effect.initial();
+        slider.setProgress(Math.round((initial - effect.min()) / effect.step()));
+        value.setText(effect.amount(labels, effectValue(effect, slider.getProgress())));
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                value.setText(effect.amount(labels, effectValue(effect, progress)));
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        add(rows, slider, 8);
+        Button apply = row(text(android.R.string.ok), true);
+        apply.setOnClickListener(view -> {
+            store(effect.option(), effectValue(effect, slider.getProgress()));
+            goBack();
+        });
+        Button defaults = row(text(R.string.launcher_graphics_default), false);
+        defaults.setOnClickListener(view -> {
+            store(effect.option(), Float.NaN);
+            goBack();
+        });
+    }
+
+    private static float effectValue(GameOptions.Effect effect, int progress) {
+        return effect.min() + effect.step() * progress;
+    }
+
+    private void resolution() {
+        String[] choices = new String[8];
+        for (int i = 0; i < choices.length; ++i) {
+            float scale = (i + 1) * .5f;
+            choices[i] = text(R.string.launcher_graphics_resolution_value, Math.round(512 * scale),
+                    Math.round(448 * scale), text(R.string.game_times, scale));
+        }
+        withDefault(R.string.launcher_graphics_resolution, choices, () -> {
+            float scale = requested[RENDER_SCALE.ordinal()];
+            return Float.isFinite(scale) ? Math.round(scale * 2) : 0;
+        }, index -> store(RENDER_SCALE, index == 0 ? Float.NaN : index * .5f));
+    }
+
+    private void optionToggle(int title, GameOptions.Option option) {
+        optionChoice(title, option, new String[] {text(R.string.launcher_graphics_off), text(R.string.launcher_graphics_on)});
+    }
+
+    private void optionChoice(int title, GameOptions.Option option, String[] choices) {
+        withDefault(title, choices, () -> {
+            float value = requested[option.ordinal()];
+            return Float.isFinite(value) ? 1 + Math.round(value) : 0;
+        }, index -> store(option, index == 0 ? Float.NaN : index - 1));
+    }
+
+    private void store(GameOptions.Option option, float value) {
+        GameOptions.store(activity, option, value);
+        requested = GameOptions.requested(activity);
+        refreshVisiblePages();
+    }
+
+    private void refresh(Runnable label) {
+        pages.getLast().refresh().add(label);
+    }
+
+    private void refreshVisiblePages() {
+        for (Page page : pages) page.refresh().forEach(Runnable::run);
+    }
+
+    private void withDefault(int title, String[] items, IntSupplier selected, IntConsumer change) {
+        String[] choices = new String[items.length + 1];
+        choices[0] = text(R.string.launcher_graphics_default);
+        System.arraycopy(items, 0, choices, 1, items.length);
+        Button button = row("", false);
+        refresh(() -> button.setText(text(R.string.game_option_value, text(title),
+                choices[Math.max(0, Math.min(choices.length - 1, selected.getAsInt()))])));
+        button.setOnClickListener(view -> pushPage(title, () -> {
+            LinearLayout page = rows;
+            rows = panel();
+            add(page, rows, 0);
+            int current = selected.getAsInt();
+            for (int i = 0; i < choices.length; ++i) {
+                int index = i;
+                Button answer = row(choices[i], current == i);
+                answer.setSelected(current == i);
+                answer.setOnClickListener(item -> {
+                    change.accept(index);
+                    goBack();
+                });
+            }
+        }));
+    }
+
+    private Button row(String title, boolean highlighted) {
+        Button button = action(title, highlighted);
+        add(rows, button, 8);
+        return button;
+    }
+
+    private Button action(String title, boolean highlighted) {
+        Button button = LauncherScreen.action(activity, title, 0);
+        select(button, highlighted);
+        return button;
+    }
+
+    private static void select(Button button, boolean highlighted) {
+        button.setSelected(highlighted);
+        LauncherScreen.styleAction(button, highlighted);
+    }
+
+    private void addGroup(LinearLayout groups, LinearLayout group, boolean wide, boolean second) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                wide ? 0 : MATCH_PARENT, WRAP_CONTENT, wide ? 1 : 0);
+        if (second) {
+            if (wide) params.setMarginStart(dp(14));
+            else params.topMargin = dp(14);
+        }
+        groups.addView(group, params);
+    }
+
+    private LinearLayout panel() {
+        LinearLayout panel = vertical();
+        panel.setBackground(LauncherScreen.panel(activity));
+        panel.setPadding(dp(16), dp(12), dp(16), dp(16));
+        return panel;
+    }
+
+    private LinearLayout vertical() {
+        LinearLayout layout = new LinearLayout(activity);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+
+    private void add(LinearLayout parent, View view, int margin) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+        params.topMargin = dp(margin);
+        parent.addView(view, params);
+    }
+
+    private TextView label(String text, int size, int color) {
+        TextView view = new TextView(activity);
+        view.setText(text);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        return view;
+    }
+
+    private TextView note(int resource, boolean heading) {
+        TextView view = label(text(resource), heading ? 17 : 14, heading ? LauncherScreen.GOLD : LauncherScreen.MUTED);
+        if (heading) {
+            view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            view.setAccessibilityHeading(true);
+        }
+        add(rows, view, heading ? 0 : 8);
+        return view;
+    }
+
+    private int dp(int value) { return LauncherScreen.dp(activity, value); }
+    private String[] strings(int resource) { return labels.getResources().getStringArray(resource); }
+    private String text(int resource, Object... args) { return labels.getString(resource, args); }
+}

@@ -104,6 +104,8 @@ public final class MainActivity extends Activity {
                 .setMessage(localized.getText(R.string.launcher_touch_help))
                 .setPositiveButton(localized.getText(R.string.launcher_ok), null).show());
         launcher.languageButton.setOnClickListener(view -> chooseLanguage());
+        launcher.settingsButton.setOnClickListener(view -> new LauncherGraphicsSettings(this, localized).showSettings());
+        launcher.achievementsButton.setOnClickListener(view -> AchievementPanel.show(this, localized));
         setContentView(launcher);
         applyLanguage();
         refresh();
