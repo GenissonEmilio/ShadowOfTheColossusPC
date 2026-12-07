@@ -8,6 +8,7 @@ import sys
 LANGUAGES = {"pt": "Português", "en": "English", "es": "Español", "ja": "日本語"}
 DEFAULT_LANGUAGE = "en"
 PROMPTS = ("auto", "playstation", "xbox", "keyboard")
+GRAPHICS_APIS = ("auto", "opengl", "vulkan")
 PAL_RENDERERS = ("auto", "native", "gs")
 active = DEFAULT_LANGUAGE
 PREFERENCES = "launcher-preferences.json"
@@ -28,9 +29,11 @@ def preferences(directory):
     language = config.get("language")
     prompts = config.get("button_prompts")
     campaign = config.get("campaign_languages")
+    graphics_api = config.get("graphics_api")
     pal_renderer = config.get("pal_renderer")
     return {"language": language if isinstance(language, str) and language in LANGUAGES else DEFAULT_LANGUAGE,
             "campaign_languages": campaign if isinstance(campaign, dict) else {},
+            "graphics_api": graphics_api if graphics_api in GRAPHICS_APIS else GRAPHICS_APIS[0],
             "pal_renderer": pal_renderer if pal_renderer in PAL_RENDERERS else PAL_RENDERERS[0],
             "button_prompts": prompts if prompts in PROMPTS else PROMPTS[0],
             "infinite_health": config.get("infinite_health") is True,

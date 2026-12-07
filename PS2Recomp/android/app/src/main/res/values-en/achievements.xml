@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="achievement_title">Achievements</string>
+    <string name="achievement_summary">%1$d of %2$d unlocked</string>
+    <string name="achievement_rarity_points">%1$s · %2$d pts</string>
+    <string name="achievement_locked">Locked</string>
+    <string name="achievement_unlocked_on">Unlocked on %1$s</string>
+    <string name="achievement_unlocked_notice">Achievement unlocked</string>
+    <string name="achievement_unavailable">Could not load the achievement catalog.</string>
+    <string name="achievement_common">Common</string>
+    <string name="achievement_uncommon">Uncommon</string>
+    <string name="achievement_rare">Rare</string>
+    <string name="achievement_legendary">Legendary</string>
+</resources>

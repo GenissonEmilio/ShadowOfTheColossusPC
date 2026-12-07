@@ -26,7 +26,8 @@ final class GameMenu {
 
     private enum Page {
         HOME(R.string.game_options), QUALITY(R.string.game_quality), EFFECTS(R.string.game_effects),
-        AV(R.string.game_av), CONTROLS(R.string.game_controls), STATES(R.string.game_states);
+        AV(R.string.game_av), CONTROLS(R.string.game_controls), STATES(R.string.game_states),
+        ACHIEVEMENTS(R.string.achievement_title);
 
         final int title;
         Page(int title) { this.title = title; }
@@ -66,6 +67,8 @@ final class GameMenu {
     boolean isShowing() {
         return dialog != null && dialog.isShowing();
     }
+
+    Context labels() { return labels; }
 
     void setLaunchLanguage(String language) {
         launchLanguage = language;
@@ -141,12 +144,14 @@ final class GameMenu {
                 button(R.string.game_av, () -> showPage(Page.AV));
                 button(R.string.game_controls, () -> showPage(Page.CONTROLS));
                 button(R.string.game_states, () -> showPage(Page.STATES));
+                button(R.string.achievement_title, () -> showPage(Page.ACHIEVEMENTS));
                 button(R.string.game_exit, this::confirmExit);
                 break;
             case CONTROLS:
                 buildControls();
                 break;
             case QUALITY: {
+                showRenderer();
                 float[] values = rendererValues();
                 if (values != null) buildQuality(values);
                 break;
@@ -161,6 +166,9 @@ final class GameMenu {
                 break;
             case STATES:
                 buildStates();
+                break;
+            case ACHIEVEMENTS:
+                AchievementPanel.populate(labels, content);
                 break;
         }
     }
@@ -179,6 +187,18 @@ final class GameMenu {
         return values;
     }
 
+    private void showRenderer() {
+        int active = activity.activeRenderer();
+        if (active == GraphicsRenderer.AUTOMATIC) return;
+        TextView current = new TextView(activity);
+        current.setText(text(R.string.game_renderer_active,
+                text(active == GraphicsRenderer.VULKAN ? R.string.game_renderer_vulkan : R.string.game_renderer_gles)));
+        content.addView(current);
+        if (activity.requestedRenderer() == GraphicsRenderer.VULKAN && active == GraphicsRenderer.OPENGL_ES) {
+            note(R.string.game_renderer_vulkan_fallback);
+        }
+    }
+
     private void buildQuality(float[] values) {
         String[] profiles = strings(R.array.game_profiles);
         presetButton = choice(R.string.game_preset, profiles, () -> selectedPreset(profiles), profiles.length - 1, index -> {
@@ -187,7 +207,7 @@ final class GameMenu {
         });
         optionSlider(R.string.game_scale, R.string.game_times, values, RENDER_SCALE, .5f, 4f, .5f);
         int capabilities = options.capabilities();
-        optionalToggle(R.string.game_fxaa, values, ANTI_ALIASING, capabilities, GameOptions.FXAA);
+        optionalToggle(R.string.game_fxaa, values, ANTI_ALIASING, capabilities);
         String[] filters = strings(R.array.game_filters);
         int count = Math.max(3, Math.min(filters.length, (capabilities >> GameOptions.TEXTURE_LIMIT_SHIFT) + 1));
         optionChoice(R.string.game_texture_filter, values, TEXTURE_FILTER, Arrays.copyOf(filters, count));
@@ -197,21 +217,14 @@ final class GameMenu {
     }
 
     private void buildEffects(float[] values) {
-        optionToggle(R.string.game_bloom, values, BLOOM);
-        optionSlider(R.string.game_bloom_strength, R.string.game_times, values, BLOOM_STRENGTH, 0, 2, .02f);
-        optionSlider(R.string.game_bloom_rounds, 0, values, BLOOM_ROUNDS, 1, 6, 1);
-        optionSlider(R.string.game_bloom_spread, R.string.game_times, values, BLOOM_SPREAD, 0, 4, .1f);
-        optionToggle(R.string.game_vertex_fog, values, VERTEX_FOG);
-        optionSlider(R.string.game_fog_amount, R.string.game_times, values, FOG_AMOUNT, 0, 2, .05f);
-        optionToggle(R.string.game_depth_fog, values, DEPTH_FOG);
-        optionToggle(R.string.game_glow, values, GLOW);
-        optionToggle(R.string.game_dof, values, DEPTH_OF_FIELD);
-        optionToggle(R.string.game_shadows, values, SHADOWS);
-        optionToggle(R.string.game_particles, values, PARTICLES);
-        optionToggle(R.string.game_screen_blur, values, SCREEN_BLUR);
-        optionToggle(R.string.game_feedback, values, FEEDBACK);
-        optionToggle(R.string.game_reflections, values, REFLECTIONS);
-        optionToggle(R.string.game_refraction, values, REFRACTION);
+        for (GameOptions.Effect effect : GameOptions.EFFECTS) {
+            if (effect.toggle()) {
+                optionToggle(effect.label(), values, effect.option());
+            } else {
+                optionSlider(effect.label(), effect.unit(), values, effect.option(),
+                        effect.min(), effect.max(), effect.step());
+            }
+        }
     }
 
     private void buildAudioVideo() {
@@ -228,10 +241,10 @@ final class GameMenu {
                 setWide(index == 0);
             });
             int capabilities = options.capabilities();
-            optionToggle(R.string.game_vsync, values, VSYNC);
-            optionalToggle(R.string.game_fsr, values, UPSCALE_FSR, capabilities, GameOptions.FSR);
-            optionalToggle(R.string.game_frame_generation, values, FRAME_GENERATION, capabilities,
-                    GameOptions.FRAME_GENERATION);
+            optionalToggle(R.string.game_vsync, values, VSYNC, capabilities);
+            optionalToggle(R.string.game_fsr, values, UPSCALE_FSR, capabilities);
+            optionalToggle(R.string.game_frame_generation, values, FRAME_GENERATION, capabilities);
+            if (options.available(FRAME_GENERATION, capabilities)) note(R.string.game_frame_generation_help);
             optionToggle(R.string.game_cap30, values, CAP_30);
             optionToggle(R.string.game_show_fps, values, SHOW_FPS);
             slider(R.string.game_volume, R.string.game_percent, values[VOLUME.ordinal()] / 10,
@@ -335,8 +348,8 @@ final class GameMenu {
         toggle(name, values[option.ordinal()] != 0, true, value -> options.set(option, value ? 1 : 0));
     }
 
-    private void optionalToggle(int name, float[] values, GameOptions.Option option, int capabilities, int capability) {
-        boolean available = (capabilities & capability) != 0;
+    private void optionalToggle(int name, float[] values, GameOptions.Option option, int capabilities) {
+        boolean available = options.available(option, capabilities);
         toggle(name, available && values[option.ordinal()] != 0, available,
                 value -> setOption(option, value ? 1 : 0));
         if (!available) note(R.string.game_graphics_unavailable);

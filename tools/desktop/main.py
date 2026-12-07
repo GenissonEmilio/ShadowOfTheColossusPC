@@ -27,7 +27,7 @@ import threading
 from model import Library, SAVE_STATES_AVAILABLE, VERSION, assets_directory, atomic_json, program_directory
 from graphics import GRAPHICS_PROFILES, LEGACY_PROFILES, MENU_LANGUAGES, Graphics, WINDOW_RESOLUTIONS
 from gamepad import Gamepad
-from language import LANGUAGES, PAL_RENDERERS, PREFERENCES, PROMPTS, activate, preferences, translate as tr
+from language import GRAPHICS_APIS, LANGUAGES, PAL_RENDERERS, PREFERENCES, PROMPTS, activate, preferences, translate as tr
 from launcher_audio import LauncherAudio
 from pipeline import CompilationError, PreparationProgress
 from texture_mods import TextureMods
@@ -958,12 +958,22 @@ class Launcher:
         page.pack_start(label(tr("Escolha como jogar. As mudanças serão usadas na próxima abertura do jogo."),"muted",wrap=True),False,False,0)
         panel = box(spacing=16,classes=("panel","graphics-panel"))
         panel.pack_start(label(tr("Tela e proporção"), "panel-title"),False,False,0)
+        api_row = box(spacing=6)
+        api_row.pack_start(label(tr("API gráfica"), "muted"), False, False, 0)
+        self.graphics_api = style(Gtk.ComboBoxText(), "graphics-select")
+        for mode, name in zip(GRAPHICS_APIS, (tr("Automático"), "OpenGL", tr("Vulkan · experimental"))):
+            self.graphics_api.append(mode, name)
+        self.graphics_api.connect("changed", self.save_renderer, "graphics_api", GRAPHICS_APIS)
+        api_row.pack_start(self.graphics_api, False, False, 0)
+        api_row.pack_start(label(tr("Vulkan está em desenvolvimento. Nesta versão, o jogo usa OpenGL."),
+                                 "muted", wrap=True), False, False, 0)
+        panel.pack_start(api_row, False, False, 0)
         self.pal_renderer_row = box(spacing=6)
         self.pal_renderer_row.pack_start(label(tr("Renderizador PAL"), "muted"), False, False, 0)
         self.pal_renderer = style(Gtk.ComboBoxText(), "graphics-select")
         for mode, name in zip(PAL_RENDERERS, ("Automático", "Nativo · experimental", "GS · compatibilidade")):
             self.pal_renderer.append(mode, tr(name))
-        self.pal_renderer.connect("changed", self.save_pal_renderer)
+        self.pal_renderer.connect("changed", self.save_renderer, "pal_renderer", PAL_RENDERERS)
         self.pal_renderer_row.pack_start(self.pal_renderer, False, False, 0)
         self.pal_renderer_row.show_all()
         self.pal_renderer_row.set_no_show_all(True)
@@ -1048,13 +1058,13 @@ class Launcher:
         except OSError as exc:
             self.error(tr("Não foi possível salvar a imagem"),str(exc))
 
-    def save_pal_renderer(self, combo):
-        if self.busy or self.process or getattr(self, "syncing_display", False) or not self.library.is_pal:
+    def save_renderer(self, combo, key, modes):
+        if self.busy or self.process or getattr(self, "syncing_display", False):
             return
         selected = combo.get_active_id()
-        if selected not in PAL_RENDERERS:
+        if selected not in modes:
             return
-        values = {**preferences(self.library.directory), "pal_renderer": selected}
+        values = {**preferences(self.library.directory), key: selected}
         try:
             atomic_json(self.library.directory / PREFERENCES, values)
         except OSError as exc:
@@ -1078,10 +1088,12 @@ class Launcher:
         window, fsr = self.graphics.upscaling()
         self.syncing_display = True
         try:
+            selected_preferences = preferences(self.library.directory)
+            self.graphics_api.set_active_id(selected_preferences["graphics_api"])
             pal = self.library.is_pal
             self.pal_renderer_row.set_visible(pal)
             if pal:
-                self.pal_renderer.set_active_id(preferences(self.library.directory)["pal_renderer"])
+                self.pal_renderer.set_active_id(selected_preferences["pal_renderer"])
             widescreen = "Widescreen 16:9 · indisponível no PAL" if pal else "Widescreen 16:9 · câmera ampliada"
             self.aspect.get_model()[WIDESCREEN_MODE] = [tr(widescreen), not pal]
             self.fullscreen.set_active(int(fullscreen))

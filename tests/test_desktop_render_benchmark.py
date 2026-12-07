@@ -1,0 +1,76 @@
+import csv
+from pathlib import Path
+import tempfile
+import unittest
+
+from tools import desktop_render_benchmark as benchmark
+
+
+class DesktopRendererBenchmarkTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.run_directory = Path(temporary.name)
+        self.trace_path = self.run_directory / "presentation.csv"
+
+    def write_trace(self, renderer="opengl", skip=None, gs_at=None):
+        counts = dict(host=0, real=0, generated=0, repeated=0)
+        with self.trace_path.open("w", newline="", encoding="ascii") as stream:
+            writer = csv.DictWriter(stream, fieldnames=benchmark.TRACE_COLUMNS)
+            writer.writeheader()
+            for index in range(125):
+                counts["host"] += 1
+                kind = "repeated" if 63 <= index <= 68 else "real"
+                counts[kind] += 1
+                if index != skip:
+                    writer.writerow(dict(renderer=renderer, time_us=index * 10_000, vblank=index,
+                                         submissions=index, native=int(index != gs_at), **counts))
+
+    def test_distinguishes_real_presentation_and_simulation_rates(self):
+        self.write_trace()
+        rows = benchmark.read_trace(self.trace_path, "opengl")
+        measured = benchmark.region_metrics(rows, 1, 124, 100)
+        self.assertEqual(measured["presented_fps"], 100)
+        self.assertEqual(measured["game_submissions_fps"], 100)
+        self.assertAlmostEqual(measured["real_fps"] + measured["repeated_fps"], 100)
+        self.assertEqual(measured["generated_fps"], 0)
+        self.assertEqual(measured["real_gap_p95_ms"], 10)
+        self.assertEqual(measured["real_gap_p99_ms"], 10)
+        self.assertEqual(measured["real_gap_max_ms"], 70)
+        self.assertEqual(measured["real_gaps_over_50_ms"], 1)
+
+    def test_rejects_missing_sample_and_backend_fallback(self):
+        self.write_trace(skip=30)
+        with self.assertRaisesRegex(ValueError, "Missing or non-monotonic"):
+            benchmark.read_trace(self.trace_path, "opengl")
+        log = "[sotc] GAMECORE entered\n[graphics] active=opengl\n[run] exiting loop\n"
+        (self.run_directory / "last-game.log").write_text(log, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Hidden direct Vulkan presentation did not activate"):
+            benchmark.summarize_run(self.run_directory, {}, "vulkan", "GPU", "SCUS-97472")
+
+    def test_compares_only_matched_native_scenes(self):
+        scene = {"name": "motion", "begin": {"entry": 2}, "end": {"entry": 2, "event": "released"}}
+        route = {"required_pressed": [2], "regions": [scene], "expected_guest_hz": 59.94}
+        common = ("[sotc] GAMECORE entered\n"
+                  "[input] entry 2 pressed at frame 1 vblank 1\n"
+                  "[stats] guestHz=59.94\n"
+                  "[input] entry 2 released at frame 123 vblank 124\n"
+                  "[run] exiting loop\n")
+        self.write_trace(gs_at=50)
+        log = self.run_directory / "last-game.log"
+        log.write_text(common + "[graphics] active=opengl\nINFO:   > Renderer: Test GPU\n", encoding="utf-8")
+        opengl = benchmark.summarize_run(self.run_directory, route, "opengl", "Test GPU", "SCUS-97472")
+        self.write_trace(renderer="vulkan")
+        log.write_text(common + "[graphics] active=vulkan mode=direct scope=native present=fifo hidden=1\n"
+                                "[vulkan] geometry prototype on Test GPU (vendor=0x10de)\n", encoding="utf-8")
+        vulkan = benchmark.summarize_run(self.run_directory, route, "vulkan", "Test GPU", "SCUS-97472")
+        matrix = benchmark.matrix_metrics([opengl, vulkan], route)["motion"]
+        self.assertIn("includes GS pictures", matrix["comparison_issue"])
+        self.assertNotIn("vulkan_minus_opengl", matrix)
+        opengl["regions"]["motion"]["native_real_presentations"] += 1
+        matrix = benchmark.matrix_metrics([opengl, vulkan], route)["motion"]
+        self.assertEqual(matrix["vulkan_minus_opengl"]["real_fps"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

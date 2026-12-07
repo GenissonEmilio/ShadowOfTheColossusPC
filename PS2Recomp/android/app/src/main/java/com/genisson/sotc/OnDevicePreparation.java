@@ -577,8 +577,12 @@ final class OnDevicePreparation {
                 "-L" + api, "-L" + abi, "-L" + lib, "-lps2_runtime", "-lps2_iop", "-lraylib",
                 "-lavcodec", "-lswscale", "-lavutil", "-Bstatic", "-lc++", "-lunwind", "-latomic", "-Bdynamic",
                 lib.resolve("libclang_rt.builtins-aarch64-android.a").toString(),
-                "-landroid", "-lEGL", "-lGLESv2", "-lGLESv3", "-lOpenSLES", "-llog", "-ldl", "-lm", "-lz", "-lc",
-                "--end-group", api.resolve("crtend_so.o").toString()));
+                "-landroid", "-lEGL", "-lGLESv2", "-lGLESv3", "-lOpenSLES", "-llog", "-ldl", "-lm", "-lz", "-lc"));
+        // Older kits lack the stub. Builds without Vulkan keep the same runtime dependencies.
+        if (Files.isRegularFile(api.resolve("libvulkan.so"))) {
+            args.addAll(Arrays.asList("--as-needed", "-lvulkan", "--no-as-needed"));
+        }
+        args.addAll(Arrays.asList("--end-group", api.resolve("crtend_so.o").toString()));
         Path response = stage.resolve("link.rsp");
         StringBuilder text = new StringBuilder();
         for (String argument : args) text.append('"').append(argument).append("\"\n");

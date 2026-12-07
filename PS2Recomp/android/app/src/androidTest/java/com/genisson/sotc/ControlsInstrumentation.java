@@ -52,6 +52,14 @@ public final class ControlsInstrumentation extends Instrumentation {
             });
             onMain(() -> LauncherLanguageInstrumentation.verify(launched));
             tests++;
+            onMain(() -> AchievementInstrumentation.verify(launched));
+            tests++;
+            GameOptionsInstrumentation.verify(getTargetContext());
+            tests++;
+            if (Boolean.parseBoolean(arguments.getString("launcherSettings"))) {
+                LauncherSettingsInstrumentation.verify(this, launched);
+                tests++;
+            }
             if (BuildConfig.ON_DEVICE_PREPARATION) {
                 OnDevicePreparationInstrumentation.verify(getTargetContext());
                 tests++;

@@ -25,6 +25,13 @@
 #ifdef PS2X_DESKTOP_VIDEO
 #include "desktop_frame_pacing.h"
 #include "rlgl.h"
+#if !defined(__ANDROID__)
+#include "desktop_benchmark.h"
+#include <optional>
+#if defined(PS2X_HAVE_VULKAN)
+#include "desktop_vulkan_output.h"
+#endif
+#endif
 #endif
 #include "runtime/gs/gs_direct_frame.h"
 #include "ps2_log.h"
@@ -484,10 +491,16 @@ static double frameGapPercentileMs(const std::vector<double> &sortedGaps, size_t
 #if !defined(__ANDROID__)
 static GLFWwindow *g_nativeGlContext = nullptr;
 static GLFWwindow *g_nativeUnsharedGlContext = nullptr;
+#if defined(PS2X_HAVE_VULKAN)
+static std::unique_ptr<native_renderer::vulkan::DesktopVulkanOutput> g_desktopVulkanOutput;
+#endif
 
 static void shutdownNativeDesktopGl()
 {
     native_renderer::shutdownGl();
+#if defined(PS2X_HAVE_VULKAN)
+    g_desktopVulkanOutput.reset();
+#endif
     if (g_nativeGlContext)
         glfwDestroyWindow(std::exchange(g_nativeGlContext, nullptr));
     if (g_nativeUnsharedGlContext)
@@ -652,6 +665,16 @@ static bool UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
         return true;
     }
     g_directFrame.id = 0;
+
+#if defined(__ANDROID__) && defined(PS2X_HAVE_VULKAN)
+    if (ps2x::android::presentVulkanFallbackFrame(s_scratch, width, height))
+    {
+        outWidth = width;
+        outHeight = height;
+        s_hasUploadedFrame = true;
+        return true;
+    }
+#endif
 
 #ifdef PS2X_DESKTOP_VIDEO
     const bool packed = width && height && width <= FB_WIDTH && height <= FB_HEIGHT &&
@@ -1273,7 +1296,47 @@ bool PS2Runtime::initialize(const char *title)
         desktop_input::initialize();
 #ifdef PS2X_DESKTOP_VIDEO
         desktop_video::setWindowResolution(hostmenu::settings().windowResolution);
-        if (!std::getenv("PS2X_HIDDEN_WINDOW"))
+#if !defined(__ANDROID__)
+        if (IsWindowReady())
+        {
+            const char *api = std::getenv("SOTC_GRAPHICS_API");
+            const bool wantVulkan = api && std::strcmp(api, "vulkan") == 0;
+#if defined(PS2X_HAVE_VULKAN)
+            const char *diagnostic = std::getenv("SOTC_VULKAN_DIAGNOSTIC");
+            if (wantVulkan && diagnostic && std::strcmp(diagnostic, "direct") == 0)
+            {
+                const bool hidden = std::getenv("PS2X_HIDDEN_WINDOW") != nullptr;
+                auto output = std::make_unique<native_renderer::vulkan::DesktopVulkanOutput>();
+                std::string error;
+                const int height = GetScreenHeight();
+                if (output->initialize(height * 4 / 3, height, title, hidden, error))
+                {
+                    g_desktopVulkanOutput = std::move(output);
+                    std::cout << "[graphics] active=vulkan mode=direct scope=native present=fifo hidden="
+                              << hidden << std::endl;
+                }
+                else
+                    std::cerr << "[graphics] Vulkan direct startup failed; using OpenGL: " << error << std::endl;
+            }
+            else if (wantVulkan && diagnostic && std::strcmp(diagnostic, "readback") == 0)
+                native_renderer::setVulkanDiagnosticMode(native_renderer::VulkanDiagnosticMode::Readback);
+            else if (wantVulkan && diagnostic && std::strcmp(diagnostic, "compare") == 0)
+                native_renderer::setVulkanDiagnosticMode(native_renderer::VulkanDiagnosticMode::Compare);
+            else if (wantVulkan)
+                std::cerr << "[graphics] Vulkan requires SOTC_VULKAN_DIAGNOSTIC=direct, readback, or compare; using OpenGL" << std::endl;
+            if (!g_desktopVulkanOutput)
+#else
+            if (wantVulkan)
+                std::cerr << "[graphics] Vulkan game presentation is unavailable in this build; using OpenGL" << std::endl;
+#endif
+                std::cout << "[graphics] active=opengl" << std::endl;
+        }
+#endif
+        if (!std::getenv("PS2X_HIDDEN_WINDOW")
+#if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+            && !g_desktopVulkanOutput
+#endif
+        )
             desktop_video::setFullscreen(hostmenu::settings().fullscreen);
         std::string shaderError;
         const bool shaderOk = desktop_video::loadShader(std::getenv("SOTC_SHADER"), shaderError);
@@ -3133,6 +3196,18 @@ void PS2Runtime::run()
     desktop_video::FrameCounts presentation;
     desktop_video::FrameCounts lastFpsPresentation;
     desktop_video::PresentedFrame hostFrame;
+#if !defined(__ANDROID__)
+    std::optional<desktop_benchmark::Trace> glBenchmark;
+#if defined(PS2X_HAVE_VULKAN)
+    const bool directVulkan = g_desktopVulkanOutput != nullptr;
+    uint64_t lastVulkanPresentations = 0;
+    bool directOutputVisible = false;
+#else
+    constexpr bool directVulkan = false;
+#endif
+    if (!directVulkan && std::getenv("SOTC_BENCHMARK_TRACE"))
+        glBenchmark.emplace("opengl");
+#endif
     const bool tracePresentationStalls = std::getenv("SOTC_PRESENT_STALL_TRACE") != nullptr;
     const auto tracePresentation = [&](const char *stage, uint64_t start) -> uint64_t {
         if (!tracePresentationStalls) return 0;
@@ -3156,8 +3231,13 @@ void PS2Runtime::run()
                 screenMode = hostmenu::kScreenFit;
 #ifdef PS2X_DESKTOP_VIDEO
             const auto filterStart = tracePresentation(nullptr, 0);
-            desktop_video::draw(shown, std::max(1u, presentWidth), std::max(1u, presentHeight), hostFrameFlipY,
-                                screenMode, hostFrame, video.upscaleFsr, native_renderer::tuning().fxaa);
+#if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+            if (directOutputVisible)
+                DrawText("Game picture in the Vulkan window", 20, 20, 20, RAYWHITE);
+            else
+#endif
+                desktop_video::draw(shown, std::max(1u, presentWidth), std::max(1u, presentHeight), hostFrameFlipY,
+                                    screenMode, hostFrame, video.upscaleFsr, native_renderer::tuning().fxaa);
             const auto overlayStart = tracePresentation("filters", filterStart);
 #else
             const float srcWidth = static_cast<float>(std::max<uint32_t>(1u, presentWidth));
@@ -3252,7 +3332,11 @@ void PS2Runtime::run()
             }
 #ifdef PS2X_DESKTOP_VIDEO
             static bool presentationCaptured = false;
-            if (!presentationCaptured && GetTime() >= 12.0)
+            if (!presentationCaptured && GetTime() >= 12.0
+#if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+                && !directOutputVisible
+#endif
+            )
                 if (const char *path = std::getenv("SOTC_PRESENT_SNAPSHOT"))
                 {
                     rlDrawRenderBatchActive();
@@ -3409,6 +3493,9 @@ void PS2Runtime::run()
 #endif
 #if defined(__ANDROID__)
     bool audioPaused = false;
+#if defined(PS2X_HAVE_VULKAN)
+    const bool androidDirectVulkan = ps2x::android::directVulkanPresentation();
+#endif
     float audioVolumeBeforePause = 1.0f;
     const bool reuseNativeFrame = androidReusesNativeFrame();
     const bool logAndroidFrames = native_renderer::detail::androidFrameStatsEnabled();
@@ -3416,6 +3503,7 @@ void PS2Runtime::run()
     desktop_video::FrameCounts lastAndroidPresentation;
     bool androidFrameWindowActive = false;
     double androidFrameWindowStart = 0, lastAndroidRealTime = -1.0;
+    uint64_t androidFrameWindowVBlank = 0;
     std::vector<double> androidRealFrameGaps;
     uint64_t androidUploads = 0, androidSharedFrames = 0, androidReusedFrames = 0;
 #endif
@@ -3443,6 +3531,7 @@ void PS2Runtime::run()
         {
             // Start a fresh sample after the activity or surface was suspended.
             androidFrameWindowStart = GetTime();
+            androidFrameWindowVBlank = ps2_stats::vblanks.load(std::memory_order_relaxed);
             lastAndroidFrameStats = native_renderer::detail::androidFrameStats();
             lastAndroidPresentation = presentation;
             lastAndroidRealTime = -1.0;
@@ -3453,6 +3542,15 @@ void PS2Runtime::run()
 #endif
 #if !(defined(__vita__) && defined(PS2X_VITA_SDL2_SHIM))
         const bool nativeRequested = native_renderer::shown();
+#endif
+#if defined(__ANDROID__) && defined(PS2X_HAVE_VULKAN)
+        bool androidNativeVulkan = false;
+        if (androidDirectVulkan)
+        {
+            const bool movie = ps2_stubs::mpegPlaybackActive();
+            androidNativeVulkan = nativeRequested && !movie;
+            ps2x::android::setVulkanFallback(!androidNativeVulkan, movie);
+        }
 #endif
 #ifdef PS2X_DESKTOP_VIDEO
         const bool frameLog = native_renderer::tuning().frameLog;
@@ -3466,9 +3564,31 @@ void PS2Runtime::run()
         if (!traceRealGaps && lastRealTrace.atUs)
             lastRealTrace = {};
         desktop_video::setWindowResolution(hostmenu::settings().windowResolution);
-        if (!IsWindowHidden()) desktop_video::setFullscreen(hostmenu::settings().fullscreen);
+        if (!IsWindowHidden()
+#if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+            && !directVulkan
+#endif
+        )
+            desktop_video::setFullscreen(hostmenu::settings().fullscreen);
         const bool visible = !IsWindowHidden() && !IsWindowMinimized();
+#if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+        if (directVulkan)
+        {
+            const auto &video = hostmenu::settings();
+            const int mode = video.screenMode.load(std::memory_order_relaxed);
+            float aspect = hostmenu::kOriginalAspect;
+            if (mode == hostmenu::kScreenStretch)
+                aspect = 0.0f;
+            else if (mode == hostmenu::kScreenWidescreen && video.widescreenActive.load(std::memory_order_relaxed))
+                aspect = hostmenu::kWidescreenAspect;
+            directOutputVisible = g_desktopVulkanOutput->update(
+                nativeRequested && !hostmenu::isOpen() && !ps2_stubs::mpegPlaybackActive(), aspect);
+        }
+#endif
         const bool frameGeneration = nativeRequested && hostmenu::settings().frameGeneration &&
+#if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+                                     !directVulkan &&
+#endif
                                      desktop_video::frameGenerationAvailable();
         const bool interpolationEnabled = frameGeneration && !hostmenu::isOpen() && !savestates::busy();
         desktop_video::updatePresentation(visible && hostmenu::settings().vsync,
@@ -3589,7 +3709,13 @@ void PS2Runtime::run()
             nativeRevision = 0;
         }
 #endif
-        if (nativeRequested)
+        if (nativeRequested
+#if defined(PS2X_DESKTOP_VIDEO) && defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+            && !directVulkan
+#elif defined(__ANDROID__) && defined(PS2X_HAVE_VULKAN)
+            && !androidDirectVulkan
+#endif
+        )
         {
             uint32_t nw = 0, nh = 0;
             bool cpuFrame = true;
@@ -3711,7 +3837,13 @@ void PS2Runtime::run()
         // The native texture already contains the complete picture. Latching
         // the fallback here drains the GS worker and can upload the same
         // picture a second time.
-        if (!nativeOnScreen)
+        if (!nativeOnScreen
+#if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+            && !directOutputVisible
+#elif defined(__ANDROID__) && defined(PS2X_HAVE_VULKAN)
+            && !androidNativeVulkan
+#endif
+        )
         {
             const uint64_t start = logStats ? native_renderer::nowUs() : 0;
             if (UploadFrame(frameTex, this, presentWidth, presentHeight, softTextureSize))
@@ -3752,6 +3884,9 @@ void PS2Runtime::run()
         // F9: the same moment twice, for comparing: the emulated picture (the
         // native one hidden for a few frames so the GS draws), the native one,
         // and the list of the native draws of that frame, in shots/f8_<n>_*.
+#if defined(PS2X_DESKTOP_VIDEO) && defined(PS2X_HAVE_VULKAN)
+        if (!directVulkan)
+#endif
         {
             static int f8Wait = 0, f8Count = 0;
             static bool f8WasNative = true;
@@ -3797,6 +3932,16 @@ void PS2Runtime::run()
             const double statsWindow = statsTime - lastStatsTime;
             lastStatsTime = statsTime;
             nextStats = statsTime + 5.0;
+#if defined(PS2X_DESKTOP_VIDEO) && defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+            if (directVulkan)
+            {
+                const uint64_t presented = g_desktopVulkanOutput->presented();
+                std::cerr << "[vulkan-display] t=" << static_cast<int>(statsTime)
+                          << " acceptedFps=" << (presented - lastVulkanPresentations) / statsWindow
+                          << " accepted=" << presented << std::endl;
+                lastVulkanPresentations = presented;
+            }
+#endif
             {
 #if defined(_WIN32)
                 const auto now = std::chrono::steady_clock::now();
@@ -4111,7 +4256,11 @@ void PS2Runtime::run()
             const bool burstShot = (burstLeft > 0 && GetTime() >= burst.first) || frameShot;
             if (burstShot && !frameShot)
                 --burstLeft;
-            if (burstShot || (!everyFrames && GetTime() >= nextSnapshot))
+            if ((burstShot || (!everyFrames && GetTime() >= nextSnapshot))
+#if defined(PS2X_DESKTOP_VIDEO) && defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+                && !directOutputVisible
+#endif
+            )
             {
                 if (!burstShot)
                     nextSnapshot += snapshotPeriod;
@@ -4188,7 +4337,15 @@ void PS2Runtime::run()
         // Count the picture submitted by EndDrawing. A held picture can be
         // swapped several times while the window and overlay keep updating.
         const uint64_t previousRealFrames = presentation.real;
-        presentation.submit(hostFrame);
+#if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+        if (!directOutputVisible)
+#endif
+            presentation.submit(hostFrame);
+#if !defined(__ANDROID__)
+        if (glBenchmark)
+            glBenchmark->record(hostFrames + 1, presentation.real, presentation.generated, presentation.repeated,
+                                hostFrame.source == desktop_video::FrameSource::Native);
+#endif
 #if defined(__ANDROID__)
         if (logAndroidFrames)
         {
@@ -4214,13 +4371,14 @@ void PS2Runtime::run()
                 const auto real = presentation.real - lastAndroidPresentation.real;
                 const auto generated = presentation.generated - lastAndroidPresentation.generated;
                 const auto repeated = presentation.repeated - lastAndroidPresentation.repeated;
+                const auto currentVBlank = ps2_stats::vblanks.load(std::memory_order_relaxed);
                 std::sort(androidRealFrameGaps.begin(), androidRealFrameGaps.end());
                 std::fprintf(stderr,
                              "[android:frame] %.1f s | threaded=%d reuse=%d | host %.1f fps native %.1f fps | "
                              "uploads %llu shared %llu reused %llu | "
                              "render %.2f ms readback %.2f ms handoff %.2f ms | "
                              "realFps=%.1f generatedFps=%.1f repeatedFps=%.1f "
-                             "realGapSamples=%zu realGapP95Ms=%.2f realGapP99Ms=%.2f\n",
+                             "realGapSamples=%zu realGapP95Ms=%.2f realGapP99Ms=%.2f vblankStart=%llu vblank=%llu\n",
                              window, native_renderer::tuning().renderThread, reuseNativeFrame,
                              (real + generated + repeated) / window, published / window,
                              static_cast<unsigned long long>(androidUploads), static_cast<unsigned long long>(androidSharedFrames),
@@ -4230,8 +4388,11 @@ void PS2Runtime::run()
                              averageMs(stats.handoffUs - lastAndroidFrameStats.handoffUs, stats.submitted - lastAndroidFrameStats.submitted),
                              real / window, generated / window, repeated / window,
                              androidRealFrameGaps.size(), frameGapPercentileMs(androidRealFrameGaps, 95),
-                             frameGapPercentileMs(androidRealFrameGaps, 99));
+                             frameGapPercentileMs(androidRealFrameGaps, 99),
+                             static_cast<unsigned long long>(androidFrameWindowVBlank),
+                             static_cast<unsigned long long>(currentVBlank));
                 androidFrameWindowStart = now;
+                androidFrameWindowVBlank = currentVBlank;
                 androidUploads = androidSharedFrames = androidReusedFrames = 0;
                 lastAndroidFrameStats = stats;
                 lastAndroidPresentation = presentation;
@@ -4282,7 +4443,14 @@ void PS2Runtime::run()
         hostmenu::update();
         desktop_input::poll(hostmenu::inputBlocked());
 
-        if (WindowShouldClose() || hostmenu::quitRequested())
+        if (WindowShouldClose() || hostmenu::quitRequested()
+#if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+            || desktop_benchmark::stopReached()
+#if defined(PS2X_HAVE_VULKAN)
+            || (directVulkan && g_desktopVulkanOutput->closeRequested())
+#endif
+#endif
+        )
         {
             RUNTIME_LOG("[run] window close requested, breaking out of loop");
             requestStop();

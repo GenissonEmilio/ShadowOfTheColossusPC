@@ -26,5 +26,7 @@
         </activity>
         <service android:name=".PreparationService" android:exported="false"
             android:foregroundServiceType="dataSync" android:stopWithTask="true" />
+        <provider android:name=".GameOptionsProvider"
+            android:authorities="${applicationId}.game-options" android:exported="false" />
     </application>
 </manifest>

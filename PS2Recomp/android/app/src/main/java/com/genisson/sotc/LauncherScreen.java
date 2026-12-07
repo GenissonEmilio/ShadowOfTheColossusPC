@@ -38,8 +38,8 @@ import android.widget.TextView;
 final class LauncherScreen extends ScrollView {
     static final int BACKGROUND = 0xff161411;
     static final int GOLD = 0xffddbf83;
-    private static final int CREAM = 0xfff5eada;
-    private static final int MUTED = 0xffc1b4a0;
+    static final int CREAM = 0xfff5eada;
+    static final int MUTED = 0xffc1b4a0;
     private static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
 
@@ -50,6 +50,8 @@ final class LauncherScreen extends ScrollView {
     final Button cancelButton;
     final Button controlsButton;
     final Button languageButton;
+    final Button settingsButton;
+    final Button achievementsButton;
     final TextView status;
     final ProgressBar progress;
 
@@ -107,7 +109,7 @@ final class LauncherScreen extends ScrollView {
         menuColumn.addView(menu);
 
         card = vertical();
-        card.setBackground(surface(0xff242019, 0xff1d1a16, 0xff554633));
+        card.setBackground(panel(context));
         add(menu, card, 0);
 
         LinearLayout discHeading = new LinearLayout(context);
@@ -153,6 +155,12 @@ final class LauncherScreen extends ScrollView {
         LinearLayout.LayoutParams languageParams = new LinearLayout.LayoutParams(0, MATCH, 1);
         languageParams.setMarginStart(dp(8));
         settings.addView(languageButton, languageParams);
+        settingsButton = action(R.string.launcher_settings, 0);
+        styleAction(settingsButton, false);
+        add(menu, settingsButton, 8);
+        achievementsButton = action(R.string.achievement_title, R.drawable.ic_launcher_sigil);
+        styleAction(achievementsButton, false);
+        add(menu, achievementsButton, 8);
         setPrimaryAction(playButton);
 
         footer = text("", 12, MUTED);
@@ -181,6 +189,8 @@ final class LauncherScreen extends ScrollView {
         cancelButton.setText(localized.getText(R.string.launcher_prepare_cancel));
         controlsButton.setText(localized.getText(R.string.launcher_controls));
         languageButton.setText(localized.getText(R.string.launcher_language));
+        settingsButton.setText(localized.getText(R.string.launcher_settings));
+        achievementsButton.setText(localized.getText(R.string.achievement_title));
         footer.setText(localized.getString(R.string.launcher_disc_edition) + "\n"
                 + localized.getString(R.string.launcher_saves));
     }
@@ -220,24 +230,29 @@ final class LauncherScreen extends ScrollView {
     }
 
     private Button action(int label, int icon) {
-        Button button = new Button(getContext());
+        return action(getContext(), getResources().getText(label), icon);
+    }
+
+    static Button action(Context context, CharSequence label, int icon) {
+        Button button = new Button(context);
         button.setText(label);
         button.setAllCaps(false);
         button.setTextSize(15);
         button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         button.setLetterSpacing(.025f);
         button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        button.setMinHeight(dp(50));
-        button.setMinimumHeight(dp(50));
+        button.setMinHeight(dp(context, 50));
+        button.setMinimumHeight(dp(context, 50));
         button.setMinWidth(0);
         button.setMinimumWidth(0);
-        button.setCompoundDrawablePadding(dp(13));
+        button.setCompoundDrawablePadding(dp(context, 13));
         button.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0);
         button.setStateListAnimator(null);
         return button;
     }
 
-    private void styleAction(Button button, boolean highlighted) {
+    static void styleAction(Button button, boolean highlighted) {
+        Context context = button.getContext();
         int top = highlighted ? 0xffe4c992 : 0xff302920;
         int bottom = highlighted ? 0xffc7a468 : 0xff28221c;
         int border = highlighted ? 0xffefd7a3 : 0xff68553b;
@@ -245,21 +260,25 @@ final class LauncherScreen extends ScrollView {
         int[][] states = { { -android.R.attr.state_enabled }, {} };
         ColorStateList labels = new ColorStateList(states, new int[] { 0xff9b8c77, label });
         StateListDrawable background = new StateListDrawable();
-        background.addState(states[0], surface(0xff252019, 0xff252019, 0xff4a3b2b));
-        background.addState(new int[] { android.R.attr.state_focused }, surface(top, bottom, CREAM));
-        background.addState(states[1], surface(top, bottom, border));
+        background.addState(states[0], surface(context, 0xff252019, 0xff252019, 0xff4a3b2b));
+        background.addState(new int[] { android.R.attr.state_focused }, surface(context, top, bottom, CREAM));
+        background.addState(states[1], surface(context, top, bottom, border));
         button.setBackground(new RippleDrawable(
                 ColorStateList.valueOf(highlighted ? 0x46291e13 : 0x45ddbf83), background, null));
-        button.setPaddingRelative(dp(14), dp(9), dp(14), dp(9));
+        button.setPaddingRelative(dp(context, 14), dp(context, 9), dp(context, 14), dp(context, 9));
         button.setTextColor(labels);
         button.setCompoundDrawableTintList(labels);
     }
 
-    private GradientDrawable surface(int top, int bottom, int stroke) {
+    static GradientDrawable panel(Context context) {
+        return surface(context, 0xff242019, 0xff1d1a16, 0xff554633);
+    }
+
+    private static GradientDrawable surface(Context context, int top, int bottom, int stroke) {
         GradientDrawable drawable = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM, new int[] { top, bottom });
-        drawable.setCornerRadius(dp(10));
-        drawable.setStroke(dp(1), stroke);
+        drawable.setCornerRadius(dp(context, 10));
+        drawable.setStroke(dp(context, 1), stroke);
         return drawable;
     }
 
@@ -284,7 +303,11 @@ final class LauncherScreen extends ScrollView {
     }
 
     private int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
+        return dp(getContext(), value);
+    }
+
+    static int dp(Context context, int value) {
+        return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
 
     private static final class HeroArt extends Drawable {

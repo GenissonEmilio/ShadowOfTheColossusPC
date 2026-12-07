@@ -145,6 +145,7 @@ android {
         }
     }
     sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/licenseAssets'))
+    sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/achievementAssets'))
     if (onDeviceKit != null) {
         sourceSets.main.assets.srcDir new File(file(onDeviceKit), 'assets')
         sourceSets.main.jniLibs.srcDir new File(file(onDeviceKit), 'jniLibs')
@@ -160,6 +161,12 @@ tasks.register('collectLicenses', Copy) {
     }
 }
 tasks.named('preBuild').configure { dependsOn 'collectLicenses' }
+
+tasks.register('collectAchievementAssets', Sync) {
+    into layout.buildDirectory.dir('generated/achievementAssets/achievements')
+    from(new File(sourceRoot, 'game/achievements')) { include 'catalog.tsv', '*.png' }
+}
+tasks.named('preBuild').configure { dependsOn 'collectAchievementAssets' }
 
 tasks.register('validateLocalReleaseSigning') {
     doLast {

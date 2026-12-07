@@ -35,6 +35,7 @@
 #if defined(__ANDROID__)
 #include "runtime/ps2_android_runtime.h"
 #include <android/log.h>
+#include <array>
 #include <cerrno>
 #include <unistd.h>
 #include <thread>
@@ -228,8 +229,8 @@ namespace
     {
         if (!logFile.empty())
         {
-            const auto path = std::filesystem::path(logFile).parent_path() / "renderer.env";
-            std::ifstream file(path);
+            const auto directory = std::filesystem::path(logFile).parent_path();
+            std::ifstream file(directory / "renderer.env");
             for (std::string line; std::getline(file, line);)
             {
                 if (!line.empty() && line.back() == '\r')
@@ -240,9 +241,30 @@ namespace
                     continue;
                 const std::string name = line.substr(0, split);
                 if (name == "SOTC_RENDER_THREAD" || name == "SOTC_REUSE_NATIVE_FRAME" ||
-                    name == "SOTC_ANDROID_FRAME_STATS" || name == "SOTC_GL_ALPHA_PHASE_PAIR")
+                    name == "SOTC_ANDROID_FRAME_STATS" || name == "SOTC_GL_ALPHA_PHASE_PAIR" ||
+                    name == "SOTC_ANDROID_VULKAN_READBACK" || name == "SOTC_ANDROID_VULKAN_COMPARE" ||
+                    name == "SOTC_ANDROID_VULKAN_DIRECT")
                     setenv(name.c_str(), line.c_str() + split + 1, 0);
             }
+#if defined(PS2X_HAVE_VULKAN)
+            std::ifstream input(directory / "benchmark-input.txt", std::ios::binary);
+            std::array<char, 8193> buffer{};
+            input.read(buffer.data(), buffer.size());
+            if (input.eof() && input.gcount() > 0)
+            {
+                std::string script(buffer.data(), static_cast<size_t>(input.gcount()));
+                if (script.ends_with('\n')) script.pop_back();
+                if (script.ends_with('\r')) script.pop_back();
+                constexpr char prefix[] = "PS2X_INPUT_SCRIPT=";
+                if (script.starts_with(prefix)) script.erase(0, sizeof(prefix) - 1);
+                if (!script.empty() && script.find_first_of("\r\n") == std::string::npos &&
+                    script.find('\0') == std::string::npos)
+                {
+                    setenv("PS2X_INPUT_SCRIPT", script.c_str(), 1);
+                    setenv("PS2X_INPUT_CLOCK", "frames", 1);
+                }
+            }
+#endif
         }
         setenv("SOTC_RENDER_THREAD", "1", 0);
     }

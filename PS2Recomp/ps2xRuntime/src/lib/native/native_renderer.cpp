@@ -5,6 +5,9 @@
 #include "runtime/native_tuning.h"
 #include "runtime/desktop_video.h"
 #include "ThreadNaming.h"
+#if defined(PS2X_HAVE_VULKAN)
+#include "vulkan/vk_backend.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -726,7 +729,9 @@ namespace
     class CheckBackend final : public native_renderer::detail::Backend
     {
     public:
-        CheckBackend(native_renderer::detail::Backend *shown, native_renderer::detail::Backend *other) : a(shown), b(other) {}
+        CheckBackend(native_renderer::detail::Backend *shown, native_renderer::detail::Backend *other,
+                     const char *referenceName, const char *testName)
+            : a(shown), b(other), referenceName(referenceName), testName(testName) {}
         bool hasMesh(uint64_t id) override { return a->hasMesh(id) && b->hasMesh(id); }
         void uploadMesh(uint64_t id, const native_renderer::Vertex *v, uint32_t n, bool f) override { a->uploadMesh(id, v, n, f), b->uploadMesh(id, v, n, f); }
         bool hasTexture(uint64_t id) override { return a->hasTexture(id) && b->hasTexture(id); }
@@ -742,12 +747,14 @@ namespace
         {
             a->endFrame(w, h);
             b->endFrame(w, h);
-            b->finishFrames(); // the same frame from both
             if (++m_frames % 60u != 0u)
                 return;
+            finishFrames();
             std::vector<uint8_t> x, y;
             uint32_t xw = 0, xh = 0, yw = 0, yh = 0;
-            if (!a->latestFrame(x, xw, xh) || !b->latestFrame(y, yw, yh) || xw != yw || xh != yh)
+            if (a->readFrame(x, xw, xh, &m_referenceRevision) != native_renderer::FrameRead::Updated ||
+                b->readFrame(y, yw, yh, &m_testRevision) != native_renderer::FrameRead::Updated ||
+                xw != yw || xh != yh || x.empty() || x.size() != y.size())
                 return;
             uint64_t sum = 0, off = 0;
             for (size_t i = 0; i < x.size(); i += 4)
@@ -762,13 +769,15 @@ namespace
                 off += worst > 8 ? 1u : 0u;
             }
             const double pixels = static_cast<double>(x.size() / 4u);
-            std::cerr << "[native:check] frame " << m_frames << " mean " << static_cast<double>(sum) / (pixels * 3.0) << " off>8 " << 100.0 * static_cast<double>(off) / pixels
-                      << "%" << std::endl;
+            std::cerr << "[native:check] " << referenceName << '/' << testName << " frame " << m_frames
+                      << ' ' << xw << 'x' << xh << " mean " << static_cast<double>(sum) / (pixels * 3.0)
+                      << " off>8 " << 100.0 * static_cast<double>(off) / pixels << '%' << std::endl;
             if (const char *dir = std::getenv("PS2X_NATIVE_CHECK_DIR"))
             {
                 for (int k = 0; k < 2; ++k)
                 {
-                    const std::string path = std::string(dir) + "/" + (k ? "gl_" : "metal_") + std::to_string(m_frames) + ".rgba";
+                    const std::string path = std::string(dir) + "/" + (k ? testName : referenceName) +
+                                             '_' + std::to_string(m_frames) + ".rgba";
                     if (FILE *f = std::fopen(path.c_str(), "wb"))
                     {
                         const auto &p = k ? y : x;
@@ -780,10 +789,26 @@ namespace
         }
         native_renderer::FrameRead readFrame(std::vector<uint8_t> &rgba, uint32_t &w, uint32_t &h, uint64_t *seen) override
         { return a->readFrame(rgba, w, h, seen); }
+        void holdFrame() override { a->holdFrame(); b->holdFrame(); }
+        void finishFrames() override { a->finishFrames(); b->finishFrames(); }
+        bool resetStateFrame() override
+        {
+            const bool reset = a->resetStateFrame();
+            if (reset) b->resetStateFrame();
+            return reset;
+        }
+        bool captureState(std::vector<uint8_t> &data, std::string &error) const override
+        { return a->captureState(data, error); }
+        bool validateState(const std::vector<uint8_t> &data, std::string &error) const override
+        { return a->validateState(data, error); }
+        bool restoreState(const std::vector<uint8_t> &data, std::string &error) override
+        { return a->restoreState(data, error); }
 
     private:
-        native_renderer::detail::Backend *a, *b;
+        std::unique_ptr<native_renderer::detail::Backend> a, b;
+        const char *referenceName, *testName;
         uint64_t m_frames = 0;
+        uint64_t m_referenceRevision = 0, m_testRevision = 0;
     };
 
     native_renderer::detail::Backend *g_backend = nullptr;
@@ -797,6 +822,16 @@ namespace
     std::function<void()> g_glMakeUnsharedCurrent;
     bool g_sharePresentation = false;
     std::function<void(uint32_t, uint32_t, uint32_t)> g_presentHook;
+#if defined(PS2X_HAVE_VULKAN)
+    native_renderer::VulkanDiagnosticMode g_vulkanMode = native_renderer::VulkanDiagnosticMode::Disabled;
+    std::atomic<bool> g_vulkanActive{false};
+    struct VulkanPresentation
+    {
+        std::function<bool()> usable;
+        std::function<bool()> frameReady;
+    };
+    std::shared_ptr<const VulkanPresentation> g_vulkanPresentation;
+#endif
 
     bool wantGl()
     {
@@ -816,9 +851,29 @@ namespace
         if (!g_tried)
         {
             g_tried = true;
-            if (wantGl() && g_glMakeCurrent)
+            bool sharePresentation = g_sharePresentation;
+#if defined(PS2X_HAVE_VULKAN)
+            using Mode = native_renderer::VulkanDiagnosticMode;
+            std::unique_ptr<native_renderer::detail::Backend> candidate;
+            if (g_vulkanMode != Mode::Disabled)
             {
-                g_backend = native_renderer::detail::createGlBackend(g_glMakeCurrent, g_sharePresentation);
+                std::string error;
+                candidate.reset(native_renderer::detail::createVulkanBackend(error));
+                if (!candidate)
+                    std::cerr << "[native] Vulkan diagnostic could not initialize: " << error << std::endl;
+                else if (g_vulkanMode == Mode::Readback)
+                {
+                    g_backend = candidate.release();
+                    g_vulkanActive.store(true, std::memory_order_release);
+                    std::clog << "[native] Vulkan campaign diagnostic (RGBA readback)" << std::endl;
+                }
+                else
+                    sharePresentation = false;
+            }
+#endif
+            if (!g_backend && wantGl() && g_glMakeCurrent)
+            {
+                g_backend = native_renderer::detail::createGlBackend(g_glMakeCurrent, sharePresentation);
                 if (!g_backend && g_sharePresentation && g_glMakeUnsharedCurrent)
                 {
                     std::cerr << "[native] shared OpenGL renderer failed; retrying with frame readback" << std::endl;
@@ -829,8 +884,12 @@ namespace
                 if (g_backend && mode && std::string(mode) == "check")
                 {
                     if (auto *metal = native_renderer::detail::createMetalBackend())
-                        g_backend = new CheckBackend(metal, g_backend);
+                        g_backend = new CheckBackend(metal, g_backend, "metal", "gl");
                 }
+#if defined(PS2X_HAVE_VULKAN)
+                if (g_backend && candidate && g_vulkanMode == Mode::Compare)
+                    g_backend = new CheckBackend(g_backend, candidate.release(), "gl", "vulkan");
+#endif
             }
             if (!g_backend && !wantGl())
                 g_backend = native_renderer::detail::createMetalBackend();
@@ -842,6 +901,21 @@ namespace
 
 namespace native_renderer::detail
 {
+#if defined(PS2X_HAVE_VULKAN)
+    bool adoptVulkanBackend(std::unique_ptr<Backend> selected, std::function<bool()> usable,
+                            std::function<bool()> frameReady)
+    {
+        if (!selected || g_tried)
+            return false;
+        std::atomic_store_explicit(&g_vulkanPresentation, std::make_shared<const VulkanPresentation>(
+            VulkanPresentation{std::move(usable), std::move(frameReady)}), std::memory_order_release);
+        g_tried = true;
+        g_backend = selected.release();
+        g_vulkanActive.store(true, std::memory_order_release);
+        g_publishedBackend.store(g_backend, std::memory_order_release);
+        return true;
+    }
+#endif
     const std::function<void(uint32_t, uint32_t, uint32_t)> &presentHook() { return g_presentHook; }
     std::atomic<bool> g_inEmulator{false};
     void setInEmulator(bool emulator) { g_inEmulator.store(emulator, std::memory_order_relaxed); }
@@ -849,7 +923,21 @@ namespace native_renderer::detail
 
 namespace native_renderer
 {
-    const char *backendName() { return wantGl() ? "OpenGL" : "Metal"; }
+#if defined(PS2X_HAVE_VULKAN)
+    void setVulkanDiagnosticMode(VulkanDiagnosticMode mode)
+    {
+        if (!g_tried)
+            g_vulkanMode = mode;
+    }
+#endif
+    const char *backendName()
+    {
+#if defined(PS2X_HAVE_VULKAN)
+        if (g_vulkanActive.load(std::memory_order_acquire))
+            return "Vulkan";
+#endif
+        return wantGl() ? "OpenGL" : "Metal";
+    }
     bool inEmulator() { return detail::g_inEmulator.load(std::memory_order_relaxed); }
     bool tuningApplies(const TuningItem &item) { return (item.backends & (wantGl() ? 2u : 1u)) != 0u; }
 
@@ -873,6 +961,12 @@ namespace native_renderer
         const std::unique_lock lock(g_presentationLifetime);
 #endif
         g_publishedBackend.store(nullptr, std::memory_order_release);
+#if defined(PS2X_HAVE_VULKAN)
+        g_vulkanActive.store(false, std::memory_order_release);
+        std::atomic_store_explicit(&g_vulkanPresentation, std::shared_ptr<const VulkanPresentation>{},
+                                   std::memory_order_release);
+        g_vulkanMode = VulkanDiagnosticMode::Disabled;
+#endif
         delete g_backend;
         g_backend = nullptr;
         g_tried = false;
@@ -1309,7 +1403,17 @@ namespace native_renderer
         }
     }
     void setShown(bool shown) { g_shown.store(shown, std::memory_order_release); }
-    bool shown() { return g_shown.load(std::memory_order_acquire); }
+    bool shown()
+    {
+        if (!g_shown.load(std::memory_order_acquire))
+            return false;
+#if defined(PS2X_HAVE_VULKAN)
+        if (g_vulkanActive.load(std::memory_order_relaxed))
+            if (const auto presentation = std::atomic_load_explicit(&g_vulkanPresentation, std::memory_order_acquire))
+                return !presentation->usable || presentation->usable();
+#endif
+        return true;
+    }
     bool latestFrame(std::vector<uint8_t> &rgba, uint32_t &width, uint32_t &height)
     {
         // Not backend(): the presenting thread must not create it.
@@ -1348,6 +1452,12 @@ namespace native_renderer
     bool sharedFrameReady()
     {
         const std::shared_lock lock(g_presentationLifetime);
+#if defined(PS2X_HAVE_VULKAN)
+        if (g_vulkanActive.load(std::memory_order_relaxed))
+            if (const auto presentation = std::atomic_load_explicit(&g_vulkanPresentation, std::memory_order_acquire))
+                if (presentation->frameReady)
+                    return presentation->frameReady();
+#endif
         const auto ready = g_publishedBackend.load(std::memory_order_acquire);
         return ready && ready->sharedFrameReady();
     }

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/desktop"))
 from graphics import RECOMP_SETTINGS_KEYS, Graphics
 from import_disc import identify_disc
-from language import PAL_RENDERERS, PREFERENCES
+from language import GRAPHICS_APIS, PAL_RENDERERS, PREFERENCES
 from model import Library, atomic_json
 from pipeline import BOOT, PAL_BOOT, Pipeline, executable_name
 from recomp_cli import run
@@ -37,6 +37,7 @@ class RecompLauncherTests(unittest.TestCase):
         self.assertEqual(files["launcher"]["format"], "json")
         self.assertEqual(files["launcher"]["file"], [{"path": profile_path + "/" + PREFERENCES}])
         self.assertEqual(json.loads(files["launcher"]["new"]["pal_renderer"]), "auto")
+        self.assertEqual(json.loads(files["launcher"]["new"]["graphics_api"]), "auto")
         for option in profile["settings"]:
             defaults = files[option.get("in", "main")]["new"]
             for key, value in option["defaults"].items():
@@ -45,6 +46,9 @@ class RecompLauncherTests(unittest.TestCase):
                 self.assertLessEqual(choice["set"].keys(), defaults.keys())
         renderer = next(option for option in profile["settings"] if option["id"] == "pal_renderer")
         self.assertEqual(tuple(json.loads(choice["set"]["pal_renderer"]) for choice in renderer["choices"]), PAL_RENDERERS)
+        api = next(option for option in profile["settings"] if option["id"] == "graphics_api")
+        self.assertEqual(api["in"], "launcher")
+        self.assertEqual(tuple(json.loads(choice["set"]["graphics_api"]) for choice in api["choices"]), GRAPHICS_APIS)
         for key in ("infinite_health", "infinite_grip"):
             option = next(option for option in profile["settings"] if option["id"] == key)
             self.assertEqual(option["in"], "launcher")
@@ -63,15 +67,16 @@ class RecompLauncherTests(unittest.TestCase):
                   patch.object(library, "prepare_game", return_value=game),
                   patch.dict("os.environ", {"SOTC_PAL_NATIVE_PREVIEW": "present", "PS2X_HIDDEN_WINDOW": "1",
                                              "SOTC_PAL_NATIVE_COMPARE": "1", "SOTC_PAL_NATIVE_SKIN_COMPARE": "1",
-                                             "PS2X_GS_NODRAW": "1", "PS2X_MODULE_CAPTURE": "1"}),
+                                             "PS2X_GS_NODRAW": "1", "PS2X_MODULE_CAPTURE": "1",
+                                             "SOTC_GRAPHICS_API": ""}),
                   patch("gpu.prefer_windows_gpu"), patch("gpu.prefer_discrete_gpu"),
                   patch("model.subprocess.Popen", return_value=Mock(wait=Mock(return_value=0))) as play):
                 cases = (
                     ("linux", {}, "native"),
                     ("win32", {}, "gs"),
-                    ("linux", {"pal_renderer": "native"}, "native"),
+                    ("linux", {"pal_renderer": "native", "graphics_api": "vulkan"}, "native"),
                     ("win32", {"pal_renderer": "native"}, "native"),
-                    ("linux", {"pal_renderer": "gs"}, "gs"),
+                    ("linux", {"pal_renderer": "gs", "graphics_api": "opengl"}, "gs"),
                     ("linux", {"pal_renderer": "auto"}, "native"),
                     ("linux", {"pal_renderer": "present"}, "native"),
                 )
@@ -83,6 +88,7 @@ class RecompLauncherTests(unittest.TestCase):
                         environment = play.call_args.kwargs["env"]
                         self.assertEqual(environment["SOTC_NATIVE"], "0")
                         self.assertEqual(environment["SOTC_NATIVE_GL"], "1")
+                        self.assertEqual(environment["SOTC_GRAPHICS_API"], saved.get("graphics_api", "auto"))
                         self.assertEqual(environment["PS2X_NATIVE_IOP_BOOT"], "0")
                         self.assertNotIn("PS2X_HIDDEN_WINDOW", environment)
                         self.assertNotIn("PS2X_MODULE_CAPTURE", environment)
@@ -100,9 +106,10 @@ class RecompLauncherTests(unittest.TestCase):
                 self.assertEqual(environment["PS2X_HIDDEN_WINDOW"], "1")
                 self.assertEqual(environment["PS2X_EXIT_AT_FRAME"], "600")
                 self.assertNotIn("PS2X_MODULE_CAPTURE", environment)
-                with patch.dict("os.environ", {"PS2X_EXIT_AT_FRAME": "4000"}):
+                with patch.dict("os.environ", {"PS2X_EXIT_AT_FRAME": "4000", "SOTC_GRAPHICS_API": "vulkan"}):
                     library.launch(test=True)
                 self.assertEqual(play.call_args.kwargs["env"]["PS2X_EXIT_AT_FRAME"], "4000")
+                self.assertEqual(play.call_args.kwargs["env"]["SOTC_GRAPHICS_API"], "vulkan")
 
     def test_setup_and_play_reuse_completed_game_and_external_settings(self):
         with tempfile.TemporaryDirectory() as folder:

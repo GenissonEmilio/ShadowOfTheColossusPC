@@ -13,8 +13,11 @@ import android.os.Handler;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.Display;
+import android.view.DisplayCutout;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
 
@@ -24,6 +27,7 @@ public final class NativeGameActivity extends NativeActivity {
     static { System.loadLibrary(BuildConfig.PORTABLE ? "SotcBootstrap" : "ps2EntryRunner"); }
     private static native String nativeAttachRunner(String path);
     private static native void nativeSetAchievementSession(String session);
+    private static native String nativeAchievementToast();
     public static native boolean nativeHasGame();
     public static native void nativeConfigure(String disc, String bootElf, String saves, String log, int resolutionPercent);
     public static native void nativeSetInput(int buttons, float moveX, float moveY, float cameraX, float cameraY);
@@ -31,17 +35,24 @@ public final class NativeGameActivity extends NativeActivity {
     public static native void nativePause(boolean paused);
     private static native void nativeSetWidescreen(boolean enabled, float aspect);
     private static native void nativeSetRefreshRate(float hz);
+    private static native void nativeSetRendererPreference(int renderer);
+    private static native int nativeRendererBackend();
     static native float[] nativeOptionValues();
     static native void nativeApplyOptions(float[] options);
     static native int nativeOptionCapabilities();
     static native String[] nativeStateSlots();
     static native boolean nativeRequestState(int action, int slot);
     private TouchControlsView controls;
+    private View gameOverlay;
+    private AchievementToastView achievementToast;
     private boolean editing;
     private boolean gameAttached;
     private GameMenu menu;
     private boolean overlayAttached;
     private boolean resumed;
+    private int requestedRenderer;
+    private boolean rendererBridge;
+    private boolean rendererReported;
     private SharedPreferences displayPreferences;
     private DisplayManager displays;
     private boolean refreshRateSupported;
@@ -51,6 +62,8 @@ public final class NativeGameActivity extends NativeActivity {
         @Override public void onDisplayChanged(int id) { updateRefreshRate(); }
     };
     private android.window.OnBackInvokedCallback backCallback;
+    private final Runnable reportRenderer = this::reportRendererFallback;
+    private final Runnable refreshAchievement = this::refreshAchievementToast;
 
     @Override protected void onCreate(Bundle state) {
         String launchLanguage = getIntent().getStringExtra(LauncherLanguage.EXTRA_LANGUAGE);
@@ -76,6 +89,14 @@ public final class NativeGameActivity extends NativeActivity {
             nativeConfigure(disc, new File(disc, DiscImageImporter.BOOT_FILE).getAbsolutePath(),
                     saves.getAbsolutePath(), new File(getFilesDir(), "last-game.log").getAbsolutePath(), 100);
         }
+        requestedRenderer = GraphicsRenderer.validated(getIntent().getIntExtra(
+                GraphicsRenderer.EXTRA_RENDERER, GraphicsRenderer.AUTOMATIC));
+        try {
+            nativeSetRendererPreference(requestedRenderer);
+            rendererBridge = true;
+        } catch (UnsatisfiedLinkError legacyRunner) {
+            // The previously prepared runner uses the default OpenGL ES path.
+        }
         String session = getIntent().getStringExtra(EXTRA_RECOMP_SESSION);
         if (session != null) {
             try {
@@ -84,7 +105,16 @@ public final class NativeGameActivity extends NativeActivity {
                 // Previously prepared runners can still play through the bootstrap.
             }
         }
-        GameOptions options = new GameOptions(getSharedPreferences("sotc-game-options", MODE_PRIVATE));
+        AchievementCatalog achievements = AchievementCatalog.load(this);
+        if (!achievements.badges().isEmpty()) {
+            try {
+                nativeAchievementToast(); // Opt into the Android overlay before native startup.
+                achievementToast = new AchievementToastView(this, achievements);
+            } catch (UnsatisfiedLinkError legacyRunner) {
+                // A previous runner can still draw its own notification.
+            }
+        }
+        GameOptions options = new GameOptions(this, rendererBridge);
         super.onCreate(state);
         gameAttached = true;
         refreshRateSupported = options.supported();
@@ -112,6 +142,7 @@ public final class NativeGameActivity extends NativeActivity {
             }
         });
         controls = new TouchControlsView(labels);
+        gameOverlay = achievementToast == null ? controls : buildAchievementOverlay();
         menu = new GameMenu(this, controls, options, displayPreferences, launchLanguage,
                 this::refreshDisplayMode, this::editControls, () -> {
                     nativeReleaseInput();
@@ -140,9 +171,41 @@ public final class NativeGameActivity extends NativeActivity {
             params.gravity = Gravity.TOP | Gravity.START;
             params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             if (android.os.Build.VERSION.SDK_INT >= 30) params.setFitInsetsTypes(0);
-            getWindowManager().addView(controls, params);
+            getWindowManager().addView(gameOverlay, params);
             overlayAttached = true;
         });
+    }
+
+    private View buildAchievementOverlay() {
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.addView(controls, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout.LayoutParams toastLayout = new FrameLayout.LayoutParams(-2, -2,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        int margin = LauncherScreen.dp(this, 14);
+        toastLayout.topMargin = margin;
+        overlay.addView(achievementToast, toastLayout);
+        achievementToast.setOnApplyWindowInsetsListener((view, insets) -> {
+            DisplayCutout cutout = insets.getDisplayCutout();
+            int top = margin + (cutout == null ? 0 : cutout.getSafeInsetTop());
+            if (toastLayout.topMargin != top) {
+                toastLayout.topMargin = top;
+                view.setLayoutParams(toastLayout);
+            }
+            return insets;
+        });
+        return overlay;
+    }
+
+    private void refreshAchievementToast() {
+        achievementToast.display(nativeAchievementToast(), menu.labels());
+        achievementToast.postDelayed(refreshAchievement, 500);
+    }
+
+    private void updateAchievementToast(boolean paused) {
+        if (achievementToast == null) return;
+        achievementToast.removeCallbacks(refreshAchievement);
+        if (paused) achievementToast.display(null, menu.labels());
+        else refreshAchievementToast();
     }
 
     private boolean attachRunner() {
@@ -164,6 +227,26 @@ public final class NativeGameActivity extends NativeActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         if (menu != null) menu.setLaunchLanguage(intent.getStringExtra(LauncherLanguage.EXTRA_LANGUAGE));
+    }
+
+    int activeRenderer() {
+        return rendererBridge ? GraphicsRenderer.validated(nativeRendererBackend()) : GraphicsRenderer.OPENGL_ES;
+    }
+
+    int requestedRenderer() { return requestedRenderer; }
+
+    private void reportRendererFallback() {
+        if (!resumed || rendererReported || requestedRenderer != GraphicsRenderer.VULKAN) return;
+        int active = activeRenderer();
+        if (active == GraphicsRenderer.AUTOMATIC) {
+            getWindow().getDecorView().postDelayed(reportRenderer, 500);
+            return;
+        }
+        rendererReported = true;
+        if (active == GraphicsRenderer.OPENGL_ES) {
+            Context labels = LauncherLanguage.localized(this, getIntent().getStringExtra(LauncherLanguage.EXTRA_LANGUAGE));
+            Toast.makeText(this, labels.getText(R.string.game_renderer_vulkan_fallback), Toast.LENGTH_LONG).show();
+        }
     }
 
     private void immersive() {
@@ -216,11 +299,14 @@ public final class NativeGameActivity extends NativeActivity {
         if (controls == null || isFinishing() || isDestroyed() || (menu != null && menu.isShowing())) return;
         controls.releaseAll();
         nativePause(true);
+        updateAchievementToast(true);
         menu.show();
     }
 
     private void updatePauseState() {
-        nativePause(!resumed || editing || (menu != null && menu.isShowing()));
+        boolean paused = !resumed || editing || (menu != null && menu.isShowing());
+        nativePause(paused);
+        updateAchievementToast(paused);
     }
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
@@ -230,17 +316,21 @@ public final class NativeGameActivity extends NativeActivity {
     }
     @Override protected void onPause() {
         resumed = false;
+        getWindow().getDecorView().removeCallbacks(reportRenderer);
         if (controls != null) controls.releaseAll();
         if (gameAttached) {
             nativeReleaseInput();
-            nativePause(true);
+            updatePauseState();
         }
         super.onPause();
     }
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
-        if (gameAttached) updatePauseState();
+        if (gameAttached) {
+            updatePauseState();
+            reportRendererFallback();
+        }
     }
     @Override public void onBackPressed() {
         if (gameAttached) menuAction();
@@ -248,12 +338,13 @@ public final class NativeGameActivity extends NativeActivity {
     }
     @Override protected void onDestroy() {
         resumed = false;
+        if (achievementToast != null) achievementToast.removeCallbacks(refreshAchievement);
         if (displays != null) displays.unregisterDisplayListener(refreshListener);
         if (menu != null) menu.dispose();
         if (controls != null) controls.releaseAll();
         if (gameAttached) nativeReleaseInput();
         if (overlayAttached) {
-            getWindowManager().removeViewImmediate(controls);
+            getWindowManager().removeViewImmediate(gameOverlay);
             overlayAttached = false;
         }
         if (android.os.Build.VERSION.SDK_INT >= 33 && backCallback != null) {

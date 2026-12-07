@@ -104,6 +104,8 @@ public final class MainActivity extends Activity {
                 .setMessage(localized.getText(R.string.launcher_touch_help))
                 .setPositiveButton(localized.getText(R.string.launcher_ok), null).show());
         launcher.languageButton.setOnClickListener(view -> chooseLanguage());
+        launcher.settingsButton.setOnClickListener(view -> new LauncherGraphicsSettings(this, localized).showSettings());
+        launcher.achievementsButton.setOnClickListener(view -> AchievementPanel.show(this, localized));
         setContentView(launcher);
         applyLanguage();
         refresh();
@@ -212,6 +214,7 @@ public final class MainActivity extends Activity {
         try {
             Intent intent = new Intent(this, NativeGameActivity.class);
             intent.putExtra("disc", verifiedDisc.directory().getAbsolutePath());
+            intent.putExtra(GraphicsRenderer.EXTRA_RENDERER, GraphicsRenderer.requested(this));
             if (!gameRunning()) {
                 String session = getIntent().getStringExtra(NativeGameActivity.EXTRA_RECOMP_SESSION);
                 if (session != null) intent.putExtra(NativeGameActivity.EXTRA_RECOMP_SESSION, session);

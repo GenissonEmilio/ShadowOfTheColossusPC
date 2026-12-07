@@ -12,7 +12,7 @@ import zipfile
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from stage_on_device_kit import LLVM, PYTHON, REPO, native, sha256
-from verify_on_device_apk import REQUIRED_KIT_ENTRIES, verify_kit
+from verify_on_device_apk import REQUIRED_KIT_ENTRIES, VULKAN_KIT_ENTRY, verify_kit
 
 sys.path.insert(0, str(REPO / "tools"))
 from reconstruct_xff import relocate, verified_bytes
@@ -32,6 +32,7 @@ class KitTests(unittest.TestCase):
 
     def test_kit_allowlist(self):
         self.verify_entries()
+        self.verify_entries(VULKAN_KIT_ENTRY)
         for entry in ("game/NICO.DAT", "lib/libps2EntryRunner.so", "lib/renamed-guest.a",
                       "tools/output/register_functions.cpp", "../payload", "tools\\payload"):
             with self.subTest(entry=entry), self.assertRaises(ValueError):

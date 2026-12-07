@@ -11,7 +11,7 @@ import tempfile
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from stage_on_device_kit import ANDROID_LIBS, EXECUTABLES, PYTHON_LIBRARIES, TOOLS, native
+from stage_on_device_kit import ANDROID_LIBS, EXECUTABLES, PYTHON_LIBRARIES, TOOLS, VULKAN_LIB, native
 
 
 RUNNER_ARCHIVES = {
@@ -21,6 +21,7 @@ RUNNER_ARCHIVES = {
 APK_LIBRARIES = {"libSotcBootstrap.so", *EXECUTABLES, *PYTHON_LIBRARIES}
 DISC_FILES = {"scus_974.72", "nico.dat", "kernel.xff", "manager.xff", "gamecore.xff"}
 FORBIDDEN_EXTENSIONS = (".iso", ".xff", ".elf", ".sotcplay")
+VULKAN_KIT_ENTRY = f"sysroot/usr/lib/aarch64-linux-android/28/{VULKAN_LIB}"
 REQUIRED_KIT_ENTRIES = {
     "tools/prepare_stage.py", "tools/scus-97472-layout.json", "game/scus.toml", "game/extra_stubs.txt",
     "python/lib/python3.14/encodings/__init__.py", "include/ps2_runtime.h",
@@ -55,7 +56,7 @@ def verify_kit(archive):
         raise ValueError(f"Incomplete preparation kit: {sorted(REQUIRED_KIT_ENTRIES - entries)}")
     headers = ("include/", "resource/include/", "sysroot/usr/include/")
     for name in sorted(entries - REQUIRED_KIT_ENTRIES):
-        if name == "tools/stub_deny.txt":
+        if name in {"tools/stub_deny.txt", VULKAN_KIT_ENTRY}:
             continue
         if name.startswith(headers) and not name.endswith((".cpp", ".so", ".o", ".a", ".bin", ".dat", ".zip")):
             continue

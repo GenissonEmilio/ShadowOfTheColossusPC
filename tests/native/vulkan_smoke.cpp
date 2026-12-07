@@ -1,0 +1,438 @@
+// ROM-free pixel checks for the native Vulkan renderer. No surface or window is needed.
+#include "vulkan/vk_backend.h"
+#include "native_history_state.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace
+{
+using namespace native_renderer;
+using native_renderer::detail::Backend;
+
+using Pixel = std::array<uint8_t, 4>;
+constexpr Pixel red{255, 0, 0, 255}, green{0, 255, 0, 255}, blue{0, 0, 255, 255};
+constexpr Pixel yellow{255, 255, 0, 255}, magenta{255, 0, 255, 255};
+constexpr uint32_t width = 62, height = 46;
+constexpr float projection[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0};
+constexpr float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+
+enum : uint64_t
+{
+    texture = 1, halfAlphaTexture, mipAlphaTexture,
+    textured, nearRed, farBlue, farGreen, halfAlphaRed, transparentRed, farBlendBackground, overlap, transient,
+    skyTop, skyBottom, fogNear, fogMiddle, fogFar, fogLate, focusLeft, focusRight, glowLayer, bloomNear, bloomLeft, bloomLate
+};
+
+struct Image
+{
+    std::vector<uint8_t> pixels;
+    uint32_t w = 0, h = 0;
+    uint64_t revision = 0;
+
+    FrameRead read(Backend &backend)
+    {
+        backend.finishFrames();
+        return backend.readFrame(pixels, w, h, &revision);
+    }
+};
+
+void require(bool condition, const char *message)
+{
+    if (!condition)
+    {
+        std::fprintf(stderr, "FAIL: %s\n", message);
+        std::exit(1);
+    }
+}
+
+void pixel(const Image &image, uint32_t x, uint32_t y, const Pixel &expected, const char *message)
+{
+    require(x < image.w && y < image.h && image.pixels.size() == size_t(image.w) * image.h * 4,
+            "valid tightly packed RGBA8 image");
+    const auto *p = &image.pixels[(size_t(y) * image.w + x) * 4];
+    for (size_t channel = 0; channel < expected.size(); ++channel)
+    {
+        if (std::abs(int(p[channel]) - int(expected[channel])) > 1)
+        {
+            std::fprintf(stderr, "At (%u,%u) got %u,%u,%u,%u, expected %u,%u,%u,%u\n", x, y,
+                         unsigned(p[0]), unsigned(p[1]), unsigned(p[2]), unsigned(p[3]),
+                         unsigned(expected[0]), unsigned(expected[1]), unsigned(expected[2]), unsigned(expected[3]));
+            require(false, message);
+        }
+    }
+}
+
+std::array<Vertex, 3> triangle(float w, Pixel color)
+{
+    // Positions are perspective-scaled. UVs describe the whole picture, v down.
+    const auto vertex = [w, color](float x, float y, float u, float v)
+    {
+        return Vertex{x * w, y * w, w, 0, 0, 1, u, v, color[0], color[1], color[2], color[3]};
+    };
+    return {vertex(-1, -1, 0, 1), vertex(3, -1, 2, 1), vertex(-1, 3, 0, -1)};
+}
+
+void upload(Backend &backend, uint64_t mesh, float w, Pixel color)
+{
+    const auto vertices = triangle(w, color);
+    backend.uploadMesh(mesh, vertices.data(), uint32_t(vertices.size()), false);
+    require(backend.hasMesh(mesh), "persistent mesh uploaded");
+}
+
+void uploadRect(Backend &backend, uint64_t mesh, float w, Pixel color, float left, float right,
+                float bottom = -1.0f, float top = 1.0f)
+{
+    const auto vertex = [w, color](float x, float y) {
+        return Vertex{x * w, y * w, w, 0, 0, 1, 0, 0, color[0], color[1], color[2], color[3]};
+    };
+    const std::array<Vertex, 6> box = {
+        vertex(left, bottom), vertex(right, bottom), vertex(left, top),
+        vertex(left, top), vertex(right, bottom), vertex(right, top),
+    };
+    backend.uploadMesh(mesh, box.data(), static_cast<uint32_t>(box.size()), false);
+    require(backend.hasMesh(mesh), "effect mesh uploaded");
+}
+
+void draw(Backend &backend, uint64_t mesh, uint32_t order, DrawState state = {})
+{
+    state.order = order;
+    backend.draw(mesh, state.screen && !state.screenDepthTest ? identity : projection, state);
+}
+
+void publish(Backend &backend, Image &image, uint32_t w = width, uint32_t h = height)
+{
+    backend.endFrame(w, h);
+    require(image.read(backend) == FrameRead::Updated && image.w == w && image.h == h,
+            "new frame published at the requested size");
+}
+}
+
+int main()
+{
+    std::string error;
+    {
+        native_renderer::vulkan::Context probe;
+        if (!probe.initialize({}, error))
+        {
+            std::fprintf(stderr, "SKIP: Vulkan device unavailable: %s\n", error.c_str());
+            return 77;
+        }
+    }
+    std::unique_ptr<Backend> backend(native_renderer::detail::createVulkanBackend(error));
+    require(backend != nullptr, error.c_str());
+
+    Image image;
+    require(image.read(*backend) == FrameRead::Missing, "no frame before the first submission");
+    constexpr uint8_t texels[] = {
+        255, 0, 0, 128,   0, 255, 0, 128,
+        0, 0, 255, 128,   255, 255, 0, 128,
+        255, 0, 255, 128 // 1x1 mip level
+    };
+    constexpr uint8_t halfAlpha[] = {255, 0, 0, 64};
+    backend->uploadTexture(texture, 2, 2, texels, 2);
+    backend->uploadTexture(halfAlphaTexture, 1, 1, halfAlpha, 1);
+    require(backend->hasTexture(texture) && backend->hasTexture(halfAlphaTexture), "textures uploaded");
+    upload(*backend, textured, 2, {128, 128, 128, 128});
+    upload(*backend, nearRed, 0.5f, {255, 0, 0, 128});
+    upload(*backend, farBlue, 4, {0, 0, 255, 128});
+    upload(*backend, farGreen, 4, {0, 255, 0, 128});
+    upload(*backend, halfAlphaRed, 1, {128, 128, 128, 64});
+    upload(*backend, transparentRed, 1, {255, 0, 0, 0});
+    upload(*backend, farBlendBackground, 4, {128, 0, 255, 128});
+
+    DrawState opaque;
+    opaque.blend = Blend::Opaque;
+    DrawState sampled = opaque;
+    sampled.texture = texture;
+    sampled.clamp = 3;
+    backend->beginFrame();
+    draw(*backend, textured, 1, sampled);
+    publish(*backend, image);
+    pixel(image, 15, 11, red, "texture top left");
+    pixel(image, 46, 11, green, "texture top right");
+    pixel(image, 15, 34, blue, "texture bottom left");
+    pixel(image, 46, 34, yellow, "texture bottom right");
+    require(image.read(*backend) == FrameRead::Unchanged, "frame revision stays unchanged between submissions");
+
+    backend->beginFrame();
+    draw(*backend, textured, 1, sampled);
+    publish(*backend, image, 63, 47);
+    pixel(image, 31, 23, {128, 128, 64, 255}, "linear sampling between four texture centers after odd resize");
+
+    sampled.maxLod = 1;
+    backend->beginFrame();
+    draw(*backend, textured, 1, sampled);
+    publish(*backend, image);
+    pixel(image, 31, 23, magenta, "GS perspective selects uploaded mip level");
+
+    backend->beginFrame();
+    draw(*backend, nearRed, 2, opaque);
+    draw(*backend, farGreen, 3, opaque);
+    draw(*backend, farBlue, 1, opaque); // Submitted last, drawn first by layer order.
+    publish(*backend, image);
+    pixel(image, 31, 23, red, "near depth wins against later far geometry");
+
+    DrawState noDepthWrite = opaque;
+    noDepthWrite.noDepthWrite = true;
+    backend->beginFrame();
+    draw(*backend, nearRed, 1, noDepthWrite);
+    draw(*backend, farBlue, 2, opaque);
+    draw(*backend, farGreen, 2, opaque);
+    publish(*backend, image);
+    pixel(image, 31, 23, green, "depth write can be disabled and equal depths retain submission order");
+
+    DrawState sprite = opaque;
+    sprite.screen = true;
+    for (bool depthTest : {false, true})
+    {
+        sprite.screenDepthTest = depthTest;
+        backend->beginFrame();
+        draw(*backend, nearRed, 1, opaque);
+        draw(*backend, farBlue, 2, sprite);
+        publish(*backend, image);
+        pixel(image, 31, 23, depthTest ? red : blue, "only the depth-tested sprite is occluded by nearer geometry");
+    }
+
+    backend->beginFrame();
+    draw(*backend, transparentRed, 1, opaque);
+    draw(*backend, farBlue, 2, opaque);
+    publish(*backend, image);
+    pixel(image, 31, 23, blue, "cutout leaves both color and depth clear");
+
+    DrawState framebufferOnly = opaque;
+    framebufferOnly.framebufferOnlyAlphaFail = true;
+    framebufferOnly.alphaReference = 64;
+    backend->beginFrame();
+    draw(*backend, transparentRed, 1, framebufferOnly);
+    publish(*backend, image);
+    pixel(image, 31, 23, {255, 0, 0, 0}, "FB_ONLY keeps color even below the normal cutout threshold");
+
+    for (bool passesAlpha : {false, true})
+    {
+        backend->beginFrame();
+        draw(*backend, passesAlpha ? nearRed : transparentRed, 1, framebufferOnly);
+        draw(*backend, farBlue, 2, opaque);
+        publish(*backend, image);
+        pixel(image, 31, 23, passesAlpha ? red : blue, "FB_ONLY writes depth only when GEQUAL alpha passes");
+    }
+
+    const auto front = triangle(1, {255, 0, 0, 128});
+    for (const auto backAlpha : {uint8_t{0}, uint8_t{128}})
+    {
+        const auto back = triangle(4, {0, 0, 255, backAlpha});
+        const std::array<Vertex, 6> overlapping = {front[0], front[1], front[2], back[0], back[1], back[2]};
+        backend->uploadMesh(overlap, overlapping.data(), uint32_t(overlapping.size()), false);
+        backend->beginFrame();
+        draw(*backend, overlap, 1, framebufferOnly);
+        publish(*backend, image);
+        pixel(image, 31, 23, red, backAlpha == 0
+            ? "Mixed FB_ONLY keeps near depth before the next primitive's low-alpha color"
+            : "All-pass FB_ONLY keeps near depth before the next primitive");
+    }
+
+    constexpr uint8_t mipAlpha[] = {
+        255, 0, 0, 128,   255, 0, 0, 128,
+        255, 0, 0, 128,   255, 0, 0, 128,
+        255, 0, 0, 32,
+    };
+    backend->uploadTexture(mipAlphaTexture, 2, 2, mipAlpha, 2);
+    auto mipTest = framebufferOnly;
+    mipTest.texture = mipAlphaTexture;
+    mipTest.lodK = 1.0f;
+    mipTest.lodScale = 0.0f;
+    for (const auto maxLod : {0.0f, 1.0f})
+    {
+        mipTest.maxLod = maxLod;
+        backend->beginFrame();
+        draw(*backend, textured, 1, mipTest);
+        draw(*backend, farBlue, 2, opaque);
+        publish(*backend, image);
+        pixel(image, 31, 23, maxLod == 0.0f ? red : blue, "FB_ONLY tests alpha from the mip selected for the draw");
+    }
+
+    constexpr std::array<Blend, 3> modes = {Blend::Normal, Blend::Additive, Blend::Subtract};
+    // GS texture alpha 0x40 times vertex alpha 0x40 gives a blend alpha of about 0.25.
+    constexpr std::array<Pixel, 3> blends = {Pixel{160, 0, 191, 64}, Pixel{192, 0, 255, 64}, Pixel{64, 0, 255, 64}};
+    constexpr std::array<const char *, 3> messages = {"normal alpha blend", "additive alpha blend", "subtract alpha blend"};
+    for (size_t i = 0; i < modes.size(); ++i)
+    {
+        DrawState shade;
+        shade.texture = halfAlphaTexture;
+        shade.blend = modes[i];
+        backend->beginFrame();
+        draw(*backend, halfAlphaRed, 2, shade);
+        draw(*backend, farBlendBackground, 1, opaque); // Layer order must also hold when a draw reads destination color.
+        publish(*backend, image);
+        pixel(image, 31, 23, blends[i], messages[i]);
+    }
+
+    backend->beginFrame();
+    const auto vertices = triangle(1, {255, 0, 0, 128});
+    auto *mesh = backend->frameMesh(3);
+    require(mesh != nullptr, "transient vertex data allocated");
+    std::copy(vertices.begin(), vertices.end(), mesh);
+    uint32_t base = 0;
+    auto *indices = backend->frameMeshIndices(3, base);
+    require(indices != nullptr, "transient index data allocated");
+    indices[0] = base + 2;
+    indices[1] = base;
+    indices[2] = base + 1;
+    backend->commitFrameMesh(transient, 3, 3);
+    draw(*backend, transient, 1, opaque);
+    publish(*backend, image);
+    pixel(image, 31, 23, red, "indexed transient mesh produces its expected pixels");
+
+    const Image previous = image;
+    backend->beginFrame();
+    draw(*backend, farBlue, 1, opaque);
+    backend->holdFrame();
+    backend->endFrame(25, 31);
+    require(image.read(*backend) == FrameRead::Unchanged && previous.revision == image.revision &&
+            previous.w == image.w && previous.h == image.h && previous.pixels == image.pixels,
+            "held frame keeps the last complete output");
+
+    // Deliberately submit the sky on a later layer. Fog builds its backdrop
+    // independently of the scene pass and keeps the depth through the resume.
+    uploadRect(*backend, skyTop, 1.0f, {0, 0, 255, 128}, -1, 1, 0, 1);
+    uploadRect(*backend, skyBottom, 1.0f, {0, 255, 0, 128}, -1, 1, -1, 0);
+    uploadRect(*backend, fogNear, 0.5f, {255, 0, 0, 128}, -1, -1.0f / 3);
+    uploadRect(*backend, fogMiddle, 3.4f, {255, 0, 0, 128}, -1.0f / 3, 1.0f / 3);
+    uploadRect(*backend, fogFar, 6.5f, {255, 0, 0, 128}, 1.0f / 3, 1);
+    upload(*backend, fogLate, 12, {255, 255, 0, 128});
+    DrawState backdrop = opaque;
+    backdrop.background = true;
+    backdrop.screen = true;
+    Fog fog;
+    fog.enabled = true;
+    fog.start = 1.0f;
+    fog.width = 4.0f;
+    fog.steps = 4;
+    backend->beginFrame();
+    backend->setFog(fog);
+    draw(*backend, skyTop, 50, backdrop);
+    draw(*backend, skyBottom, 50, backdrop);
+    draw(*backend, fogNear, 2, opaque);
+    draw(*backend, fogMiddle, 2, opaque);
+    draw(*backend, fogFar, 2, opaque);
+    draw(*backend, fogLate, 5, opaque);
+    publish(*backend, image);
+    pixel(image, 5, 6, red, "near geometry stays outside the depth fog");
+    pixel(image, 31, 6, {128, 0, 128, 255}, "middle distance uses the quantized fog slice and top sky color");
+    pixel(image, 56, 6, blue, "far geometry fully fades into the sky");
+    pixel(image, 56, 38, green, "backdrop sampling preserves the native top-row-first coordinates");
+
+    fog.steps = 0;
+    DrawState fogged = opaque;
+    fogged.fogged = true;
+    backend->beginFrame();
+    backend->setFog(fog);
+    draw(*backend, skyTop, 50, backdrop);
+    draw(*backend, skyBottom, 50, backdrop);
+    draw(*backend, fogMiddle, 5, fogged);
+    publish(*backend, image, 48, 40);
+    pixel(image, 24, 4, {102, 0, 153, 255}, "explicitly fogged draws sample the backdrop after resizing");
+    pixel(image, 4, 34, green, "the backdrop fills untouched pixels");
+
+    uploadRect(*backend, focusLeft, 0.5f, {255, 0, 0, 128}, -1, 0);
+    uploadRect(*backend, focusRight, 4.0f, {0, 0, 255, 128}, 0, 1);
+    DepthOfField focus;
+    focus.enabled = true;
+    focus.zB = 1.0f;
+    focus.focusZ = 1;
+    focus.slices = 1;
+    focus.rounds = 1;
+    backend->beginFrame();
+    backend->setDepthOfField(focus);
+    draw(*backend, focusLeft, 2, opaque);
+    draw(*backend, focusRight, 2, opaque);
+    draw(*backend, fogLate, focus.order + 1, opaque);
+    publish(*backend, image, 512, 512);
+    pixel(image, 255, 256, red, "the near side of the focus boundary stays sharp");
+    const auto *blurred = &image.pixels[(size_t{256} * image.w + 256) * 4];
+    require(blurred[0] > 20 && blurred[0] < 128 && blurred[2] > 128 && blurred[2] < 235 && blurred[3] == 255,
+            "only the far side of the focus boundary samples the blurred picture");
+    pixel(image, 500, 256, blue, "depth-of-field reduction preserves flat colors away from the boundary");
+
+    upload(*backend, glowLayer, 2.0f, {0, 255, 0, 128});
+    GlowComposite glow;
+    glow.enabled = true;
+    glow.rounds = 3;
+    for (bool sharp : {true, false})
+    {
+        glow.amountA = sharp ? 0.5f : 0.0f;
+        glow.amountB = sharp ? 0.0f : 0.5f;
+        backend->beginFrame();
+        backend->setGlowComposite(glow);
+        draw(*backend, farBlue, 1, opaque);
+        draw(*backend, focusLeft, 2, opaque);
+        draw(*backend, glowLayer, glow.order, opaque);
+        draw(*backend, farGreen, glow.order + 1, opaque);
+        publish(*backend, image, 128, 96);
+        pixel(image, 12, 48, red, "glow layer respects the picture depth");
+        pixel(image, 115, 48, {0, 128, 128, 255}, sharp ? "sharp glow composites once" : "reduced glow composites once");
+    }
+
+    upload(*backend, bloomNear, 0.5f, {0, 0, 255, 128});
+    uploadRect(*backend, bloomLeft, 0.5f, {0, 0, 255, 128}, -1, 0);
+    uploadRect(*backend, bloomLate, 1.0f, {255, 0, 0, 128}, 0.5f, 1, 0.5f, 1);
+    Bloom bloom;
+    bloom.enabled = true;
+    bloom.zB = 1.0f;
+    bloom.color[1] = 1.0f;
+    bloom.color[3] = 0.5f;
+    DrawState bloomOverlay = opaque;
+    bloomOverlay.screen = true;
+    constexpr Pixel bloomed{0, 128, 255, 255};
+    const auto drawBloom = [&](bool farHalf, uint32_t frameWidth = 128) {
+        backend->beginFrame();
+        backend->setBloom(bloom);
+        draw(*backend, farHalf ? farBlue : bloomNear, 1, opaque);
+        if (farHalf)
+        {
+            draw(*backend, bloomLeft, 2, opaque);
+            draw(*backend, bloomLate, bloom.order + 1, bloomOverlay);
+        }
+        publish(*backend, image, frameWidth, 96);
+    };
+    drawBloom(true);
+    pixel(image, 10, 58, blue, "bloom mask excludes near depth");
+    pixel(image, 118, 58, bloomed, "bloom adds its colored mask over far geometry");
+    pixel(image, 118, 10, red, "later HUD colors cover the bloom");
+
+    std::vector<uint8_t> savedBloom;
+    require(backend->captureState(savedBloom, error), "capture bloom history");
+    native_renderer::detail::HistoryState history;
+    require(native_renderer::detail::decodeHistoryState(savedBloom, history, error), "decode GPH1 bloom history");
+    const bool legacy = std::getenv("SOTC_BLOOM_OLD") != nullptr;
+    require(history.bloom == legacy && history.gsBloom != legacy, "save state records the selected bloom history");
+
+    backend->beginFrame();
+    draw(*backend, bloomNear, 1, opaque);
+    backend->holdFrame();
+    backend->endFrame(128, 96);
+    require(image.read(*backend) == FrameRead::Unchanged, "a held frame leaves bloom unpublished");
+    drawBloom(false);
+    pixel(image, 118, 58, bloomed, "a held frame preserves the temporal bloom");
+    pixel(image, 10, 58, blue, "bloom history keeps its spatial mask");
+
+    backend->beginFrame();
+    draw(*backend, bloomNear, 1, opaque);
+    publish(*backend, image, 128, 96);
+    drawBloom(false);
+    pixel(image, 118, 58, blue, "turning bloom off clears its history");
+
+    require(backend->restoreState(savedBloom, error), "restore GPH1 bloom history");
+    drawBloom(false);
+    pixel(image, 118, 58, bloomed, "restored history participates in temporal bloom");
+    drawBloom(false, 132);
+    pixel(image, 118, 58, blue, "resizing discards history even when the GS bloom extent is unchanged");
+
+    std::printf("PASS: Vulkan geometry, frame output, depth fog, depth of field, glow and %s bloom\n",
+                legacy ? "legacy" : "GS");
+}

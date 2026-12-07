@@ -6,6 +6,7 @@
 #include "runtime/native_renderer.h"
 
 #include <functional>
+#include <memory>
 #include <mutex>
 
 namespace native_renderer::detail
@@ -145,6 +146,11 @@ namespace native_renderer::detail
     Backend *createMetalBackend();
     // makeCurrent: makes the OpenGL context current (on the thread that will draw).
     Backend *createGlBackend(std::function<void()> makeCurrent, bool sharePresentation);
+#if defined(PS2X_HAVE_VULKAN)
+    // The surface must outlive shutdownGl(). Install before starting the guest.
+    bool adoptVulkanBackend(std::unique_ptr<Backend> backend, std::function<bool()> usable = {},
+                            std::function<bool()> frameReady = {});
+#endif
     // The host's present hook (native_renderer::setPresentHook), for the GL backend.
     const std::function<void(uint32_t, uint32_t, uint32_t)> &presentHook();
 }
