@@ -463,7 +463,24 @@ namespace
 // as they are (id 0: the frame is in the uploaded texture).
 static Texture2D g_directFrame{};
 
+#if defined(__ANDROID__)
+static bool androidReusesNativeFrame()
+{
+    const char *option = std::getenv("SOTC_REUSE_NATIVE_FRAME");
+    return !option || option[0] != '0';
+}
+#endif
+
 #ifdef PS2X_DESKTOP_VIDEO
+static double frameGapPercentileMs(const std::vector<double> &sortedGaps, size_t percentile)
+{
+    if (sortedGaps.empty())
+        return 0.0;
+    const size_t rank = (sortedGaps.size() * percentile + 99u) / 100u;
+    return sortedGaps[rank - 1u] * 1000.0;
+}
+
+#if !defined(__ANDROID__)
 static GLFWwindow *g_nativeGlContext = nullptr;
 static GLFWwindow *g_nativeUnsharedGlContext = nullptr;
 
@@ -475,6 +492,7 @@ static void shutdownNativeDesktopGl()
     if (g_nativeUnsharedGlContext)
         glfwDestroyWindow(std::exchange(g_nativeUnsharedGlContext, nullptr));
 }
+#endif
 
 static Texture2D viewNativeFrame(const native_renderer::PresentationFrame &frame)
 {
@@ -1151,6 +1169,8 @@ bool PS2Runtime::initialize(const char *title)
             glfwSetJoystickCallback(nullptr);
 #endif
 #if defined(__ANDROID__)
+        // Keep the renderer.env reference mode on the traditional CPU path.
+        if (!androidReusesNativeFrame()) setenv("SOTC_SHARED_PRESENT", "0", 1);
         if (!IsWindowReady() || !ps2x::android::initializeRenderer())
         {
             std::cerr << "Could not initialize the Android GLES renderer" << std::endl;
@@ -1246,6 +1266,9 @@ bool PS2Runtime::initialize(const char *title)
         native_renderer::setGlContext([] {});
 #endif
         hostmenu::load();
+#if defined(__ANDROID__)
+        ps2x::android::initializeOptions();
+#endif
         desktop_input::initialize();
 #ifdef PS2X_DESKTOP_VIDEO
         desktop_video::setWindowResolution(hostmenu::settings().windowResolution);
@@ -1253,6 +1276,10 @@ bool PS2Runtime::initialize(const char *title)
             desktop_video::setFullscreen(hostmenu::settings().fullscreen);
         std::string shaderError;
         const bool shaderOk = desktop_video::loadShader(std::getenv("SOTC_SHADER"), shaderError);
+#if defined(__ANDROID__)
+        ps2x::android::setPresentationOptions(desktop_video::fxaaAvailable(), desktop_video::frameGenerationAvailable(),
+                                             desktop_video::fsrAvailable());
+#endif
         if (!shaderOk) std::cerr << "[video] " << shaderError << std::endl;
         if (const char *status = std::getenv("SOTC_SHADER_STATUS"))
         {
@@ -3379,13 +3406,14 @@ void PS2Runtime::run()
 #if defined(__ANDROID__)
     bool audioPaused = false;
     float audioVolumeBeforePause = 1.0f;
-    const char *reuseOption = std::getenv("SOTC_REUSE_NATIVE_FRAME");
-    const bool reuseNativeFrame = !reuseOption || reuseOption[0] != '0';
-    uint64_t nativeFrameSerial = 0;
+    const bool reuseNativeFrame = androidReusesNativeFrame();
     const bool logAndroidFrames = native_renderer::detail::androidFrameStatsEnabled();
     native_renderer::detail::AndroidFrameStats lastAndroidFrameStats;
-    double androidFrameWindowStart = GetTime();
-    uint64_t androidHostFrames = 0, androidUploads = 0, androidReusedFrames = 0;
+    desktop_video::FrameCounts lastAndroidPresentation;
+    bool androidFrameWindowActive = false;
+    double androidFrameWindowStart = 0, lastAndroidRealTime = -1.0;
+    std::vector<double> androidRealFrameGaps;
+    uint64_t androidUploads = 0, androidSharedFrames = 0, androidReusedFrames = 0;
 #endif
     while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
     {
@@ -3400,11 +3428,23 @@ void PS2Runtime::run()
         }
         if (paused || eglGetCurrentContext() == EGL_NO_CONTEXT)
         {
+            androidFrameWindowActive = false;
             PollInputEvents();
             if (WindowShouldClose())
                 break;
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
             continue;
+        }
+        if (logAndroidFrames && !androidFrameWindowActive)
+        {
+            // Start a fresh sample after the activity or surface was suspended.
+            androidFrameWindowStart = GetTime();
+            lastAndroidFrameStats = native_renderer::detail::androidFrameStats();
+            lastAndroidPresentation = presentation;
+            lastAndroidRealTime = -1.0;
+            androidRealFrameGaps.clear();
+            androidUploads = androidSharedFrames = androidReusedFrames = 0;
+            androidFrameWindowActive = true;
         }
 #endif
 #if !(defined(__vita__) && defined(PS2X_VITA_SDL2_SHIM))
@@ -3424,7 +3464,8 @@ void PS2Runtime::run()
         desktop_video::setWindowResolution(hostmenu::settings().windowResolution);
         if (!IsWindowHidden()) desktop_video::setFullscreen(hostmenu::settings().fullscreen);
         const bool visible = !IsWindowHidden() && !IsWindowMinimized();
-        const bool frameGeneration = nativeRequested && hostmenu::settings().frameGeneration;
+        const bool frameGeneration = nativeRequested && hostmenu::settings().frameGeneration &&
+                                     desktop_video::frameGenerationAvailable();
         const bool interpolationEnabled = frameGeneration && !hostmenu::isOpen() && !savestates::busy();
         desktop_video::updatePresentation(visible && hostmenu::settings().vsync,
                                           native_renderer::tuning().frameCap30, frameGeneration);
@@ -3515,6 +3556,7 @@ void PS2Runtime::run()
         bool nativeOnScreen = false;
 #if defined(__ANDROID__)
         bool uploadedNativeFrame = false;
+        bool acquiredSharedFrame = false;
 #endif
 #ifdef PS2X_DESKTOP_VIDEO
         if (!interpolationEnabled)
@@ -3551,9 +3593,25 @@ void PS2Runtime::run()
             native_renderer::PresentationFrame frame{};
             const uint64_t lastRevision = nativeRevision;
             const uint64_t readStart = logStats || tracePresentationStalls ? native_renderer::nowUs() : 0;
-            const auto frameRead = presentingPair ? native_renderer::FrameRead::Unchanged :
-                native_renderer::readPresentationFrame(frame, nativePixels, nativeRevision,
+            auto frameRead = native_renderer::FrameRead::Unchanged;
+            if (!presentingPair)
+            {
+#if defined(__ANDROID__)
+                if (!reuseNativeFrame)
+                {
+                    // The benchmark reference re-uploads even a repeated CPU frame.
+                    uint64_t readRevision = 0;
+                    frameRead = native_renderer::readFrame(nativePixels, frame.width, frame.height, readRevision);
+                    if (frameRead == native_renderer::FrameRead::Updated)
+                        nativeRevision = readRevision;
+                }
+                else
+                    frameRead = native_renderer::readPresentationFrame(frame, nativePixels, nativeRevision);
+#else
+                frameRead = native_renderer::readPresentationFrame(frame, nativePixels, nativeRevision,
                     !frameGeneration && !hostmenu::isOpen() && !savestates::busy());
+#endif
+            }
             tracePresentation("read", readStart);
             if (logStats && frame.wait != native_renderer::PresentationWait::NotRequested)
             {
@@ -3568,9 +3626,6 @@ void PS2Runtime::run()
             cpuFrame = frame.texture == 0;
             const uint64_t readUs = logStats && cpuFrame && frameRead == native_renderer::FrameRead::Updated ?
                 native_renderer::nowUs() - readStart : 0;
-#elif defined(__ANDROID__)
-            uint64_t serial = reuseNativeFrame ? nativeFrameSerial : 0u;
-            const auto frameRead = native_renderer::readFrame(nativePixels, nw, nh, serial);
 #else
             const auto frameRead = native_renderer::readFrame(nativePixels, nw, nh, nativeRevision);
 #endif
@@ -3581,9 +3636,12 @@ void PS2Runtime::run()
                 interpolationPrevious = sharedNative.texture ? viewNativeFrame(sharedNative) : nativeTex;
                 retiredSharedTexture = sharedNative.texture;
                 sharedNative = frame;
+#if defined(__ANDROID__)
+                acquiredSharedFrame = !cpuFrame;
+#endif
                 if (!cpuFrame && logStats)
                     ++displayTiming.shared;
-                if (interpolationEnabled)
+                if (interpolationEnabled && nativeRevision != lastRevision)
                 {
                     const double arrived = GetTime();
                     const double period = arrived - previousNativeArrival;
@@ -3627,7 +3685,6 @@ void PS2Runtime::run()
                         ++nativeFrameUploads;
 #if defined(__ANDROID__)
                         uploadedNativeFrame = true;
-                        nativeFrameSerial = serial;
 #endif
                     }
                     else
@@ -3646,36 +3703,6 @@ void PS2Runtime::run()
                 nativeOnScreen = true;
             }
         }
-#if defined(__ANDROID__)
-        if (logAndroidFrames)
-        {
-            ++androidHostFrames;
-            androidUploads += uploadedNativeFrame;
-            androidReusedFrames += nativeOnScreen && !uploadedNativeFrame;
-            const double now = GetTime();
-            const double window = now - androidFrameWindowStart;
-            if (window >= 5.0)
-            {
-                const auto stats = native_renderer::detail::androidFrameStats();
-                const auto averageMs = [](uint64_t micros, uint64_t count)
-                {
-                    return count ? static_cast<double>(micros) / (1000.0 * count) : 0.0;
-                };
-                const auto published = stats.published - lastAndroidFrameStats.published;
-                std::fprintf(stderr,
-                             "[android:frame] %.1f s | threaded=%d reuse=%d | host %.1f fps native %.1f fps | uploads %llu reused %llu | "
-                             "render %.2f ms readback %.2f ms handoff %.2f ms\n",
-                             window, native_renderer::tuning().renderThread, reuseNativeFrame, androidHostFrames / window, published / window,
-                             static_cast<unsigned long long>(androidUploads), static_cast<unsigned long long>(androidReusedFrames),
-                             averageMs(stats.renderUs - lastAndroidFrameStats.renderUs, stats.rendered - lastAndroidFrameStats.rendered),
-                             averageMs(stats.readbackUs - lastAndroidFrameStats.readbackUs, published),
-                             averageMs(stats.handoffUs - lastAndroidFrameStats.handoffUs, stats.submitted - lastAndroidFrameStats.submitted));
-                androidFrameWindowStart = now;
-                androidHostFrames = androidUploads = androidReusedFrames = 0;
-                lastAndroidFrameStats = stats;
-            }
-        }
-#endif
 #ifdef PS2X_DESKTOP_VIDEO
         // The native texture already contains the complete picture. Latching
         // the fallback here drains the GS worker and can upload the same
@@ -3717,6 +3744,7 @@ void PS2Runtime::run()
         const Texture2D &picture = nativeTex;
 #endif
         const Texture2D &shownTex = nativeOnScreen ? picture : (g_directFrame.id ? g_directFrame : frameTex);
+#if !defined(__ANDROID__)
         // F9: the same moment twice, for comparing: the emulated picture (the
         // native one hidden for a few frames so the GS draws), the native one,
         // and the list of the native draws of that frame, in shots/f8_<n>_*.
@@ -3749,6 +3777,7 @@ void PS2Runtime::run()
                 std::fprintf(stderr, "[f8] %s_{emulated,native}.png, %s_draws.txt\n", base.c_str(), base.c_str());
             }
         }
+#endif
 #else
         const Texture2D &shownTex = g_directFrame.id ? g_directFrame : frameTex;
 #endif
@@ -3811,12 +3840,6 @@ void PS2Runtime::run()
             };
             const double currentGap = lastRealTime >= 0.0 ? statsTime - lastRealTime : 0.0;
             std::sort(realFrameGaps.begin(), realFrameGaps.end());
-            const auto gapPercentileMs = [&realFrameGaps](size_t percentile) {
-                if (realFrameGaps.empty())
-                    return 0.0;
-                const size_t rank = (realFrameGaps.size() * percentile + 99u) / 100u;
-                return realFrameGaps[rank - 1u] * 1000.0;
-            };
             std::cerr << "[display] t=" << static_cast<int>(statsTime)
                       << " nativeCopyMs=" << averageMs(displayTiming.readUs, displayTiming.uploads)
                       << " nativeUploadMs=" << averageMs(displayTiming.uploadUs, displayTiming.uploads)
@@ -3833,9 +3856,9 @@ void PS2Runtime::run()
                       << " interpolationMs=" << averageMs(displayTiming.interpolationUs, displayTiming.interpolations)
                       << " interpolations=" << displayTiming.interpolations
                       << " realGapSamples=" << realFrameGaps.size()
-                      << " realGapP95Ms=" << gapPercentileMs(95)
-                      << " realGapP99Ms=" << gapPercentileMs(99)
-                      << " longestRealGapMs=" << std::max(gapPercentileMs(100), currentGap * 1000.0)
+                      << " realGapP95Ms=" << frameGapPercentileMs(realFrameGaps, 95)
+                      << " realGapP99Ms=" << frameGapPercentileMs(realFrameGaps, 99)
+                      << " longestRealGapMs=" << std::max(frameGapPercentileMs(realFrameGaps, 100), currentGap * 1000.0)
                       << std::endl;
             displayTiming = {};
             realFrameGaps.clear();
@@ -4162,6 +4185,56 @@ void PS2Runtime::run()
         // swapped several times while the window and overlay keep updating.
         const uint64_t previousRealFrames = presentation.real;
         presentation.submit(hostFrame);
+#if defined(__ANDROID__)
+        if (logAndroidFrames)
+        {
+            const double now = GetTime();
+            if (presentation.real != previousRealFrames)
+            {
+                if (lastAndroidRealTime >= 0.0)
+                    androidRealFrameGaps.push_back(now - lastAndroidRealTime);
+                lastAndroidRealTime = now;
+            }
+            androidUploads += uploadedNativeFrame;
+            androidSharedFrames += acquiredSharedFrame;
+            androidReusedFrames += nativeOnScreen && !uploadedNativeFrame && !acquiredSharedFrame;
+            const double window = now - androidFrameWindowStart;
+            if (window >= 5.0)
+            {
+                const auto stats = native_renderer::detail::androidFrameStats();
+                const auto averageMs = [](uint64_t micros, uint64_t count)
+                {
+                    return count ? static_cast<double>(micros) / (1000.0 * count) : 0.0;
+                };
+                const auto published = stats.published - lastAndroidFrameStats.published;
+                const auto real = presentation.real - lastAndroidPresentation.real;
+                const auto generated = presentation.generated - lastAndroidPresentation.generated;
+                const auto repeated = presentation.repeated - lastAndroidPresentation.repeated;
+                std::sort(androidRealFrameGaps.begin(), androidRealFrameGaps.end());
+                std::fprintf(stderr,
+                             "[android:frame] %.1f s | threaded=%d reuse=%d | host %.1f fps native %.1f fps | "
+                             "uploads %llu shared %llu reused %llu | "
+                             "render %.2f ms readback %.2f ms handoff %.2f ms | "
+                             "realFps=%.1f generatedFps=%.1f repeatedFps=%.1f "
+                             "realGapSamples=%zu realGapP95Ms=%.2f realGapP99Ms=%.2f\n",
+                             window, native_renderer::tuning().renderThread, reuseNativeFrame,
+                             (real + generated + repeated) / window, published / window,
+                             static_cast<unsigned long long>(androidUploads), static_cast<unsigned long long>(androidSharedFrames),
+                             static_cast<unsigned long long>(androidReusedFrames),
+                             averageMs(stats.renderUs - lastAndroidFrameStats.renderUs, stats.rendered - lastAndroidFrameStats.rendered),
+                             averageMs(stats.readbackUs - lastAndroidFrameStats.readbackUs, published),
+                             averageMs(stats.handoffUs - lastAndroidFrameStats.handoffUs, stats.submitted - lastAndroidFrameStats.submitted),
+                             real / window, generated / window, repeated / window,
+                             androidRealFrameGaps.size(), frameGapPercentileMs(androidRealFrameGaps, 95),
+                             frameGapPercentileMs(androidRealFrameGaps, 99));
+                androidFrameWindowStart = now;
+                androidUploads = androidSharedFrames = androidReusedFrames = 0;
+                lastAndroidFrameStats = stats;
+                lastAndroidPresentation = presentation;
+                androidRealFrameGaps.clear();
+            }
+        }
+#endif
         if (presentation.real != previousRealFrames)
         {
             if (logStats)
@@ -4228,7 +4301,7 @@ void PS2Runtime::run()
         m_debugUiShutdownCallback(*this, m_debugUiUserData);
         m_debugUiInitialized = false;
     }
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) && !defined(PS2X_DESKTOP_VIDEO)
     ps2x::android::shutdownRenderer();
 #endif
     UnloadTexture(frameTex);
@@ -4239,7 +4312,11 @@ void PS2Runtime::run()
     native_renderer::releasePresentationFrame(sharedNative.texture);
     if (previousNativeTex.id) UnloadTexture(previousNativeTex);
     desktop_video::shutdown();
+#if defined(__ANDROID__)
+    ps2x::android::shutdownRenderer();
+#else
     shutdownNativeDesktopGl();
+#endif
 #endif
     CloseWindow();
 

@@ -23,6 +23,7 @@
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
 #include <malloc.h>
+#include "runtime/ps2_android_runtime.h"
 #elif defined(__APPLE__)
 #define GL_SILENCE_DEPRECATION
 #include <OpenGL/gl3.h>
@@ -53,8 +54,11 @@ extern "C" unsigned int _newlib_heap_size_user;      // ps2_vita_runtime.cpp
 #endif
 
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
-#define PS2X_NATIVE_GL_SHARED 1
+#define PS2X_NATIVE_GL_DESKTOP 1
 #include "../desktop_frame_pacing.h"
+#endif
+#if defined(PS2X_NATIVE_GL_DESKTOP) || defined(__ANDROID__)
+#define PS2X_NATIVE_GL_SHARED 1
 #endif
 
 #include "ThreadNaming.h"
@@ -81,7 +85,7 @@ extern "C" unsigned int _newlib_heap_size_user;      // ps2_vita_runtime.cpp
 namespace
 {
     constexpr float kNearW = 0.1f;
-#if defined(PS2X_NATIVE_GL_SHARED)
+#if defined(PS2X_NATIVE_GL_DESKTOP)
     using native_renderer::detail::PalSolarFlare;
     thread_local const PalSolarFlare *stagedPalSolarFlare = nullptr;
 
@@ -140,7 +144,7 @@ void main()
 }
 )";
 #endif
-#if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
+#if !defined(PS2X_NATIVE_VITA)
     bool alphaBatching()
     {
         static const bool enabled = [] {
@@ -353,7 +357,7 @@ void main()
 }
 )";
 
-#if defined(PS2X_NATIVE_GL_SHARED)
+#if defined(PS2X_NATIVE_GL_DESKTOP)
     const char *kShadowVolumeVertex = R"(layout(location = 0) in vec3 aPos;
 uniform vec4 uClip[4];
 void main()
@@ -724,7 +728,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         uint64_t bytes = 0;
         uint8_t alphaMin = 0, alphaMax = 255;
         std::vector<std::array<uint8_t, 2>> triangleAlpha;
-#if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
+#if !defined(PS2X_NATIVE_VITA)
         // The CPU copy keeps only the inputs needed to bound screen coverage.
         // Frame-arena meshes can use the original frame vertices and indices.
         std::vector<AlphaPosition> alphaPositions;
@@ -790,7 +794,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         float clip[16];
     };
 
-#if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
+#if !defined(PS2X_NATIVE_VITA)
     struct AlphaBounds
     {
         double left = 0, right = 0, bottom = 0, top = 0;
@@ -877,11 +881,13 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         const double w = coord[2] - margin[2];
         if (w < 2 * kNearW)
         {
+#if !defined(__ANDROID__)
             // gl_Position.z = w - 0.2. The near plane clips a triangle
             // completely when even the upper bound on every w is below 0.1.
             // Leave a margin for the shader's final subtraction as well.
             if (coord[2] + margin[2] < kNearW - kAlphaPositionError)
                 return {0, 0, 0, 0, true, false, true};
+#endif
             return {};
         }
         const double x = coord[0] / coord[2], y = coord[1] / coord[2];
@@ -949,7 +955,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         // The GS chain (as Metal): 0 mask 256, 1 128, 2 64, 3 64 lerped, 4 64 history, 5 128, 6 256.
         Target gsBloom[7];
         bool gsBloomHistory = false;
-#if defined(PS2X_NATIVE_GL_SHARED)
+#if defined(PS2X_NATIVE_GL_DESKTOP)
         Target solarMask, solarHistory;
         GLuint solarProgram = 0, solarBuffer = 0;
         struct SolarUniforms
@@ -1106,7 +1112,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         }
         std::vector<Draw> draws;
         std::vector<uint64_t> drawOrder; // layer << 32 | index: the draws in layer order, stable (sorting the draws themselves moved ~450 bytes each)
-#if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
+#if !defined(PS2X_NATIVE_VITA)
         // Indexed skin vertices are shared by multiple triangles of a draw.
         std::vector<AlphaBounds> alphaVertexBounds;
 #endif
@@ -1281,6 +1287,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         uint64_t pixelRevision = 0;
         uint64_t bufferedAfter = 0;
         bool sharePresentation = false;
+#if defined(__ANDROID__)
+        static constexpr bool bufferPresentation = false;
+#else
         const bool bufferPresentation = [] {
             if (const char *value = std::getenv("SOTC_NATIVE_SHARED_BUFFER"))
                 return std::strcmp(value, "1") == 0;
@@ -1292,6 +1301,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             return false;
 #endif
         }();
+#endif
 #endif
 #if defined(__ANDROID__)
         uint64_t readbackUs = 0;
@@ -1464,7 +1474,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
             if (!mainProgram || !quadProgram)
                 return false;
-#if defined(PS2X_NATIVE_GL_SHARED)
+#if defined(PS2X_NATIVE_GL_DESKTOP)
             const char *palPreview = std::getenv("SOTC_PAL_NATIVE_PREVIEW");
             if (palPreview && (std::strcmp(palPreview, "play") == 0 || std::strcmp(palPreview, "present") == 0 ||
                                std::strcmp(palPreview, "compare") == 0))
@@ -1481,6 +1491,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
 #if !defined(PS2X_NATIVE_VITA)
             maxAnisotropy = queryMaxAnisotropy();
+#if defined(__ANDROID__)
+            ps2x::android::setMaxAnisotropy(maxAnisotropy);
+#endif
             std::cerr << "[native:gl] maximum texture anisotropy " << maxAnisotropy << 'x' << std::endl;
             glGenVertexArrays(1, &vao);
             glBindVertexArray(vao);
@@ -1909,7 +1922,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 
         bool captureHistory(std::vector<uint8_t> &out, std::string &error)
         {
-#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+#if defined(_WIN32) || defined(__linux__)
             native_renderer::detail::HistoryState state;
             state.width = width; state.height = height;
             state.bloom = bloomHistory; state.gsBloom = gsBloomHistory;
@@ -1957,13 +1970,13 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             ps2state::Writer writer(out, error, native_renderer::detail::HistoryStateLimit);
             return native_renderer::detail::historyStateCodec(writer, state);
 #else
-            (void)out; error = "Temporal history snapshots require desktop OpenGL on Windows or Linux."; return false;
+            (void)out; error = "Temporal history snapshots are unavailable on this platform."; return false;
 #endif
         }
 
         bool restoreHistory(const native_renderer::detail::HistoryState &state, std::string &error)
         {
-#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+#if defined(_WIN32) || defined(__linux__)
             GLint framebuffer = 0, readFramebuffer = 0, texture = 0, alignment = 0, rowLength = 0, skipRows = 0, skipPixels = 0, buffer = 0;
             glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer); glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer);
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture); glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
@@ -2040,7 +2053,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
             return true;
 #else
-            (void)state; error = "Temporal history snapshots require desktop OpenGL on Windows or Linux."; return false;
+            (void)state; error = "Temporal history snapshots are unavailable on this platform."; return false;
 #endif
         }
 
@@ -2150,7 +2163,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             glDrawArrays(GL_TRIANGLES, 0, corners ? 6 : 3);
         }
 
-#if defined(PS2X_NATIVE_GL_SHARED)
+#if defined(PS2X_NATIVE_GL_DESKTOP)
         void drawPalSolarFlare()
         {
             if (!solarInitialized)
@@ -2302,7 +2315,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 
         void render(uint32_t w, uint32_t h, bool timed);
 
-#if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
+#if !defined(PS2X_NATIVE_VITA)
         const float *alphaSkinPalette(const Draw &d, uint32_t count)
         {
             if (count < 4)
@@ -2467,7 +2480,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         });
         mesh.bytes = static_cast<uint64_t>(count) * sizeof(native_renderer::Vertex)
                    + mesh.triangleAlpha.capacity() * sizeof(mesh.triangleAlpha[0]);
-#if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
+#if !defined(PS2X_NATIVE_VITA)
         mesh.clearAlphaPositions();
         if (alphaBatching() && count >= 3u)
         {
@@ -2513,7 +2526,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         });
         mesh.bytes = static_cast<uint64_t>(count) * sizeof(native_renderer::SkinVertex) + static_cast<uint64_t>(indexCount) * 4u
                    + mesh.triangleAlpha.capacity() * sizeof(mesh.triangleAlpha[0]);
-#if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
+#if !defined(PS2X_NATIVE_VITA)
         mesh.clearAlphaPositions();
         if (alphaBatching() && indexCount >= 3u)
         {
@@ -2634,7 +2647,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             const uint64_t oldAlphaBytes = mesh.triangleAlpha.capacity() * sizeof(mesh.triangleAlpha[0]);
             meshBytes -= oldAlphaBytes;
             mesh.bytes -= oldAlphaBytes;
-#if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
+#if !defined(PS2X_NATIVE_VITA)
             const uint64_t oldPositionBytes = mesh.alphaPositionBytes();
             meshBytes -= oldPositionBytes;
             mesh.bytes -= oldPositionBytes;
@@ -2660,7 +2673,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         ensureTargets(w, h);
         uint32_t alphaSplitTriangles = 0, alphaRangeDraws = 0, alphaDepthDraws = 0, alphaCulledTriangles = 0;
         boundFbo = boundProgram = ~0u;
-#if defined(PS2X_NATIVE_GL_SHARED)
+#if defined(PS2X_NATIVE_GL_DESKTOP)
         if (solarFlare.resetHistory)
             solarHistoryValid = false;
         if (solarHistoryValid && solarFlare.fadeHistory && !solarFlare.enabled)
@@ -3267,7 +3280,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
                         if (triangles)
                             bindMeshIndices(m);
-#if !defined(__ANDROID__)
                         const bool batch = !meshKind && alphaBatching() && target.width && target.height &&
                                            std::all_of(std::begin(d.clip), std::end(d.clip), [](float v) { return validAlphaInput(v); }) &&
                                            (m.dynamic ? m.frame == arenaFrame : m.skinned ? m.alphaIndices.size() == m.count : m.alphaPositions.size() == m.count);
@@ -3296,7 +3308,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                             }
                             return nextBounds;
                         };
-#endif
                         const auto triangleKind = [&](uint32_t triangle) {
                             return meshKind || m.triangleAlpha.empty() ? meshKind : classify(m.triangleAlpha[triangle]);
                         };
@@ -3311,7 +3322,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #if defined(PS2X_NATIVE_GL_SHARED)
                         static const bool enablePhasePairing = [] {
                             const char *value = std::getenv("SOTC_GL_ALPHA_PHASE_PAIR");
+#if defined(__ANDROID__)
+                            return value && std::strcmp(value, "1") == 0;
+#else
                             return !value || std::strcmp(value, "0") != 0;
+#endif
                         }();
                         const bool pairPhases = enablePhasePairing && alphaBatching() && !meshKind && triangles > 1u;
 #else
@@ -3353,7 +3368,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                                 end = triangles;
                             else if (kind)
                                 while (end < triangles && triangleKind(end) == kind) ++end;
-#if !defined(__ANDROID__)
                             else if (useBounds)
                             {
                                 const AlphaBounds first = bounds(i);
@@ -3382,7 +3396,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                                     }
                                 }
                             }
-#endif
                             if (kind)
                             {
                                 finishPending();
@@ -3626,7 +3639,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         if (haveRefraction) copyOrders.push_back(9u);
         std::sort(copyOrders.begin(), copyOrders.end());
         copyOrders.erase(std::unique(copyOrders.begin(), copyOrders.end()), copyOrders.end());
-#if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
+#if !defined(PS2X_NATIVE_VITA)
         const bool usesFullSizeEffectSource = (haveRefraction && waterFrom == 1) ||
             (!screenCopyOrders.empty() && hazeFrom == 1);
 #else
@@ -3785,7 +3798,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
         else
             bloomHistory = gsBloomHistory = false;
-#if defined(PS2X_NATIVE_GL_SHARED)
+#if defined(PS2X_NATIVE_GL_DESKTOP)
         if (solarFlare.enabled)
             events.push_back({20u, -9});
 #endif
@@ -3903,7 +3916,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             from = ev.order;
             if (ev.blur == -8)
                 bloomMask();
-#if defined(PS2X_NATIVE_GL_SHARED)
+#if defined(PS2X_NATIVE_GL_DESKTOP)
             else if (ev.blur == -9)
                 drawPalSolarFlare();
 #endif
@@ -4244,7 +4257,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             r->frameMeshes.swap(m_rec.frameMeshes);
             r->fog = m_rec.fog;
             r->bloom = m_rec.bloom;
-#if defined(PS2X_NATIVE_GL_SHARED)
+#if defined(PS2X_NATIVE_GL_DESKTOP)
             if (const auto *flare = std::exchange(stagedPalSolarFlare, nullptr))
                 r->solarFlare = *flare;
             else
@@ -4310,11 +4323,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         }
         bool validateState(const std::vector<uint8_t> &data, std::string &error) const override
         {
-#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+#if defined(_WIN32) || defined(__linux__)
             native_renderer::detail::HistoryState state;
             return native_renderer::detail::decodeHistoryState(data, state, error);
 #else
-            (void)data; error = "Temporal history snapshots require desktop OpenGL on Windows or Linux."; return false;
+            (void)data; error = "Temporal history snapshots are unavailable on this platform."; return false;
 #endif
         }
         bool restoreState(const std::vector<uint8_t> &data, std::string &error) override
@@ -4362,6 +4375,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             std::vector<uint8_t> &rgba, uint64_t &revision, bool waitForFreshFrame) override
         {
             using native_renderer::FrameRead;
+#if !defined(__ANDROID__)
             static const bool allowWait = [] {
                 if (const char *value = std::getenv("SOTC_NATIVE_SHARED_WAIT"))
                     return value[0] != '0';
@@ -4371,10 +4385,14 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 return true;
 #endif
             }();
+#else
+            (void)waitForFreshFrame;
+#endif
             GLsync ready = nullptr;
             {
                 std::unique_lock lock(r->output.mutex);
                 frame = {};
+#if !defined(__ANDROID__)
                 // Both loops can run at 60 Hz with slightly different phases.
                 // Give an imminent frame time to arrive before repeating one.
                 if (allowWait && !r->bufferPresentation && waitForFreshFrame && r->sharedLatest >= 0 && r->output.revision == revision)
@@ -4387,9 +4405,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     frame.wait = arrived ? native_renderer::PresentationWait::FrameArrived
                                          : native_renderer::PresentationWait::TimedOut;
                 }
+#endif
                 if (r->sharedLatest < 0)
                     return r->output.readLocked(rgba, frame.width, frame.height, &revision);
                 auto *slot = &r->sharedSlots[r->sharedLatest];
+#if !defined(__ANDROID__)
                 if (r->bufferPresentation && waitForFreshFrame && revision != 0 &&
                     slot->revision - 1 > std::max(revision, r->bufferedAfter))
                 {
@@ -4406,6 +4426,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                             break;
                         }
                 }
+#endif
                 frame.texture = slot->target.texture;
                 frame.width = slot->target.width;
                 frame.height = slot->target.height;
@@ -4790,7 +4811,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             if (makeCurrent)
                 makeCurrent();
             bool contextReady = true;
-#if defined(PS2X_NATIVE_GL_SHARED)
+#if defined(__ANDROID__)
+            contextReady = eglGetCurrentContext() != EGL_NO_CONTEXT;
+#elif defined(PS2X_NATIVE_GL_DESKTOP)
             // GLFW leaves the worker without a current context if the bind fails.
             contextReady = glfwGetCurrentContext() != nullptr;
             if (!contextReady)
@@ -4968,7 +4991,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 
 namespace native_renderer::detail
 {
-#if defined(PS2X_NATIVE_GL_SHARED)
+#if defined(PS2X_NATIVE_GL_DESKTOP)
     void stagePalSolarFlare(const PalSolarFlare *flare)
     {
         stagedPalSolarFlare = flare;

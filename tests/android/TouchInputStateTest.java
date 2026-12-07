@@ -8,6 +8,9 @@ public final class TouchInputStateTest {
         cameraWithOtherFingers();
         cameraCrossesControlsWithoutPressing();
         cameraScalesWithSpeedAndResolution();
+        cameraSpeedIgnoresEventCadence();
+        cameraStopsOnStationarySamples();
+        cameraHistoryKeepsLatestDirectionAndInversion();
         slowCameraDragCrossesGuestDeadZone();
         cameraFiltersJitterAndAccumulatesSlowMotion();
         cancelAndReusePointerIds();
@@ -17,6 +20,7 @@ public final class TouchInputStateTest {
     private static void ps2ButtonBits() {
         equal(0x0001, TouchInputState.SELECT, "select bit");
         equal(0x0008, TouchInputState.START, "start bit");
+        equal(TouchInputState.START, TouchInputState.MAP, "map uses PS2 Start");
         equal(0x0020, TouchInputState.RIGHT, "d-pad right bit");
         equal(0x0080, TouchInputState.LEFT, "d-pad left bit");
         equal(0x0400, TouchInputState.L1, "L1 bit");
@@ -76,10 +80,9 @@ public final class TouchInputStateTest {
         near(-.89442719f, input.cameraX, "rightward camera drag");
         near(-.44721359f, input.cameraY, "downward camera drag");
         equal(TouchInputState.R1, input.buttons, "second free finger may slide into grip");
-        input.pointerMove(9, 408, 54, 150, 0);
-        input.expireCamera(163);
+        input.expireCamera(157);
         near(-.89442719f, input.cameraX, "latest camera sample remains briefly available");
-        input.expireCamera(164);
+        input.expireCamera(158);
         near(0, input.cameraX, "stationary camera zeros x");
         near(0, input.cameraY, "stationary camera zeros y");
         equal(TouchInputState.R1, input.buttons, "camera timeout preserves grip");
@@ -129,6 +132,75 @@ public final class TouchInputStateTest {
         near(72f / 124f, input.cameraX / input.cameraY, "camera retains direction at maximum speed");
     }
 
+    private static void cameraSpeedIgnoresEventCadence() {
+        float expectedX = 0;
+        float expectedY = 0;
+        for (int interval : new int[]{64, 32, 16, 8, 4, 2}) {
+            TouchInputState input = makeInput();
+            input.pointerDown(17, 400, 200, 100, 0, false, true);
+            for (int elapsed = interval; elapsed <= 64; elapsed += interval) {
+                input.pointerMove(17, 400 + elapsed * .125f, 200 + elapsed * .0625f,
+                        100 + elapsed, 0);
+            }
+            if (interval == 64) {
+                expectedX = input.cameraX;
+                expectedY = input.cameraY;
+                check(Math.hypot(expectedX, expectedY) > .4f, "constant drag turns the camera");
+            } else {
+                near(expectedX, input.cameraX, "camera x agrees across event intervals");
+                near(expectedY, input.cameraY, "camera y agrees across event intervals");
+            }
+        }
+
+        TouchInputState input = makeInput();
+        input.pointerDown(17, 400, 200, 100, 0, false, true);
+        input.pointerMove(17, 404, 200, 600, 0);
+        check(input.cameraX < -.42f && input.cameraX > -.46f,
+                "movement after a long hold uses actual elapsed time");
+    }
+
+    private static void cameraStopsOnStationarySamples() {
+        TouchInputState input = makeInput();
+        input.pointerDown(19, 0, 0, 100, TouchInputState.R1, false, false);
+        input.pointerDown(3, 50, 50, 100, 0, true, false);
+        input.pointerDown(9, 400, 100, 100, 0, false, true);
+        input.pointerMove(3, 95, 75, 110, 0);
+        input.pointerMove(9, 408, 100, 116, 0);
+        input.pointerMove(9, 408.04f, 100, 132, 0);
+        check(input.cameraX < -.42f, "one stationary sample does not cancel a recent gesture");
+        input.pointerMove(9, 408, 100, 139, 0);
+        near(0, input.cameraX, "confirmed stillness cancels the axis before the timeout");
+        near(0, input.cameraY, "no vertical drift when stationary");
+        equal(TouchInputState.R1, input.buttons, "the camera cannot release grip");
+        check(input.moveX > 0 && input.moveY > 0, "the camera cannot clear the movement stick");
+        input.pointerMove(9, 408.7f, 100, 148, 0);
+        check(input.cameraX < -.42f, "a small deliberate drag resumes turning");
+    }
+
+    private static void cameraHistoryKeepsLatestDirectionAndInversion() {
+        TouchInputState input = makeInput();
+        input.pointerDown(9, 400, 200, 100, 0, false, true);
+        equal(9, input.cameraPointerId(), "history is selected by pointer ID");
+        input.cameraHistory(408, 204, 116);
+        input.pointerMove(9, 400, 200, 132, 0);
+        check(input.cameraX > .42f && input.cameraY > 0,
+                "a batched out-and-back gesture keeps its latest direction");
+        float normalX = input.cameraX;
+        float normalY = input.cameraY;
+        input.cameraHistory(392, 196, 115);
+        near(normalX, input.cameraX, "stale history cannot change the current direction");
+        input.reset();
+        input.configureCamera(1, true, false);
+        input.pointerDown(9, 400, 200, 100, 0, false, true);
+        input.cameraHistory(408, 204, 116);
+        input.pointerMove(9, 400, 200, 132, 0);
+        near(-normalX, input.cameraX, "inversion exactly mirrors the selected axis");
+        near(normalY, input.cameraY, "one-axis inversion preserves the perpendicular axis");
+        input.pointerUp(9);
+        input.cameraHistory(392, 196, 148);
+        near(0, input.cameraX, "released camera ignores stale history");
+    }
+
     private static void slowCameraDragCrossesGuestDeadZone() {
         TouchInputState input = makeInput();
         input.configureGeometry(50, 50, 100, 1220);
@@ -148,15 +220,18 @@ public final class TouchInputStateTest {
     private static void cameraFiltersJitterAndAccumulatesSlowMotion() {
         TouchInputState input = makeInput();
         input.pointerDown(5, 500, 100, 100, 0, false, true);
-        input.pointerMove(5, 500.3f, 100.1f, 108, 0);
-        input.pointerMove(5, 500.6f, 100.1f, 116, 0);
-        near(0, input.cameraX, "isolated sensor jitter is ignored");
-        input.pointerMove(5, 501f, 100, 124, 0);
+        input.pointerMove(5, 500.23f, 100.1f, 104, 0);
+        input.pointerMove(5, 499.73f, 100.1f, 108, 0);
+        near(0, input.cameraX, "back-and-forth sensor jitter is ignored");
+        input.pointerMove(5, 500.22f, 100, 112, 0);
+        input.pointerMove(5, 500.45f, 100, 120, 0);
+        near(0, input.cameraX, "sub-pixel movement accumulates before producing a turn");
+        input.pointerMove(5, 500.68f, 100, 128, 0);
         int rawStickX = Math.round(128 + input.cameraX * 128);
         check(Math.abs(rawStickX * (2f / 255) - 1) > .4f,
                 "small accumulated drag must pass the game's 8-bit dead zone");
-        input.pointerMove(5, 501.1f, 100, 167, 0);
-        input.expireCamera(172);
+        input.pointerMove(5, 500.75f, 100, 163, 0);
+        input.expireCamera(170);
         near(0, input.cameraX, "sensor jitter must not keep the camera active");
     }
 
