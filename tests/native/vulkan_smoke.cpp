@@ -24,7 +24,7 @@ constexpr float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 
 enum : uint64_t
 {
-    texture = 1, halfAlphaTexture, mipAlphaTexture,
+    texture = 1, halfAlphaTexture, mipAlphaTexture, lateTexture,
     textured, nearRed, farBlue, farGreen, halfAlphaRed, transparentRed, farBlendBackground, overlap, transient,
     skyTop, skyBottom, fogNear, fogMiddle, fogFar, fogLate, focusLeft, focusRight, glowLayer, bloomNear, bloomLeft, bloomLate
 };
@@ -148,6 +148,27 @@ int main()
 
     DrawState opaque;
     opaque.blend = Blend::Opaque;
+    DrawState lateSample = opaque;
+    lateSample.texture = lateTexture;
+    lateSample.clamp = 3;
+    const auto drawWithLateTexture = [&](const Pixel &expected) {
+        backend->beginFrame();
+        draw(*backend, textured, 1, lateSample);
+        draw(*backend, farBlue, 2, opaque);
+        publish(*backend, image);
+        pixel(image, 31, 23, expected, "model texture availability preserves geometry and depth");
+    };
+    constexpr Pixel vertexGray{128, 128, 128, 255};
+    require(!backend->hasTexture(lateTexture), "model texture starts missing");
+    drawWithLateTexture(vertexGray);
+    constexpr uint8_t greenTexel[] = {0, 255, 0, 128};
+    backend->uploadTexture(lateTexture, 1, 1, greenTexel, 1);
+    require(backend->hasTexture(lateTexture), "model texture becomes available");
+    drawWithLateTexture(green);
+    backend->uploadTexture(lateTexture, 0, 1, greenTexel, 1);
+    require(!backend->hasTexture(lateTexture), "failed texture replacement removes the texture");
+    drawWithLateTexture(vertexGray);
+
     DrawState sampled = opaque;
     sampled.texture = texture;
     sampled.clamp = 3;

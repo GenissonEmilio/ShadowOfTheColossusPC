@@ -1242,14 +1242,17 @@ namespace native_renderer::detail
                         const auto found = m_textures.find(state.texture);
                         if (found == m_textures.end())
                         {
-                            diagnose(Diagnostic::MissingTexture, "draw references a missing texture; skipped");
-                            continue;
+                            diagnose(Diagnostic::MissingTexture, "draw references a missing texture; using vertex colors");
+                            textureMode = kTextureNone;
                         }
-                        texture = found->second.get();
-                        texels = texture->alpha.forMaxLod(std::max(0.0f, state.maxLod));
+                        else
+                        {
+                            texture = found->second.get();
+                            texels = texture->alpha.forMaxLod(std::max(0.0f, state.maxLod));
+                        }
                     }
                     texture->used = m_frame;
-                    if (!textureSet(*texture, state.texture ? state.clamp & 3u : 0u, set))
+                    if (!textureSet(*texture, textureMode == kTextureModel ? state.clamp & 3u : 0u, set))
                         return false;
                 }
                 mesh->used = m_frame;
