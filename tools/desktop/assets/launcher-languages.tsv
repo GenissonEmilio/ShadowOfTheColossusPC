@@ -360,3 +360,20 @@ Verificando a mídia original da campanha…	Verifying the original campaign dis
 Controle reconhecido automaticamente. Os botões padrão estão prontos para jogar.	Controller recognized automatically. The default buttons are ready to play.	Mando reconocido automáticamente. Los botones predeterminados están listos para jugar.	コントローラーを自動認識しました。標準のボタン設定でプレイできます。
 Pasta no modo portátil	Portable data folder	Carpeta de datos portátil	ポータブルデータのフォルダー
 Baixar AppImage {version}	Download AppImage {version}	Descargar AppImage {version}	AppImage {version} をダウンロード
+Conquistas	Achievements	Logros	実績
+Todas	All	Todos	すべて
+Desbloqueadas	Unlocked	Desbloqueados	解除済み
+Bloqueadas	Locked	Bloqueados	未解除
+Desbloqueada	Unlocked	Desbloqueado	解除済み
+Bloqueada	Locked	Bloqueado	未解除
+Comum	Common	Común	コモン
+Incomum	Uncommon	Poco común	アンコモン
+Rara	Rare	Raro	レア
+Lendária	Legendary	Legendario	レジェンダリー
+Raridade estimada pela dificuldade	Estimated rarity based on difficulty	Rareza estimada según la dificultad	難易度に基づく推定レア度
+Progresso deste perfil	Progress in this profile	Progreso de este perfil	このプロフィールの進捗
+{unlocked} de {total} desbloqueadas	{unlocked} of {total} unlocked	{unlocked} de {total} desbloqueados	{total} 件中 {unlocked} 件解除済み
+Não foi possível carregar o catálogo de conquistas.	Could not load the achievement catalog.	No se pudo cargar el catálogo de logros.	実績カタログを読み込めませんでした。
+Não foi possível ler o progresso deste perfil.	Could not read this profile's progress.	No se pudo leer el progreso de este perfil.	このプロフィールの進捗を読み込めませんでした。
+Nenhuma conquista desbloqueada ainda.	No achievements unlocked yet.	Aún no has desbloqueado ningún logro.	解除済みの実績はまだありません。
+Você desbloqueou todas as conquistas.	You have unlocked every achievement.	Has desbloqueado todos los logros.	すべての実績を解除しました。

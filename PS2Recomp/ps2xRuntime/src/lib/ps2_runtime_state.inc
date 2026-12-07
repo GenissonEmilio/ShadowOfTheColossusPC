@@ -2,6 +2,7 @@
 #include "runtime/save_state_archive.h"
 #include "runtime/state_manager.h"
 #include "runtime/host_state.h"
+#include "runtime/achievements.h"
 #include "Kernel/Syscalls/HostState.h"
 #if defined(__ANDROID__)
 #include "runtime/android_state_identity.h"
@@ -436,6 +437,7 @@ void PS2Runtime::processStateRequest()
             }
             desktop_input::resetAfterStateLoad();
             ps2pad::resetAfterStateLoad();
+            ps2x::achievements::markCasual("save_state");
             savestates::complete(slot==0?"Estado rápido carregado.":"Estado carregado do slot "+std::to_string(slot)+".");
         }
     } catch (const std::exception &exception) {

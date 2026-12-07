@@ -44,7 +44,7 @@ class PortableProfileTests(unittest.TestCase):
         atomic_json(self.standard / "launcher.json", {"disc": str(boot)})
         atomic_json(self.standard / PREFERENCES, {"language": "es"})
         migrated_paths = (
-            "controllers/keyboard-mouse.cfg", "player/celosia_settings.cfg",
+            "controllers/keyboard-mouse.cfg", "player/celosia_settings.cfg", "player/achievements.tsv",
             "player/memcards/Mcd001.ps2", "player/memcards/backups/backup.ps2",
             "player/savestates/save", "player/mc0/slot", "shaders/fixture.frag",
             "textures/exported/fixture.png", "campaign-languages/fixture/pt-BR/NICO.DAT",

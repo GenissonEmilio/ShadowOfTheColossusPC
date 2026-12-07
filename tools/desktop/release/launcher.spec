@@ -20,6 +20,7 @@ a = Analysis(
     datas=[(str(root / "PS2Recomp/ps2xRuntime/third_party/gamecontrollerdb/gamecontrollerdb.txt"), "assets"),
            (str(root / "PS2Recomp/ps2xRuntime/third_party/gamecontrollerdb/LICENSE"), "assets/SDL_GameControllerDB"),
            ("/usr/share/doc/libsdl2-2.0-0/copyright", "assets/SDL2"),(str(root / "tools/desktop/assets"), "assets"),
+           (str(root / "game/achievements"), "assets/achievements"),
            ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "assets/fonts"),
            ("/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf", "assets/fonts")],
     hiddenimports=["gi._gi_cairo", "cairo", "main"],

@@ -100,6 +100,7 @@ def stage_launcher(root, build):
     copy(exactly_one(build, f"{PRODUCT}.exe"), root / f"{PRODUCT}.exe")
     shutil.copytree(ROOT / "tools/desktop", root / "desktop",
                     ignore=shutil.ignore_patterns("release", "__pycache__", "*.pyc"))
+    shutil.copytree(ROOT / "game/achievements", root / "desktop/assets/achievements")
     copy(ROOT / "tools/windows/windows_bootstrap.py", root / "desktop/windows_bootstrap.py")
     copy(ROOT / "tools/windows/LEIA-ME.txt", root / "LEIA-ME.txt")
     copy(ROOT / "LICENSE", root / "LICENSE")

@@ -60,6 +60,7 @@ gi.require_foreign("cairo")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
 import cairo
 
+from achievements_page import AchievementsPage
 import controller_focus
 from motion import FocusButton
 from more_options import MoreOptions
@@ -75,7 +76,8 @@ def style(widget, *names):
 
 PAGES = (
     ("home", "Início", "⌂"), ("graphics", "Gráficos", "▥"), ("textures", "Texturas", "▧"),
-    ("controls", "Controles", "⌘"), ("settings", "Configurações", "⚙"),
+    ("controls", "Controles", "⌘"), ("achievements", "Conquistas", "✦"),
+    ("settings", "Configurações", "⚙"),
     ("about", "Sobre o port", "i"),
 )
 
@@ -173,6 +175,7 @@ class Launcher:
         self.window.connect("destroy", lambda *_: self.feedback.close())
         self.window.connect("key-press-event", self.presentation_key)
         self.window.connect("button-press-event", self.pointer_input)
+        self.window.connect("focus-in-event", self.refresh_achievements)
         self.header = style(Gtk.HeaderBar(), "launcher-header")
         self.header.set_show_close_button(True)
         self.header.set_has_subtitle(False)
@@ -213,7 +216,6 @@ class Launcher:
         self.page_scroller.add(body)
         scene.pack_start(self.page_scroller, True, True, 0)
         self.stack = Gtk.Stack()
-        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.stack.set_transition_duration(220)
         self.stack.set_hhomogeneous(False)
         self.stack.set_vhomogeneous(False)
@@ -222,6 +224,8 @@ class Launcher:
         self.stack.add_named(self.graphics_page(), "graphics")
         self.stack.add_named(self.textures_page(), "textures")
         self.stack.add_named(self.controls(), "controls")
+        self.achievements = AchievementsPage(self.library, self.preferences["language"])
+        self.stack.add_named(self.achievements, "achievements")
         self.stack.add_named(self.settings_page(), "settings")
         self.stack.add_named(style(self.about(), "about-page"), "about")
         root.pack_start(stage, True, True, 0)
@@ -233,6 +237,7 @@ class Launcher:
         self.window.connect("set-focus", self.focus_feedback)
         self.window.show_all()
         self.navigate("home" if args.page == "more" else args.page)
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.set_presentation(self.presentation_fullscreen)
         self.progress.hide()
         if self.library.disc:
@@ -1522,6 +1527,7 @@ class Launcher:
         if name == "graphics":
             self.refresh_graphics()
         self.stack.set_visible_child_name(name)
+        self.refresh_achievements()
         at_home = name == "home"
         self.masthead.set_reveal_child(at_home)
         self.check_button.set_visible(at_home)
@@ -1530,9 +1536,14 @@ class Launcher:
                 adjustment = scroll.get_vadjustment()
                 adjustment.set_value(adjustment.get_lower())
         for key, button in self.nav.items():
-            button.set_visible(not at_home or key in ("settings", "about"))
+            button.set_visible(not at_home or key in ("achievements", "settings", "about"))
             context = button.get_style_context()
             (context.add_class if key == name else context.remove_class)("active")
+
+    def refresh_achievements(self, *_):
+        if self.stack.get_visible_child_name() == "achievements":
+            self.achievements.refresh()
+        return False
 
     def choose(self,*_):
         dialog=Gtk.FileChooserDialog(title=tr("Escolha sua ROM de Shadow of the Colossus"),parent=self.window,
@@ -1748,6 +1759,7 @@ class Launcher:
         self.process=None; self.choose_button.set_sensitive(True)
         self.display_panel.set_sensitive(True); self.video_panel.set_sensitive(True)
         self.play_button.set_label(tr("▶   Iniciar jogo")); self.set_ready()
+        self.refresh_achievements()
         if code:
             self.failed=True
             self.update_status(tr("O jogo encerrou com um erro."),True)

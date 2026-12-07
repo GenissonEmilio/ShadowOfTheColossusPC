@@ -39,6 +39,7 @@ Java_com_genisson_sotc_NativeGameActivity_nativeAttachRunner(JNIEnv *env, jclass
         {"nativePause", "(Z)V"},
         {"nativeSetWidescreen", "(ZF)V"},
         {"nativeSetRefreshRate", "(F)V", true},
+        {"nativeSetAchievementSession", "(Ljava/lang/String;)V", true},
         {"nativeOptionValues", "()[F", true},
         {"nativeApplyOptions", "([F)V", true},
         {"nativeOptionCapabilities", "()I", true},

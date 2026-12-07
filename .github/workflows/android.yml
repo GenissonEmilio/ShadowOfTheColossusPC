@@ -5,6 +5,7 @@ on:
     paths:
       - 'PS2Recomp/**'
       - 'game/overrides/**'
+      - 'game/achievements/**'
       - 'game/scus.toml'
       - 'game/extra_stubs.txt'
       - 'tests/android/**'
@@ -16,6 +17,7 @@ on:
     paths:
       - 'PS2Recomp/**'
       - 'game/overrides/**'
+      - 'game/achievements/**'
       - 'game/scus.toml'
       - 'game/extra_stubs.txt'
       - 'tests/android/**'

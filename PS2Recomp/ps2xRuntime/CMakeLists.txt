@@ -486,6 +486,22 @@ add_library(ps2_runtime STATIC
     src/lib/games_database.cpp
 )
 
+target_sources(ps2_runtime PRIVATE src/lib/achievement_recomp.cpp src/lib/achievements.cpp)
+if(NOT PLATFORM_VITA)
+    set(achievement_assets "${CMAKE_CURRENT_SOURCE_DIR}/../../game/achievements")
+    set(achievement_catalog "${CMAKE_CURRENT_BINARY_DIR}/achievement_catalog.inc")
+    set(achievement_embed "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedAchievementCatalog.cmake")
+    file(GLOB achievement_badges CONFIGURE_DEPENDS "${achievement_assets}/*.png")
+    add_custom_command(
+        OUTPUT "${achievement_catalog}"
+        COMMAND "${CMAKE_COMMAND}" "-DASSET_DIR=${achievement_assets}" "-DOUTPUT=${achievement_catalog}"
+            -P "${achievement_embed}"
+        DEPENDS "${achievement_embed}" "${achievement_assets}/catalog.tsv" ${achievement_badges}
+        VERBATIM)
+    target_sources(ps2_runtime PRIVATE "${achievement_catalog}")
+    target_include_directories(ps2_runtime PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+endif()
+
 # Native renderer: the front picks Metal (macOS) or OpenGL (macOS with
 # SOTC_NATIVE_GL=1, the Vita through vitaGL).
 target_sources(ps2_runtime PRIVATE src/lib/native/native_renderer.cpp src/lib/native/native_renderer_gl.cpp)

@@ -20,6 +20,7 @@ import traceback
 
 from main import Gdk, GLib, Gtk, Launcher, controller_focus
 from model import atomic_json
+from pipeline import BOOT
 import json
 
 
@@ -256,6 +257,11 @@ def probe(out):
         key(window, Gdk.KEY_Shift_L)
         assert 'Enter' in app.controller_hint_text()
         assert not app.health_choice.get_active() and not app.grip_choice.get_active()
+        assert not app.health_choice.is_sensitive() and not app.grip_choice.is_sensitive()
+        (data / BOOT).touch()
+        app.library.state['disc'] = BOOT
+        app.refresh_prepare_controls()
+        assert app.health_choice.is_sensitive() and app.grip_choice.is_sensitive()
         for mode in ('auto', 'playstation', 'xbox', 'keyboard'):
             assert app.prompts_choice.set_active_id(mode), mode
         controller_focus.grab(app.health_choice)

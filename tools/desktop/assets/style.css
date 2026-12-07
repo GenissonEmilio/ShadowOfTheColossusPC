@@ -173,3 +173,84 @@ progressbar progress { background: #e3bd78; border: none; border-radius: 2px; }
 }
 .more-options-popup > viewport { background-color: #1b1b14; border: none; }
 .more-options-heading { padding: 15px 18px 0; }
+
+.achievement-summary {
+    background-image: linear-gradient(to right, #242d2c, #222923 62%, #332e23);
+    border: 1px solid #746847;
+    border-radius: 7px;
+    box-shadow: inset 0 2px alpha(#e3bd78, .58);
+    padding: 17px 19px 15px;
+}
+.achievement-title {
+    color: #f6e8ca;
+    font-family: 'DejaVu Serif', Georgia, 'SotC Launcher Japanese', serif;
+    font-size: 31px;
+    font-weight: bold;
+}
+.achievement-count, .achievement-percent { color: #f0dfb9; font-weight: bold; }
+.achievement-percent { font-size: 22px; }
+.achievement-local { color: #cbc8b7; font-size: 12px; }
+.achievement-progress trough { background: #111919; min-height: 7px; border-radius: 4px; }
+.achievement-progress progress {
+    background-image: linear-gradient(to right, #ad8353, #edcd8c);
+    min-height: 7px;
+    border-radius: 4px;
+}
+
+.achievement-filter {
+    color: #ded6c2;
+    background: #222623;
+    border: 1px solid #615848;
+    border-radius: 5px;
+    box-shadow: none;
+    padding: 6px 12px;
+}
+.achievement-filter:hover { background: #37382c; color: #fff0d2; }
+.achievement-filter:checked {
+    background: #4a412c;
+    color: #ffedc2;
+    border-color: #c3a875;
+}
+
+.achievement-row {
+    background: #222725;
+    border: 1px solid #454c43;
+    border-radius: 5px;
+    padding: 9px 12px;
+}
+.achievement-row.achievement-unlocked {
+    background-image: linear-gradient(to right, #39372a, #282f27 55%, #263027);
+    border-color: #766549;
+    box-shadow: inset 2px 0 #c9a267;
+}
+.achievement-icon {
+    background: #171c1b;
+    border: 1px solid #505649;
+    border-radius: 4px;
+    color: #dbd9c9;
+}
+.achievement-unlocked .achievement-icon { border-color: #ad905b; color: #f4d296; }
+.achievement-name { color: #e8e7d8; font-weight: bold; font-size: 15px; }
+.achievement-unlocked .achievement-name { color: #fff0cb; }
+.achievement-description { color: #c4c8bc; font-size: 12px; }
+.achievement-status, .achievement-date { color: #c6cbc1; font-size: 11px; }
+.achievement-unlocked .achievement-status { color: #b9dfb5; font-weight: bold; }
+.achievement-rarity {
+    border: 1px solid #576258;
+    border-radius: 3px;
+    padding: 2px 6px;
+    color: #d8e0d4;
+    background: #333d36;
+    font-size: 11px;
+    font-weight: bold;
+}
+.rarity-uncommon { background: #2e4442; border-color: #557976; color: #c0e6d9; }
+.rarity-rare { background: #39354b; border-color: #72668c; color: #e0d2fa; }
+.rarity-legendary { background: #493b25; border-color: #8c744b; color: #f7da9f; }
+.achievement-notice {
+    color: #ded6c2;
+    background: #222725;
+    border: 1px solid #454c43;
+    border-radius: 5px;
+    padding: 15px;
+}
