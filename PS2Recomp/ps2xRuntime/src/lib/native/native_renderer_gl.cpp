@@ -335,8 +335,16 @@ void main()
     // Alpha TEST precedes the GS's blend-alpha saturation at 0x80. AFAIL
     // FB_ONLY keeps even a low-alpha colour fragment, but not its Z.
     float gsAlpha = clamp((textured > 0.5 ? t.a * 255.0 : 128.0) * vColor.a, 0.0, 255.0);
-    if (uAlphaTest.x > 0.5 && uAlphaTest.z > 0.5 && gsAlpha < uAlphaTest.y)
-        discard;
+    if (uAlphaTest.x > 0.5 && uAlphaTest.z > 0.5)
+    {
+        if (gsAlpha < uAlphaTest.y)
+            discard;
+#ifdef GL_ES
+        // This pass has all colour writes masked. It only updates depth.
+        oColor = vec4(0.0);
+        return;
+#endif
+    }
     if (uAlphaTest.x < 0.5 && alpha < 0.02)
         discard;
     if (uDebug.w > 0.0)
@@ -1836,6 +1844,32 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         if (!bufferPresentation)
                             break;
                     }
+#if defined(__ANDROID__)
+                // On a tiled GPU, waiting on a recently sampled slot can
+                // serialize the next frame with the window context. Prefer
+                // another free slot if the first one's fence is still pending.
+                const auto reusable = [](GLsync sampled) {
+                    if (!sampled) return true;
+                    const GLenum status = glClientWaitSync(sampled, 0, 0);
+                    return status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED;
+                };
+                if (index >= 0 && !reusable(sharedSlots[index].sampled))
+                {
+                    int spare = -1;
+                    for (size_t i = 0; i < sharedSlots.size(); ++i)
+                    {
+                        const auto &candidate = sharedSlots[i];
+                        if (static_cast<int>(i) == index || static_cast<int>(i) == sharedLatest || candidate.leased ||
+                            !reusable(candidate.sampled))
+                            continue;
+                        spare = static_cast<int>(i);
+                        if (candidate.target.width == w && candidate.target.height == h)
+                            break;
+                    }
+                    if (spare >= 0)
+                        index = spare;
+                }
+#endif
                 if (index >= 0)
                     sharedSlots[index].revision = 0; // unavailable before its resources change
             }
@@ -3322,11 +3356,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #if defined(PS2X_NATIVE_GL_SHARED)
                         static const bool enablePhasePairing = [] {
                             const char *value = std::getenv("SOTC_GL_ALPHA_PHASE_PAIR");
-#if defined(__ANDROID__)
-                            return value && std::strcmp(value, "1") == 0;
-#else
                             return !value || std::strcmp(value, "0") != 0;
-#endif
                         }();
                         const bool pairPhases = enablePhasePairing && alphaBatching() && !meshKind && triangles > 1u;
 #else
@@ -3939,6 +3969,13 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 doBlur(blurs[static_cast<size_t>(ev.blur)], ev.prefix >= 0 ? &prefix[ev.prefix] : nullptr);
         }
         pass(color, false, from, ~0u, loaded);
+#if defined(__ANDROID__)
+        // Geometry and depth-based effects are complete. The remaining passes
+        // only sample colour; the next frame clears depth and stencil.
+        bindTarget(color);
+        constexpr GLenum discardedAttachment = GL_DEPTH_STENCIL_ATTACHMENT;
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &discardedAttachment);
+#endif
         const bool bloomAdd = keepAlpha;
         keepAlpha = false;
         if (bloomAdd)

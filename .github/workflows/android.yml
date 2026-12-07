@@ -166,8 +166,8 @@ jobs:
             sed -n 's/.*RGBA hash //p' "$RUNNER_TEMP/alpha-reference.log" > "$RUNNER_TEMP/alpha-reference.hash"
             test "$(wc -l < "$RUNNER_TEMP/alpha-batched.hash")" -eq 2
             diff -u "$RUNNER_TEMP/alpha-batched.hash" "$RUNNER_TEMP/alpha-reference.hash"
-            adb shell 'SOTC_GL_ALPHA_PHASE_PAIR=1 /data/local/tmp/sotc-native-fixtures/shared_renderer_gles'
-            adb shell 'SOTC_GL_ALPHA_PHASE_PAIR=1 /data/local/tmp/sotc-native-fixtures/shared_renderer_gles cpu'
+            adb shell 'SOTC_GL_ALPHA_PHASE_PAIR=0 /data/local/tmp/sotc-native-fixtures/shared_renderer_gles'
+            adb shell 'SOTC_GL_ALPHA_PHASE_PAIR=0 /data/local/tmp/sotc-native-fixtures/shared_renderer_gles cpu'
             adb shell /data/local/tmp/sotc-native-fixtures/shared_renderer_gles cpu
             adb shell /data/local/tmp/sotc-native-fixtures/libc_rng
             adb shell /data/local/tmp/sotc-native-fixtures/pad_input_latch

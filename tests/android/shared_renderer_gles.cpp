@@ -302,7 +302,7 @@ bool alphaBatchingEnabled()
 bool alphaPhasesPaired()
 {
     const char *value = std::getenv("SOTC_GL_ALPHA_PHASE_PAIR");
-    return alphaBatchingEnabled() && value && std::string_view(value) == "1";
+    return alphaBatchingEnabled() && (!value || std::string_view(value) != "0");
 }
 
 void checkAlphaDepth(bool probe)

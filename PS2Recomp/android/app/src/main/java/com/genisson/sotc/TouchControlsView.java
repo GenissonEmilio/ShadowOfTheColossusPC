@@ -123,12 +123,28 @@ public final class TouchControlsView extends View {
         menuDescription = labels.getString(R.string.hud_menu_description);
         editorDrag = labels.getString(R.string.hud_editor_drag);
         editorFinish = labels.getString(R.string.hud_editor_finish);
-        menu.localizedLabel = labels.getString(menu.label);
+        setControlLabel(menu, labels);
         for (Control control : controls) {
-            if (control.label != 0) control.localizedLabel = labels.getString(control.label);
+            if (control.label != 0) setControlLabel(control, labels);
         }
         setContentDescription(editing ? editorFinish : menuDescription);
         invalidate();
+    }
+
+    private void setControlLabel(Control control, Context labels) {
+        control.localizedLabel = labels.getString(control.label);
+        updateLabelSize(control);
+    }
+
+    private void updateLabelSize(Control control) {
+        control.labelSize = control.radius * .365f;
+        paint.setTypeface(labelTypeface);
+        paint.setTextSize(control.labelSize);
+        float width = paint.measureText(control.localizedLabel);
+        float maxWidth = control.radius * 1.54f;
+        if (width > maxWidth) {
+            control.labelSize = paint.getTextSize() * maxWidth / width;
+        }
     }
 
     public void setListener(Listener listener) {
@@ -234,7 +250,7 @@ public final class TouchControlsView extends View {
     public void releaseAll() {
         input.reset();
         touchSequence = false;
-        menuPointer = -1;
+        setMenuPointer(-1);
         endDrag();
         dispatchInput();
     }
@@ -316,6 +332,7 @@ public final class TouchControlsView extends View {
         float normalizedY = Float.isNaN(control.savedY) ? control.anchorY : control.savedY;
         float y = safeTop + normalizedY * (safeBottom - safeTop);
         control.radius = shortSide * control.baseRadius * scale;
+        if (control.label != 0) updateLabelSize(control);
         positionControl(control, x, y);
     }
 
@@ -327,10 +344,22 @@ public final class TouchControlsView extends View {
         return edge + shortSide * control.anchorX;
     }
 
-    private void positionControl(Control control, float x, float y) {
+    private boolean positionControl(Control control, float x, float y) {
         float margin = control.radius + shortSide * .012f;
-        control.x = clamp(x, safeLeft + margin, safeRight - margin, (safeLeft + safeRight) / 2);
-        control.y = clamp(y, safeTop + margin, safeBottom - margin, (safeTop + safeBottom) / 2);
+        float clampedX = clamp(x, safeLeft + margin, safeRight - margin, (safeLeft + safeRight) / 2);
+        float clampedY = clamp(y, safeTop + margin, safeBottom - margin, (safeTop + safeBottom) / 2);
+        boolean moved = control.x != clampedX || control.y != clampedY;
+        control.x = clampedX;
+        control.y = clampedY;
+        return moved;
+    }
+
+    private void setMenuPointer(int pointer) {
+        boolean changed = (menuPointer == -1) != (pointer == -1);
+        menuPointer = pointer;
+        if (changed && !editing) {
+            invalidate();
+        }
     }
 
     @Override
@@ -365,7 +394,6 @@ public final class TouchControlsView extends View {
             default:
                 break;
         }
-        input.expireCamera(SystemClock.uptimeMillis());
         dispatchInput();
         return true;
     }
@@ -376,10 +404,9 @@ public final class TouchControlsView extends View {
         float y = event.getY(index);
         if (hit(menu, x, y)) {
             if (menuPointer == -1) {
-                menuPointer = id;
+                setMenuPointer(id);
                 menuDownX = x;
                 menuDownY = y;
-                invalidate();
             }
             return;
         }
@@ -405,7 +432,7 @@ public final class TouchControlsView extends View {
                 if (index >= 0 && Math.hypot(event.getX(index) - menuDownX, event.getY(index) - menuDownY)
                         > shortSide * .012f) {
                     dragPointer = menuPointer;
-                    menuPointer = -1;
+                    setMenuPointer(-1);
                     dragControl = menu;
                     dragOffsetX = menu.x - menuDownX;
                     dragOffsetY = menu.y - menuDownY;
@@ -413,9 +440,8 @@ public final class TouchControlsView extends View {
             }
             if (dragControl != null) {
                 int index = event.findPointerIndex(dragPointer);
-                if (index >= 0) {
-                    positionControl(dragControl, event.getX(index) + dragOffsetX,
-                            event.getY(index) + dragOffsetY);
+                if (index >= 0 && positionControl(dragControl, event.getX(index) + dragOffsetX,
+                        event.getY(index) + dragOffsetY)) {
                     postInvalidateOnAnimation();
                 }
             }
@@ -435,16 +461,15 @@ public final class TouchControlsView extends View {
             }
             float x = event.getX(index);
             float y = event.getY(index);
-            Control control = controlAt(x, y);
-            input.pointerMove(id, x, y, event.getEventTime(), buttonOf(control));
+            int button = index == cameraIndex ? 0 : buttonOf(controlAt(x, y));
+            input.pointerMove(id, x, y, event.getEventTime(), button);
         }
     }
 
     private void onPointerUp(MotionEvent event, int index) {
         int id = event.getPointerId(index);
         if (id == menuPointer) {
-            menuPointer = -1;
-            invalidate();
+            setMenuPointer(-1);
             if (hit(menu, event.getX(index), event.getY(index))) {
                 performClick();
             }
@@ -659,13 +684,8 @@ public final class TouchControlsView extends View {
                 paint.setTextSize(control.radius * .54f);
                 canvas.drawText("L1", control.x, control.y - control.radius * .03f, paint);
             }
-            paint.setTextSize(control.radius * .365f);
-            String label = control.localizedLabel;
-            float width = paint.measureText(label);
-            if (width > control.radius * 1.54f) {
-                paint.setTextSize(paint.getTextSize() * control.radius * 1.54f / width);
-            }
-            canvas.drawText(label, control.x, control.y + control.radius * .60f, paint);
+            paint.setTextSize(control.labelSize);
+            canvas.drawText(control.localizedLabel, control.x, control.y + control.radius * .60f, paint);
         }
     }
 
@@ -885,6 +905,7 @@ public final class TouchControlsView extends View {
         float x;
         float y;
         float radius;
+        float labelSize;
 
         Control(String key, int label, int button, float anchorX, float anchorY, float baseRadius) {
             this.key = key;

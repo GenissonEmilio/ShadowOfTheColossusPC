@@ -46,7 +46,10 @@ public final class ControlsInstrumentation extends Instrumentation {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             activity = startActivitySync(intent);
             Activity launched = activity;
-            onMain(() -> launched.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE));
+            onMain(() -> {
+                launched.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                launched.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+            });
             onMain(() -> LauncherLanguageInstrumentation.verify(launched));
             tests++;
             if (BuildConfig.ON_DEVICE_PREPARATION) {
