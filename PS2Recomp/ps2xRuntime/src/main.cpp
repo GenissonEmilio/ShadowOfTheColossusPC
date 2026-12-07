@@ -240,7 +240,7 @@ namespace
                     continue;
                 const std::string name = line.substr(0, split);
                 if (name == "SOTC_RENDER_THREAD" || name == "SOTC_REUSE_NATIVE_FRAME" ||
-                    name == "SOTC_ANDROID_FRAME_STATS")
+                    name == "SOTC_ANDROID_FRAME_STATS" || name == "SOTC_GL_ALPHA_PHASE_PAIR")
                     setenv(name.c_str(), line.c_str() + split + 1, 0);
             }
         }

@@ -53,9 +53,9 @@ class RelocTable:
 
 
 class Xff:
-    def __init__(self, path):
+    def __init__(self, path, *, data=None):
         self.path = path
-        self.data = open(path, "rb").read()
+        self.data = open(path, "rb").read() if data is None else data
         d = self.data
         if d[:4] != b"xff2":
             raise ValueError(f"{path}: not xff2")

@@ -5,6 +5,7 @@ import java.util.Arrays;
 final class TouchInputState {
     static final int SELECT = 1;
     static final int START = 1 << 3;
+    static final int MAP = START;
     static final int RIGHT = 1 << 5;
     static final int LEFT = 1 << 7;
     static final int L1 = 1 << 10;
@@ -17,9 +18,10 @@ final class TouchInputState {
     private static final int NO_POINTER = -1;
     private static final int POINTER_ID_COUNT = 32;
     private static final float MOVE_DEAD_ZONE = .12f;
-    private static final long CAMERA_IDLE_MS = 48;
+    private static final long CAMERA_IDLE_MS = 42;
+    private static final long CAMERA_STILL_MS = 22;
     private static final float CAMERA_FULL_DEFLECTION_PER_MS = .0004f;
-    private static final float CAMERA_JITTER_FRACTION = .0008f;
+    private static final float CAMERA_JITTER_FRACTION = .00055f;
     private static final float CAMERA_DEAD_ZONE_WITH_MARGIN = .42f;
 
     private final boolean[] buttonPointers = new boolean[POINTER_ID_COUNT];
@@ -30,13 +32,17 @@ final class TouchInputState {
     private float movementCenterY;
     private float movementRadius = 1;
     private float cameraTravelPerMs = 1;
-    private float cameraJitter = .5f;
+    private float cameraJitter = .45f;
     private float cameraSensitivity = 1;
     private float cameraSignX = -1;
     private float cameraSignY = -1;
     private float previousCameraX;
     private float previousCameraY;
     private long previousCameraTime;
+    private long latestCameraTime;
+    private float stillCameraX;
+    private float stillCameraY;
+    private long stillCameraSince;
 
     int buttons;
     float moveX;
@@ -52,7 +58,7 @@ final class TouchInputState {
         this.movementRadius = Math.max(1, movementRadius);
         float screenSize = Math.max(1, shortSide);
         cameraTravelPerMs = screenSize * CAMERA_FULL_DEFLECTION_PER_MS;
-        cameraJitter = Math.max(.5f, screenSize * CAMERA_JITTER_FRACTION);
+        cameraJitter = Math.max(.45f, screenSize * CAMERA_JITTER_FRACTION);
     }
 
     void configureCamera(float sensitivity, boolean invertX, boolean invertY) {
@@ -77,9 +83,9 @@ final class TouchInputState {
             }
         } else if (onCamera && cameraPointer == NO_POINTER) {
             cameraPointer = id;
-            previousCameraX = x;
-            previousCameraY = y;
-            previousCameraTime = time;
+            previousCameraX = stillCameraX = x;
+            previousCameraY = stillCameraY = y;
+            previousCameraTime = stillCameraSince = latestCameraTime = time;
         } else {
             buttonPointers[id] = true;
         }
@@ -95,6 +101,16 @@ final class TouchInputState {
             updateCamera(x, y, time);
         } else if (buttonPointers[id]) {
             setHeldButton(id, button);
+        }
+    }
+
+    int cameraPointerId() {
+        return cameraPointer;
+    }
+
+    void cameraHistory(float x, float y, long time) {
+        if (cameraPointer != NO_POINTER) {
+            updateCamera(x, y, time);
         }
     }
 
@@ -147,13 +163,26 @@ final class TouchInputState {
     }
 
     private void updateCamera(float x, float y, long time) {
+        if (time < latestCameraTime) {
+            return;
+        }
+        latestCameraTime = time;
         float dx = x - previousCameraX;
         float dy = y - previousCameraY;
         float distance = (float) Math.hypot(dx, dy);
         if (distance < cameraJitter) {
+            // Accumulate slow net displacement around the last accepted point.
+            // A stationary run can release the stick sooner than missing events.
+            if (Math.hypot(x - stillCameraX, y - stillCameraY) >= cameraJitter * .25f) {
+                stillCameraX = x;
+                stillCameraY = y;
+                stillCameraSince = time;
+            } else if (time - stillCameraSince >= CAMERA_STILL_MS) {
+                clearCameraAxes();
+            }
             return;
         }
-        long elapsedMs = Math.max(4, Math.min(CAMERA_IDLE_MS, time - previousCameraTime));
+        long elapsedMs = Math.max(1, time - previousCameraTime);
         float speed = Math.min(1, distance * cameraSensitivity / (cameraTravelPerMs * elapsedMs));
         // The game subtracts a radial dead zone of .4 from its right stick.
         // Boost deliberate slow swipes while leaving room for the pad's 8-bit axes.
@@ -161,9 +190,9 @@ final class TouchInputState {
         float deflection = CAMERA_DEAD_ZONE_WITH_MARGIN + (1 - CAMERA_DEAD_ZONE_WITH_MARGIN) * response;
         cameraX = (dx / distance) * deflection * cameraSignX;
         cameraY = (dy / distance) * deflection * cameraSignY;
-        previousCameraX = x;
-        previousCameraY = y;
-        previousCameraTime = time;
+        previousCameraX = stillCameraX = x;
+        previousCameraY = stillCameraY = y;
+        previousCameraTime = stillCameraSince = time;
         cameraIdleAt = time + CAMERA_IDLE_MS;
     }
 

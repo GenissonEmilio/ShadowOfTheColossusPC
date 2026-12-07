@@ -1,0 +1,61 @@
+{
+  "boot_sha256": "d16ad76ba8cdf87695d94b1316d51c1f248959ec0749814c31bb7a2d55d9a2e1",
+  "modules": {
+    "GAMECORE": {
+      "header_address": "0x1333500",
+      "section_addresses": {
+        "1": "0x1339e68",
+        "11": "0x11df400",
+        "5": "0x14653f0",
+        "8": "0x1467440"
+      },
+      "sha256": "fba772ac8c793281af15be204243098b999e91b229ad3074a39a9773a56676f9",
+      "undefined_address": "0x1b7b60",
+      "symbol_addresses_sha256": "3fa18409453c84ae352a095f69d6ce3508afffee19d1df4ea496d49d201f7db6",
+      "section_sha256": {
+        ".data": "9e36c5ac5f36b12e7279eab7a88b94791faa8d8700130a2a4cfbaca7a804753f",
+        ".rodata": "c504e7087fed5c63657f2e708f3e4cd7ec750f77addeb598ff03f8966f207ced",
+        ".text": "165a6fc365fa6357640aa44224aac8c90a828744cc68d2a91b7a133269aed776"
+      }
+    },
+    "KERNEL": {
+      "header_address": "0x1aa7c0",
+      "section_addresses": {
+        "1": "0x1ac998",
+        "11": "0x1f4800",
+        "5": "0x1e0b40",
+        "8": "0x1e1ae0"
+      },
+      "sha256": "cbc58929d8d48fa3968df25a2e80a6a730d4cd61107c15363d6e435c9681e604",
+      "undefined_address": "0x101aa0",
+      "symbol_addresses_sha256": "75dede579585f5049b05ee92886524a0abb244e743b6f26da5b650f8441c09e0",
+      "section_sha256": {
+        ".data": "4ac806093524796aa0e2cb814236f44fa37073a180105d46c6861e8190bd1994",
+        ".rodata": "f82f1b204046aa323ff8825b8821d784bdd1b1f0fc9ec9cb5aef2ed1dfd53a83",
+        ".text": "09c840f2304dff3a73953bd88b98c7c637db73fd5ea5e225a1aedc3f4ff843e9"
+      }
+    },
+    "MANAGER": {
+      "header_address": "0x1076940",
+      "section_addresses": {
+        "1": "0x107b2c8",
+        "10": "0x118feb0",
+        "13": "0x1214740",
+        "16": "0x1196b68",
+        "4": "0x116ae80",
+        "6": "0x1185cf0"
+      },
+      "sha256": "0545ecfb199c78229f02df7a1a4304101e86f8bd8f823047787969a087caa6e9",
+      "undefined_address": "0x1b7b60",
+      "symbol_addresses_sha256": "e457b4970a897dea09d9b2a101fd002b34ed37f67f68ee3afb77340782aba509",
+      "section_sha256": {
+        ".data": "4118f27ca49da7f62ad488cea90c6277b1565fa4696ce210fb2f3cfc28eed20b",
+        ".rodata": "7f43251e1c493dcd2084f50332d3ff95cced47659a222b9223be2e8d4d8032ed",
+        ".text": "8c401dbd31b8b562d5e18953b906acdac305ddb087d4f2f5af2c5a0da28474c4",
+        ".vutext": "5db94e20001336a2c53cf436fd19abce5038dfdafcf773499caa70265b05e972"
+      }
+    }
+  },
+  "version": 1,
+  "gamecore_elf_sha256": "8563be82d18856a609621a63424bfa67aff9648c3d4a4a19ec180bdc4dc45698"
+}
