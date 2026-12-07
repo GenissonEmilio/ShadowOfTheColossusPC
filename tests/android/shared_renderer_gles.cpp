@@ -419,6 +419,44 @@ void checkPairedAlphaDepth()
         }
     }
 }
+
+void checkMixedVertexAlphaDepth()
+{
+    const Pixel red{200, 0, 0, 128}, green{0, 180, 0, 32}, blue{0, 0, 220, 128};
+    const Vertex triangles[] = {
+        vertex(-0.9f, -0.7f, 2, red), vertex(-0.4f, -0.7f, 2, red), vertex(-0.9f, 0.7f, 2, red),
+        vertex(-0.2f, -0.7f, 2, red), vertex( 0.3f, -0.7f, 2, red), vertex(-0.2f, 0.7f, 2, red),
+        vertex( 0.4f, -0.7f, 2, green), vertex(0.9f, -0.7f, 2, green), vertex(0.4f, 0.7f, 2, green),
+    };
+    const Vertex background[] = {vertex(-1, -1, 3, blue), vertex(3, -1, 3, blue), vertex(-1, 3, 3, blue)};
+    DrawState alphaTest;
+    alphaTest.blend = native_renderer::Blend::Opaque;
+    alphaTest.framebufferOnlyAlphaFail = true;
+    alphaTest.alphaReference = 64;
+    alphaTest.writeDepth = true;
+    alphaTest.order = 2;
+    DrawState probe;
+    probe.blend = native_renderer::Blend::Opaque;
+    probe.order = 3;
+
+    const auto render = [&](bool grouped) {
+        native_renderer::beginFrame();
+        if (grouped)
+            emit(triangles, std::size(triangles), alphaTest);
+        else
+            for (size_t first = 0; first < std::size(triangles); first += 3)
+                emit(triangles + first, 3, alphaTest);
+        emit(background, std::size(background), probe);
+        finish(kSide);
+        return diagnosticFrame(kSide);
+    };
+
+    const auto grouped = render(true);
+    require(grouped == render(false), "a late vertex alpha change preserves the earlier triangles' depth classification");
+    pixelIs(grouped, kSide, 6, 40, {200, 0, 0, 255}, "the first uniform triangle writes depth");
+    pixelIs(grouped, kSide, 28, 40, {200, 0, 0, 255}, "the second uniform triangle writes depth");
+    pixelIs(grouped, kSide, 48, 40, {0, 0, 220, 255}, "the final low-alpha triangle leaves depth available");
+}
 }
 
 extern "C" void __real_glDrawArrays(GLenum mode, GLint first, GLsizei count);
@@ -448,5 +486,6 @@ int main(int argc, char **argv)
     checkAlphaDepth(false);
     checkAlphaDepth(true);
     checkPairedAlphaDepth();
+    checkMixedVertexAlphaDepth();
     std::printf("PASS: native Android GLES renderer, %s presentation and alpha/depth ordering\n", shared ? "shared" : "CPU");
 }
