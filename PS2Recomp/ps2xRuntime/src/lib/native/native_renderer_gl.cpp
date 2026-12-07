@@ -776,19 +776,30 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
     {
         mesh.alphaMin = 255;
         mesh.alphaMax = 0;
-        mesh.triangleAlpha.resize(count / 3u);
-        for (uint32_t i = 0; i < count / 3u; ++i)
+        mesh.triangleAlpha.clear();
+        const uint32_t triangles = count / 3u;
+        for (uint32_t i = 0; i < triangles; ++i)
         {
-            auto &range = mesh.triangleAlpha[i];
-            range = {255, 0};
+            std::array<uint8_t, 2> range{255, 0};
             for (uint32_t j = 0; j < 3u; ++j)
             {
                 const auto alpha = getAlpha(i * 3u + j);
                 range[0] = std::min(range[0], alpha[0]);
                 range[1] = std::max(range[1], alpha[1]);
             }
+            const uint8_t previousAlpha = mesh.alphaMin;
             mesh.alphaMin = std::min(mesh.alphaMin, range[0]);
             mesh.alphaMax = std::max(mesh.alphaMax, range[1]);
+            if (mesh.alphaMin == mesh.alphaMax)
+                continue;
+            if (mesh.triangleAlpha.empty())
+            {
+                // A uniform mesh needs only its overall range. On the first
+                // change, fill in the earlier triangles with their common alpha.
+                mesh.triangleAlpha.reserve(triangles);
+                mesh.triangleAlpha.resize(i, {previousAlpha, previousAlpha});
+            }
+            mesh.triangleAlpha.push_back(range);
         }
         if (mesh.alphaMin == mesh.alphaMax)
             std::vector<std::array<uint8_t, 2>>().swap(mesh.triangleAlpha);
