@@ -6,9 +6,7 @@ the game. The desktop launcher remains available separately.
 
 ## Playing on Android
 
-1. Sign into GitHub, open a successful [Android workflow run](https://github.com/GenissonEmilio/ShadowOfTheColossusPC/actions/workflows/android.yml)
-   and download the **sotc-standalone-android-arm64-debug** artifact. Extract
-   the ZIP on the phone and install `ShadowOfTheColossus-android-arm64-standalone-debug.apk`.
+1. Download and install the signed [Android 0.2.2 ARM64 APK](https://github.com/GenissonEmilio/ShadowOfTheColossusPC/releases/tag/android-v0.2.2).
    It requires Android 9 or later, ARM64 and OpenGL ES 3.0.
 2. Copy your own North American **SCUS-97472** PS2 ISO to the phone. Open the
    launcher and select **Import ISO** (**Importar ISO**).
@@ -28,10 +26,11 @@ for the current disc and kit. [Preparation kit details](../../tools/android/kit/
 
 The portable APK uses the application ID `com.genisson.sotc.mobile`. The
 memory card stays in app-private `files/memcards` across disc imports, retries
-and updates signed with the same key. The Actions APK uses the CI runner's
-debug key. Use a fresh installation for that APK or build an update with your
-installed app's signing key. Back up your memory card before uninstalling.
-Development APKs under `com.genisson.sotc` have separate storage.
+and updates signed with the same key. Save in-game before updating because
+quick states are tied to their runner. A new preparation kit can require an
+initial build. Later launches use its cache. For development, the GitHub
+Actions APK uses the CI runner's debug key, and APKs under
+`com.genisson.sotc` have separate storage.
 
 ### Interface language
 
@@ -75,6 +74,14 @@ for deliberate swipes. Short, slow drags can move the camera past the game's
 40% radial dead zone. Both axes can still be inverted independently.
 
 ## Port options
+
+Open **Graphics** in the Android launcher to set the preset, VSync, FSR,
+frame generation and display options before starting the game. In-game changes
+use the same preferences. The release uses OpenGL ES.
+
+Open **Achievements** in the launcher to view progress across the 17 campaign
+achievements. A supported runner records unlocks locally and shows a localized
+notification in-game.
 
 | Page | Available settings |
 | --- | --- |
