@@ -321,6 +321,43 @@ Em uma passagem adicional, com `--vulkan-bind-cache` somado às opções da matr
 
 O laboratório Windows passou nos 20 testes Vulkan, incluindo alinhamento de malhas rígidas e animadas, igualdade de pixels com vínculos por página, ordem das fases de transparência e retomada da cadência. Também passaram os quatro testes Python do benchmark. O modo visual `compare` analisou 11 pares de quadros do corredor, incluindo a aproximação do portão e Wander montado em Agro. O maior erro médio foi de 0,29 nível em 255 por canal RGB. No quadro com maior diferença, 0,118% dos pixels divergiram em mais de oito níveis em algum canal. O teste visual compara alvos offscreen e não mede a imagem fisicamente exibida pelo monitor. O executável de jogo foi vinculado com 284 objetos previamente compilados. A compilação a frio não foi medida.
 
+#### Trabalho da thread antes do quadro ficar pronto
+
+A thread de renderização reutiliza as reservas de vértices e índices do quadro e escreve os registros de desenho diretamente no vetor. `--vulkan-draw-transfer` entrega o vetor já preenchido ao backend sem repetir uma chamada e uma cópia por desenho. A ordem por camada, o remapeamento das paletas, as esperas por upload e o tratamento de falhas do worker continuam cobertos pelas fixtures. `--vulkan-alpha-strips` evita projetar triângulos de tiras expandidas em fronteiras em que o próprio vértice compartilhado já impede o agrupamento. Malhas indexadas seguem o agrupador original. O comparador de CPU reproduziu o plano anterior em 64.000 casos.
+
+`--vulkan-cpu-cycles` coleta os ciclos usados pela thread Windows na gravação e na chamada `vkQueueSubmit` em paralelo com os tempos de parede. Os ciclos não são convertidos em milissegundos. Uma chamada longa com ciclos típicos indica que o tempo de parede cresceu sem aumento proporcional do trabalho executado pela thread. A medida não separa espera pelo driver de atraso de escalonamento. O perfil também decompõe a aposentadoria da submissão anterior, a expulsão de recursos, o flush de staging e a preparação do command buffer. `--vulkan-worker-priority` testa prioridade acima do normal somente para o worker Vulkan no Windows.
+
+Os perfis mantêm `--vulkan-cached-mesh-memory --vulkan-vertex-pages --paced-vulkan --vulkan-pacing-recover`, além de `--vulkan-production-profile --vulkan-geometry-timestamps --vulkan-present-stages --vulkan-pacing-trace --vulkan-cpu-cycles`. A variante usa `--vulkan-alpha-strips --vulkan-draw-transfer --vulkan-worker-priority`. Use os perfis em passagens separadas da matriz sem instrumentação.
+
+O controle sem os novos ajustes marcou 60,00 quadros novos/s, p95 de 17,80 ms e p99 de 20,53 ms. A primeira variante, com prioridade acima do normal, marcou 58,86 quadros novos/s, p95 de 21,65 ms e p99 de 27,53 ms. Sua chamada `vkQueueSubmit` mais longa levou 6,42 ms e consumiu 14,22 milhões de ciclos, diante das medianas de 0,27 ms e 0,69 milhão nessa passagem. Há aumento de trabalho executado pela thread nesse caso. A elevação de prioridade continua experimental e ficou fora da matriz escolhida.
+
+O perfil também confirmou, em duas passagens, um pico no mesmo quadro de geometria, 4608, no descarte periódico do cache. O controle gastou 14,35 ms nessa operação. A primeira variante gastou 19,65 ms. `--vulkan-defer-texture-release` remove as entradas e devolve seus descritores na etapa de descarte, depois do último fence que protege seu uso. O backend libera até duas imagens Vulkan por quadro, depois da entrega para apresentação. A fila admite até 64 texturas e 32 MiB de alocações. Texturas que excedem esse limite seguem o descarte imediato.
+
+A passagem com descarte parcelado, transferência de desenhos, otimização das tiras e prioridade normal registrou **0,121 ms** no descarte do quadro 4608, ao remover 914 malhas e 40 texturas. O intervalo de quadros prontos naquele ponto caiu de 29,81 ms no controle para 11,86 ms. A primeira liberação parcelada levou 0,773 ms após a entrega e deixou 950.272 bytes pendentes. Na faixa analisada, a maior liberação parcelada ocupou 1,39 ms. O maior intervalo remanescente, 33,88 ms, coincide com 21,27 ms na chamada que finaliza a submissão anterior, em um quadro sem descarte periódico.
+
+| Perfil do jogo | Quadros novos/s | Intervalo p95 | Intervalo p99 | Gravação p95 / p99 | Chamada de submissão p95 / p99 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Controle atual | 60,00 | 17,80 ms | 20,53 ms | 4,76 / 6,11 ms | 0,44 / 0,65 ms |
+| Variante com prioridade acima do normal | 58,86 | 21,65 ms | 27,53 ms | 6,00 / 7,71 ms | 1,07 / 1,92 ms |
+| Descarte parcelado, prioridade normal | 59,99 | 17,28 ms | 17,88 ms | 3,37 / 4,86 ms | 0,40 / 0,95 ms |
+
+São passagens instrumentadas. A variante com descarte parcelado também inclui os ajustes na entrega dos desenhos e no agrupamento. O p99 da chamada isolada ao driver ficou acima do controle apesar da redução no pico de descarte. Esses tempos não demonstram ganho sobre o OpenGL.
+
+A matriz sem perfil usou o mesmo executável, RTX 2060, Windows USA SCUS-97472, preset Original a 1× e a rota oculta de corredor e escadarias, VBlanks 4540 a 5799. VSync, FXAA, FSR, geração de quadros e limite de 30 FPS estavam desligados nas duas APIs. No Vulkan, mantivemos os ajustes experimentais da matriz anterior e acrescentamos `--vulkan-alpha-strips --vulkan-draw-transfer --vulkan-defer-texture-release`. Não usamos a elevação de prioridade nessa matriz.
+
+| Passagem | API | Quadros novos/s | Intervalo p95 | Intervalo p99 | Intervalos acima de 50 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | Vulkan | 60,00 | 17,19 ms | 18,00 ms | 0 |
+| 2 | OpenGL | 59,98 | 16,68 ms | 16,82 ms | 0 |
+| 3 | OpenGL | 59,90 | 16,68 ms | 16,87 ms | 0 |
+| 4 | Vulkan | 60,00 | 17,45 ms | 20,07 ms | 0 |
+| Mediana | OpenGL | 59,94 | 16,68 ms | 16,84 ms | |
+| Mediana | Vulkan | 60,00 | 17,32 ms | 19,03 ms | |
+
+As duas passagens Vulkan entregaram os 1.260 quadros da faixa. Em relação à matriz anterior, a mediana Vulkan passou de 58,45 para 60,00 quadros novos/s, o p95 caiu de 20,72 para 17,32 ms e o p99 de 30,25 para 19,03 ms. Foram zero intervalos acima de 50 ms nas duas passagens, ante seis na última matriz. O OpenGL marcou 59,94 quadros novos/s, p95 de 16,68 ms e p99 de 16,84 ms. A diferença de 0,06 quadro/s favoreceu o Vulkan, enquanto os dois percentis ficaram 0,64 ms e 2,19 ms acima. A verificação automática manteve a PR em rascunho.
+
+Os 21 testes Vulkan no Windows e os quatro testes Python do benchmark passaram. A comparação gráfica offscreen cobriu 19 pares de quadros de 512 × 448 do mesmo trecho. O erro médio por canal em qualquer quadro da amostra foi de no máximo 0,29 nível RGB em 255. No par com maior diferença, 0,111% dos pixels divergiram mais de oito níveis em algum canal. A inspeção da escadaria iluminada e de Wander montado em Agro mostrou geometria, iluminação e texturas correspondentes. A medição não cobre a exibição física no monitor nem a campanha inteira. O executável foi vinculado com 284 objetos de jogo já compilados, portanto a compilação a frio ficou fora da medição.
+
 #### Caminho Android
 
 O Vulkan no Android ainda prepara e apresenta o quadro no caminho do produtor, com aquisição da swapchain e apresentação FIFO. O log anterior de Vulkan terminou antes do intervalo de VBlanks medido no OpenGL ES, então as contagens existentes não formam um par. O trabalho desta rodada preserva o caminho oficial em OpenGL ES. A comparação móvel continua dependendo de passagens com a mesma cena e de contadores separados para produção, apresentação e frames adiados.
