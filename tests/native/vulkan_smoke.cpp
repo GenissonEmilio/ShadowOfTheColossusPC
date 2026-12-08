@@ -28,7 +28,7 @@ enum : uint64_t
     texture = 1, halfAlphaTexture, mipAlphaTexture, lateTexture,
     textured, nearRed, farBlue, farGreen, halfAlphaRed, transparentRed, farBlendBackground, overlap, transient, skinned,
     skyTop, skyBottom, fogNear, fogMiddle, fogFar, fogLate, focusLeft, focusRight, glowLayer, bloomNear, bloomLeft, bloomLate,
-    phaseOverlap, phaseProbe, phaseFirstTriangle
+    drawPreparationMesh, phaseOverlap, phaseProbe, phaseFirstTriangle
 };
 
 struct Image
@@ -112,6 +112,54 @@ void publish(Backend &backend, Image &image, uint32_t w = width, uint32_t h = he
     backend.endFrame(w, h);
     require(image.read(backend) == FrameRead::Updated && image.w == w && image.h == h,
             "new frame published at the requested size");
+}
+
+void testDrawPreparation(Backend &backend, Image &image)
+{
+    upload(backend, drawPreparationMesh, 1.0f, {0, 0, 255, 128});
+    auto vertices = triangle(1.0f, {128, 128, 128, 128});
+    vertices[1].x = vertices[1].z;
+    vertices[2].y = vertices[2].z;
+    for (auto &vertex : vertices)
+        vertex.u = vertex.v = 0.25f;
+
+    backend.beginFrame();
+    auto *frameVertices = backend.frameMesh(uint32_t(vertices.size()));
+    require(frameVertices != nullptr, "draw preparation transient vertices allocated");
+    std::copy(vertices.begin(), vertices.end(), frameVertices);
+    backend.commitFrameMesh(drawPreparationMesh, uint32_t(vertices.size()), 0);
+
+    DrawState sampled;
+    sampled.blend = Blend::Opaque;
+    sampled.texture = texture;
+    sampled.uvOffset[0] = 1.0f;
+    std::array<float, 16> clip;
+    std::copy_n(projection, clip.size(), clip.begin());
+    clip[0] = 1.0f / 3.0f;
+    clip[8] = -2.0f / 3.0f;
+    backend.draw(drawPreparationMesh, clip.data(), sampled);
+
+    sampled.clamp = 1;
+    clip[8] = 0.0f;
+    backend.draw(drawPreparationMesh, clip.data(), sampled);
+
+    sampled.lodK = 1.0f;
+    sampled.lodScale = 0.0f;
+    sampled.maxLod = 1.0f;
+    sampled.opacity = 0.5f;
+    clip[8] = 2.0f / 3.0f;
+    backend.draw(drawPreparationMesh, clip.data(), sampled);
+    publish(backend, image);
+    pixel(image, 10, 34, red, "the transient mesh takes precedence and its scrolled U coordinate repeats");
+    pixel(image, 31, 34, green, "the same texture ID uses the next draw's clamp sampler");
+    pixel(image, 51, 34, {255, 0, 255, 128}, "the same texture and sampler use each draw's mip and opacity");
+
+    backend.beginFrame();
+    sampled.texture = 0;
+    sampled.opacity = 1.0f;
+    draw(backend, drawPreparationMesh, 0, sampled);
+    publish(backend, image);
+    pixel(image, 31, 34, blue, "the next frame resolves the persistent mesh again");
 }
 
 void testSkinning(Backend &backend, Image &image)
@@ -407,6 +455,7 @@ int main()
     pixel(image, 31, 23, red, "the first frame can bind the transient reflection descriptor");
 
     testSkinning(*backend, image);
+    testDrawPreparation(*backend, image);
     testAlphaPhasePairing(*backend);
     testDisjointAlphaGroups(*backend);
 

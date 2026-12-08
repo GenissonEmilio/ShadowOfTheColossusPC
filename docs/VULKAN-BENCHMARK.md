@@ -242,6 +242,25 @@ O build Windows passou nos 17 testes do laboratório Vulkan e nos quatro testes 
 
 Em uma execução visual à parte, `SOTC_VULKAN_DIAGNOSTIC=compare` renderizou a mesma entrada nos dois backends. Dos 14 pares de 512 × 448 na parte final da rota do corredor, o maior erro médio por canal RGB de um quadro foi 0,29 em 255. No par mais diferente, 0,129% dos pixels divergiram em mais de oito níveis em algum canal. A inspeção do par mais diferente e da passagem pelo portão mostrou geometria, iluminação e texturas correspondentes, com pequenas diferenças localizadas. O modo de diagnóstico lê os alvos de renderização e a comparação não cobre a swapchain direta, a fila experimental ou a campanha inteira. O preparo a frio continua pendente porque o executável foi vinculado com 284 objetos do jogo já compilados.
 
+#### Memória e uniformes no preparo de desenhos
+
+O preparo lê posições e índices mapeados na CPU para agrupar triângulos com cobertura disjunta. A opção `--vulkan-cached-mesh-memory` procura um tipo de memória com cache de CPU na mesma heap Vulkan. Ela preserva as propriedades exigidas pelo tipo original e volta a ele quando a alternativa está indisponível ou a alocação falha por falta de memória. A preferência vale para malhas persistentes e transitórias. O staging de texturas continua com a seleção anterior.
+
+O backend também evita o flush de páginas de geometria já limpas. Para desenhos sem iluminação nem Fresnel, escreve 192 dos 320 bytes do uniforme. A disposição dos campos permanece igual. Os shaders só leem os 128 bytes omitidos quando precisam da iluminação.
+
+Use `--vulkan-draw-prep-profile` em uma execução separada para amostrar um quadro renderizado de cada quatro. O perfil registra alocações e paletas, agrupamento, uniformes e quantos agrupamentos realmente leram vértices e índices cacheados. A verificação de ganho rejeita execuções com esse perfil.
+
+No Windows, a escolha explícita de Vulkan para USA no launcher prefere memória cacheada para malhas. A variável `SOTC_VULKAN_CACHED_MESH_MEMORY=0` permite repetir com a seleção original.
+
+Em duas passagens do mesmo executável instrumentado, com cadência experimental e apenas a preferência de memória alternada, ocorreram 35.334 agrupamentos amostrados em páginas sem cache e 37.289 em páginas cacheadas. Os dois conjuntos tiveram medianas de 60 agrupamentos e 2.386 triângulos por quadro amostrado.
+
+| Memória das malhas na RTX 2060 | Preparo p95 | Preparo p99 | Agrupamento p95 | Agrupamento p99 | Quadros novos/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Seleção original | 12,71 ms | 19,52 ms | 10,54 ms | 14,56 ms | 56,13 |
+| Preferência pelo cache de CPU | 2,22 ms | 3,32 ms | 0,64 ms | 0,95 ms | 59,56 |
+
+O p95 e o p99 do preparo caíram cerca de 83% nessas passagens. O agrupamento domina essa diferença. A cadência na apresentação passou de 25,22 para 19,06 ms no p95 e de 43,42 para 24,48 ms no p99. São observações sob instrumentação e as execuções ainda variam em carga e número de quadros entregues.
+
 #### Caminho Android
 
 O Vulkan no Android ainda prepara e apresenta o quadro no caminho do produtor, com aquisição da swapchain e apresentação FIFO. O log anterior de Vulkan terminou antes do intervalo de VBlanks medido no OpenGL ES, então as contagens existentes não formam um par. O trabalho desta rodada preserva o caminho oficial em OpenGL ES. A comparação móvel continua dependendo de passagens com a mesma cena e de contadores separados para produção, apresentação e frames adiados.

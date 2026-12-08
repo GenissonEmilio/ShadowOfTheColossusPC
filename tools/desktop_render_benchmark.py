@@ -36,6 +36,10 @@ VULKAN_EXPERIMENTS = {
                             "Allow one waiting frame on the experimental Vulkan worker"),
     "vulkan_production_profile": ("SOTC_VULKAN_PRODUCTION_PROFILE", "[vulkan] production stage profile enabled",
                                   "Measure Vulkan production stages without per-triangle probes"),
+    "vulkan_draw_prep_profile": ("SOTC_VULKAN_DRAW_PREP_PROFILE", "[vulkan] draw preparation sampling enabled",
+                                 "Sample Vulkan draw preparation substeps"),
+    "vulkan_cached_mesh_memory": ("SOTC_VULKAN_CACHED_MESH_MEMORY", "[vulkan] CPU-cached mesh memory preferred",
+                                  "Prefer CPU-cached memory for Vulkan geometry when available on the same heap"),
 }
 
 
@@ -331,7 +335,8 @@ def main():
         require(not args.vulkan_pacing_trace or args.paced_vulkan, "--vulkan-pacing-trace requires --paced-vulkan")
         if args.require_vulkan_gain:
             require(args.sequence.count("A") >= 2 and args.sequence.count("B") >= 2 and
-                    not (args.profile or args.alpha_profile or args.vulkan_pacing_trace or args.vulkan_production_profile),
+                    not (args.profile or args.alpha_profile or args.vulkan_pacing_trace or args.vulkan_production_profile or
+                         args.vulkan_draw_prep_profile),
                     "The Vulkan gain check requires two runs per renderer without profiling")
         require(args.gpu.strip(), "--gpu must name the intended adapter")
         require(math.isfinite(args.timeout) and args.timeout > 0 and math.isfinite(args.cooldown) and

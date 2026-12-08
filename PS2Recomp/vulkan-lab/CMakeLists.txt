@@ -81,6 +81,9 @@ if(BUILD_TESTING)
         add_test(NAME vulkan_batched_upload_geometry COMMAND sotc_vulkan_smoke)
         set_tests_properties(vulkan_batched_upload_geometry PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT
             "SOTC_VULKAN_REUSE_PAGES=1;SOTC_VULKAN_UPLOAD_BATCH=1")
+        add_test(NAME vulkan_cached_mesh_geometry COMMAND sotc_vulkan_smoke)
+        set_tests_properties(vulkan_cached_mesh_geometry PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT
+            "SOTC_VULKAN_CACHED_MESH_MEMORY=1;SOTC_VULKAN_ALPHA_GROUPS=1;SOTC_VULKAN_DRAW_PREP_PROFILE=1")
     endif()
 
     add_test(NAME vulkan_legacy_bloom COMMAND sotc_vulkan_smoke)

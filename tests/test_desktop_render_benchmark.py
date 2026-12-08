@@ -82,6 +82,8 @@ class DesktopRendererBenchmarkTest(unittest.TestCase):
                                 "[vulkan] stable draw buckets enabled\n"
                                 "[graphics] Vulkan bounded render queue enabled\n"
                                 "[vulkan] production stage profile enabled\n"
+                                "[vulkan] draw preparation sampling enabled\n"
+                                "[vulkan] CPU-cached mesh memory preferred\n"
                                 "[vulkan] geometry prototype on Test GPU (vendor=0x10de)\n", encoding="utf-8")
         vulkan = benchmark.summarize_run(self.run_directory, route, "vulkan", "Test GPU", "SCUS-97472")
         self.assertEqual(vulkan["vulkan_present_modes"], ["immediate"])

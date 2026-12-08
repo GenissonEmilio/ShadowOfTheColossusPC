@@ -134,10 +134,12 @@ class GraphicsTests(unittest.TestCase):
         disc.touch()
         self.library.state["disc"] = str(disc)
         options = ("SOTC_VULKAN_RENDER_WORKER", "SOTC_VULKAN_ALPHA_GROUPS", "SOTC_VULKAN_TEXTURE_SET_CACHE")
+        cached_meshes = "SOTC_VULKAN_CACHED_MESH_MEMORY"
         with patch.dict(os.environ, {}, clear=True), patch("gpu.prefer_discrete_gpu"), patch("gpu.prefer_windows_gpu"), \
              patch.object(self.library, "prepare_game", return_value=self.folder / "game"), patch("model.subprocess.Popen") as launch:
             self.library.launch()
             self.assertTrue(all(option not in launch.call_args.kwargs["env"] for option in options))
+            self.assertNotIn(cached_meshes, launch.call_args.kwargs["env"])
             with patch.dict(os.environ, {"SOTC_GRAPHICS_API": "vulkan", options[0]: "0"}):
                 self.library.launch()
             environment = launch.call_args.kwargs["env"]
@@ -150,12 +152,15 @@ class GraphicsTests(unittest.TestCase):
             with patch.dict(os.environ, {"SOTC_GRAPHICS_API": "vulkan"}), patch("model.WINDOWS", True):
                 self.library.launch()
                 self.assertEqual(launch.call_args.kwargs["env"]["SOTC_VULKAN_DRAW_ORDER"], "1")
-                with patch.dict(os.environ, {"SOTC_VULKAN_DRAW_ORDER": "0"}):
+                self.assertEqual(launch.call_args.kwargs["env"][cached_meshes], "1")
+                with patch.dict(os.environ, {"SOTC_VULKAN_DRAW_ORDER": "0", cached_meshes: "0"}):
                     self.library.launch()
                 self.assertEqual(launch.call_args.kwargs["env"]["SOTC_VULKAN_DRAW_ORDER"], "0")
+                self.assertEqual(launch.call_args.kwargs["env"][cached_meshes], "0")
             with patch.dict(os.environ, {"SOTC_GRAPHICS_API": "vulkan"}), patch("model.WINDOWS", False):
                 self.library.launch()
             self.assertNotIn("SOTC_VULKAN_DRAW_ORDER", launch.call_args.kwargs["env"])
+            self.assertNotIn(cached_meshes, launch.call_args.kwargs["env"])
 
     def test_mesa_discrete_and_legacy_switcheroo_selection(self):
         environment = ["DRI_PRIME", "pci-0000_03_00_0"]

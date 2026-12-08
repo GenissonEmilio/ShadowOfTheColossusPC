@@ -253,6 +253,12 @@ namespace native_renderer::detail
         struct AlphaProfile
         {
             bool probePrimitives = false;
+            bool sampleDrawPrep = false;
+            struct DrawPrep
+            {
+                unsigned long long samples = 0, draws = 0, groupCalls = 0, cachedGroupCalls = 0, triangles = 0;
+                unsigned long long setupUs = 0, groupUs = 0, uniformUs = 0;
+            } drawPrep;
             struct TextureUploads
             {
                 unsigned long long firstUs = 0, vblank = 0, vif1 = 0;
@@ -273,6 +279,7 @@ namespace native_renderer::detail
             {
                 probes.clear();
                 counters = {};
+                drawPrep = {};
                 time = ps2_stats::nowUs();
                 vblank = ps2_stats::vblanks.load(std::memory_order_relaxed);
                 submission = ps2_stats::vif1Chains.load(std::memory_order_relaxed);
@@ -331,7 +338,9 @@ namespace native_renderer::detail
                     "pipeline_binds_skipped=%llu vertex_binds_skipped=%llu index_binds_skipped=%llu texture_rebinds_skipped=%llu "
                      "sort_us=%llu texture_upload_first_us=%llu texture_upload_vblank=%llu texture_upload_vif1=%llu "
                      "texture_upload_count=%llu texture_upload_bytes=%llu texture_image_us=%llu texture_staging_us=%llu "
-                     "texture_copy_us=%llu texture_alpha_us=%llu\n",
+                    "texture_copy_us=%llu texture_alpha_us=%llu draw_prep_sample=%llu draw_prep_draws=%llu "
+                    "draw_prep_group_calls=%llu draw_prep_cached_group_calls=%llu draw_prep_triangles=%llu draw_prep_setup_us=%llu "
+                    "draw_prep_group_us=%llu draw_prep_uniform_us=%llu\n",
                     static_cast<unsigned long long>(frame), static_cast<unsigned long long>(vblank),
                     static_cast<unsigned long long>(submission), static_cast<unsigned long long>(time), unsigned(submitted),
                     static_cast<unsigned long long>(fenceUs), static_cast<unsigned long long>(prepareUs),
@@ -348,7 +357,9 @@ namespace native_renderer::detail
                     static_cast<unsigned long long>(indexBindsSkipped), static_cast<unsigned long long>(textureRebindsSkipped),
                      static_cast<unsigned long long>(sortUs), textureUploads.firstUs, textureUploads.vblank,
                      textureUploads.vif1, textureUploads.count, textureUploads.bytes, textureUploads.imageUs,
-                     textureUploads.stagingUs, textureUploads.copyUs, textureUploads.alphaUs);
+                     textureUploads.stagingUs, textureUploads.copyUs, textureUploads.alphaUs,
+                    drawPrep.samples, drawPrep.draws, drawPrep.groupCalls, drawPrep.cachedGroupCalls, drawPrep.triangles,
+                    drawPrep.setupUs, drawPrep.groupUs, drawPrep.uniformUs);
                 // Texture uploads are prepared before endFrame calls begin().
                 textureUploads = {};
                 probes.clear();
@@ -704,6 +715,12 @@ namespace native_renderer::detail
             if (m_sink && !m_sink->initialize(m_context, error))
                 return false;
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+            if (const char *cache = std::getenv("SOTC_VULKAN_CACHED_MESH_MEMORY"); cache && std::strcmp(cache, "1") == 0)
+            {
+                m_staticArena.preferCachedReads();
+                m_frameArena.preferCachedReads();
+                std::fputs("[vulkan] CPU-cached mesh memory preferred\n", stderr);
+            }
             if (const char *reuse = std::getenv("SOTC_VULKAN_REUSE_PAGES"); reuse && std::strcmp(reuse, "1") == 0)
             {
                 m_frameArena.keepRetiredPages();
@@ -745,14 +762,19 @@ namespace native_renderer::detail
             }
             const char *profile = std::getenv("SOTC_VULKAN_ALPHA_PROFILE");
             const char *productionProfile = std::getenv("SOTC_VULKAN_PRODUCTION_PROFILE");
+            const char *drawPrepProfile = std::getenv("SOTC_VULKAN_DRAW_PREP_PROFILE");
             const bool probePrimitives = profile && std::strcmp(profile, "1") == 0;
             const bool timeProduction = productionProfile && std::strcmp(productionProfile, "1") == 0;
-            if (probePrimitives || timeProduction)
+            const bool sampleDrawPrep = drawPrepProfile && std::strcmp(drawPrepProfile, "1") == 0;
+            if (probePrimitives || timeProduction || sampleDrawPrep)
             {
                 m_alphaProfile = std::make_unique<AlphaProfile>();
                 m_alphaProfile->probePrimitives = probePrimitives;
+                m_alphaProfile->sampleDrawPrep = sampleDrawPrep;
                 if (timeProduction)
                     std::fputs("[vulkan] production stage profile enabled\n", stderr);
+                if (sampleDrawPrep)
+                    std::fputs("[vulkan] draw preparation sampling enabled\n", stderr);
                 if (probePrimitives)
                     std::fputs("[vulkan-alpha] counters=logical_mixed_draws,logical_mixed_triangles,recorded_draw_instances,"
                                "recorded_depth_only_calls,predicted_pass_runs,predicted_fail_runs,predicted_mixed_triangles,"
@@ -1812,13 +1834,17 @@ namespace native_renderer::detail
         void VulkanBackend::writeUniform(const Draw &draw, uint32_t offset, uint32_t textureMode, uint32_t alphaMode, uint32_t paletteOffset)
         {
             const auto &state = draw.state;
-            GeometryUniforms uniforms{};
-            std::copy_n(draw.clip, 16, uniforms.clip);
+            auto *destination = m_uniforms->data + offset;
+            std::memcpy(destination + offsetof(GeometryUniforms, clip), draw.clip, sizeof(draw.clip));
+            // Only lit and Fresnel vertices read the light matrices. Shadow vertices use clip alone.
             if (state.lit || state.fresnel)
-            {
-                std::copy_n(state.light, 16, uniforms.directions);
-                std::copy_n(state.light + 16, 16, uniforms.colours);
-            }
+                std::memcpy(destination + offsetof(GeometryUniforms, directions), state.light, sizeof(state.light));
+
+            // Stage only the remaining fields, including reserved bytes, for a contiguous mapped write.
+            constexpr size_t tail = offsetof(GeometryUniforms, material);
+            GeometryUniforms uniforms;
+            auto *fields = reinterpret_cast<uint8_t *>(&uniforms) + tail;
+            std::memset(fields, 0, sizeof(uniforms) - tail);
             uniforms.material[0] = state.opacity;
             uniforms.material[1] = state.uvOffset[0];
             uniforms.material[2] = state.uvOffset[1];
@@ -1828,14 +1854,17 @@ namespace native_renderer::detail
             uniforms.texture[1] = state.lodScale;
             uniforms.texture[2] = std::max(0.0f, state.maxLod);
             uniforms.texture[3] = m_fog.scale;
-            for (uint32_t channel = 0; channel < 3; ++channel)
-                uniforms.debug[channel] = static_cast<float>((state.debugColour >> (channel * 8)) & 0xffu) / 255.0f;
-            uniforms.debug[3] = state.debugColour ? 1.0f : 0.0f;
             if (textureMode == kTextureReflection || textureMode == kTextureRefraction)
             {
                 std::copy_n(state.reflectionTint, 4, uniforms.debug);
                 if (textureMode == kTextureReflection)
                     std::copy_n(state.mirrorRipple, 2, uniforms.texture);
+            }
+            else if (state.debugColour)
+            {
+                for (uint32_t channel = 0; channel < 3; ++channel)
+                    uniforms.debug[channel] = static_cast<float>((state.debugColour >> (channel * 8)) & 0xffu) / 255.0f;
+                uniforms.debug[3] = 1.0f;
             }
             uniforms.state[0] = textureMode;
             uniforms.state[1] = state.fresnel ? kLightFresnel : (state.lit ? kLightDiffuse : kLightNone);
@@ -1852,7 +1881,7 @@ namespace native_renderer::detail
                 uniforms.depthFog[2] = static_cast<float>(m_fog.steps);
                 uniforms.depthFog[3] = 1.0f;
             }
-            std::memcpy(m_uniforms->data + offset, &uniforms, sizeof(uniforms));
+            std::memcpy(destination + tail, fields, sizeof(uniforms) - tail);
             m_uniforms->dirty = true;
         }
 
@@ -1860,10 +1889,18 @@ namespace native_renderer::detail
         {
             if (m_draws.empty())
                 return true;
+            auto *prep = m_alphaProfile && m_alphaProfile->sampleDrawPrep && m_frame % 4u == 0 ? &m_alphaProfile->drawPrep : nullptr;
+            const uint64_t setupStart = prep ? ps2_stats::nowUs() : 0;
             if (!ensureUniformStorage(m_draws.size()) ||
                 (!m_persistentTextureSets && !ensureTexturePool(m_draws.size())) || !uploadSkinPalettes())
                 return false;
             const uint64_t sortStart = m_alphaProfile ? ps2_stats::nowUs() : 0;
+            if (prep)
+            {
+                prep->samples = 1;
+                prep->setupUs = sortStart - setupStart;
+                prep->draws = m_draws.size();
+            }
             if (m_bucketDrawOrder)
             {
                 constexpr uint32_t layerCount = 64;
@@ -2009,8 +2046,9 @@ namespace native_renderer::detail
                         return false;
                 }
                 mesh->used = m_frame;
-                if (!check(mesh->vertices.storage->flush(), "flush geometry vertices") ||
-                    (mesh->indices.storage && !check(mesh->indices.storage->flush(), "flush geometry indices")))
+                if ((mesh->vertices.storage->dirty && !check(mesh->vertices.storage->flush(), "flush geometry vertices")) ||
+                    (mesh->indices.storage && mesh->indices.storage->dirty &&
+                     !check(mesh->indices.storage->flush(), "flush geometry indices")))
                     return false;
 
                 const auto blend = static_cast<size_t>(state.blend) < m_pipelines.size() ? state.blend : Blend::Normal;
@@ -2056,11 +2094,23 @@ namespace native_renderer::detail
                     const auto *vertices = mesh->vertices.storage->data + mesh->vertices.offset;
                     const auto *indices = mesh->indices.storage ? mesh->indices.storage->data + mesh->indices.offset : nullptr;
                     const auto extent = m_target->extent;
+                    const uint64_t groupStart = prep ? ps2_stats::nowUs() : 0;
                     prepared.alphaDrawsSaved = appendDisjointAlphaGroups(vertices, indices, mesh->count / 3u, draw.clip,
                                                                          extent.width, extent.height, m_alphaGroups);
+                    if (prep)
+                    {
+                        prep->groupUs += ps2_stats::nowUs() - groupStart;
+                        ++prep->groupCalls;
+                        prep->cachedGroupCalls += mesh->vertices.storage->hostCached &&
+                            (!mesh->indices.storage || mesh->indices.storage->hostCached);
+                        prep->triangles += mesh->count / 3u;
+                    }
                     prepared.alphaGroupCount = m_alphaGroups.size() - prepared.alphaGroupFirst;
                 }
+                const uint64_t uniformStart = prep ? ps2_stats::nowUs() : 0;
                 writeUniform(draw, offset, textureMode, conditionalAlpha ? kAlphaFramebufferOnly : kAlphaCutout, paletteOffset);
+                if (prep)
+                    prep->uniformUs += ps2_stats::nowUs() - uniformStart;
                 offset += static_cast<uint32_t>(m_uniformStride);
                 m_prepared.push_back(prepared);
             }

@@ -26,7 +26,7 @@ namespace native_renderer::vulkan
         HostBuffer(const HostBuffer &) = delete;
         HostBuffer &operator=(const HostBuffer &) = delete;
 
-        VkResult create(VkDeviceSize bytes, VkBufferUsageFlags usage)
+        VkResult create(VkDeviceSize bytes, VkBufferUsageFlags usage, bool preferCachedReads = false)
         {
             VkBufferCreateInfo info{};
             info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -43,15 +43,42 @@ namespace native_renderer::vulkan
             if (!m_context.findMemoryType(requirements.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, type,
                                           VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
                 return VK_ERROR_FEATURE_NOT_PRESENT;
+            const uint32_t originalType = type;
 
-            m_coherent = (m_context.memoryProperties.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+            // Draw preparation reads positions and indices on the CPU. When
+            // possible, use a CPU-cached type on the same heap without losing
+            // coherence or changing the GPU locality of these allocations.
+            if (preferCachedReads)
+            {
+                const auto &original = m_context.memoryProperties.memoryTypes[type];
+                const auto required = original.propertyFlags | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+                for (uint32_t i = 0; i < m_context.memoryProperties.memoryTypeCount; ++i)
+                {
+                    const auto &memoryType = m_context.memoryProperties.memoryTypes[i];
+                    if ((requirements.memoryTypeBits & (uint32_t{1} << i)) && memoryType.heapIndex == original.heapIndex &&
+                        (memoryType.propertyFlags & required) == required)
+                    {
+                        type = i;
+                        break;
+                    }
+                }
+            }
             VkMemoryAllocateInfo allocation{};
             allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
             allocation.allocationSize = requirements.size;
             allocation.memoryTypeIndex = type;
             result = vkAllocateMemory(m_context.device, &allocation, nullptr, &m_memory);
+            if (type != originalType && (result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY))
+            {
+                type = originalType;
+                allocation.memoryTypeIndex = type;
+                result = vkAllocateMemory(m_context.device, &allocation, nullptr, &m_memory);
+            }
             if (result != VK_SUCCESS)
                 return result;
+            const auto flags = m_context.memoryProperties.memoryTypes[type].propertyFlags;
+            m_coherent = (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+            hostCached = (flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
 
             result = vkBindBufferMemory(m_context.device, buffer, m_memory, 0);
             if (result != VK_SUCCESS)
@@ -89,6 +116,7 @@ namespace native_renderer::vulkan
         VkDeviceSize size = 0;
         uint8_t *data = nullptr;
         bool dirty = false;
+        bool hostCached = false;
 
     private:
         VkMappedMemoryRange memoryRange() const
@@ -119,6 +147,7 @@ namespace native_renderer::vulkan
         HostArena(const Context &context, VkBufferUsageFlags usage) : m_context(context), m_usage(usage) {}
 
         void keepRetiredPages() { m_keepRetiredPages = true; }
+        void preferCachedReads() { m_preferCachedReads = true; }
 
         VkResult allocate(VkDeviceSize bytes, BufferSlice &slice)
         {
@@ -150,7 +179,7 @@ namespace native_renderer::vulkan
             if (!page)
             {
                 page = std::make_shared<HostBuffer>(m_context);
-                const VkResult result = page->create(std::max(kPageSize, bytes), m_usage);
+                const VkResult result = page->create(std::max(kPageSize, bytes), m_usage, m_preferCachedReads);
                 if (result != VK_SUCCESS)
                     return result;
             }
@@ -186,6 +215,7 @@ namespace native_renderer::vulkan
         std::size_t m_nextRetired = 0;
         VkDeviceSize m_tail = 0;
         bool m_keepRetiredPages = false;
+        bool m_preferCachedReads = false;
     };
 
     class Image
