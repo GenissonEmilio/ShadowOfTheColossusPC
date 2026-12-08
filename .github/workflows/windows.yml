@@ -40,7 +40,7 @@ jobs:
           install: git
           pacboy: >-
             gcc:p clang:p lld:p cmake:p ninja:p pkgconf:p ffmpeg:p zlib:p
-            python:p python-gobject:p python-cairo:p gtk3:p SDL2:p libarchive:p
+            python:p python-gobject:p python-cairo:p gtk3:p SDL2:p libarchive:p vulkan-headers:p
       - name: Select the previous stable compiler kit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -63,7 +63,7 @@ jobs:
             -DPS2X_BUILD_WINDOWS_KIT=ON -DPS2X_BUILD_STUDIO=OFF \
             -DPS2X_BUILD_ANALYZER=OFF -DPS2X_BUILD_TEST=OFF \
             -DPS2X_ENABLE_DEBUG_UI=OFF -DPS2X_ENABLE_AGRESSIVE_LOGS=OFF \
-            -DPS2X_ENABLE_IOP_RPC_TRACE=OFF
+            -DPS2X_ENABLE_IOP_RPC_TRACE=OFF -DPS2X_ENABLE_VULKAN=ON
       - name: Build the native launcher and any required compiler targets
         run: |
           targets=(ShadowOfTheColossusPC sotc-thread-load-test sotc-windows-state-file-test sotc-windows-recomp-achievements-test)

@@ -12,6 +12,11 @@ RUN find /etc/apt -type f \( -name '*.list' -o -name '*.sources' \) \
     pkg-config libarchive-tools libavcodec-dev libavformat-dev libavutil-dev \
     libswresample-dev libswscale-dev libasound2-dev libx11-dev libxrandr-dev \
     libxi-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev xvfb xauth \
+    && mkdir -p /opt/sotc-vulkan-headers \
+    && cd /tmp \
+    && apt-get -o APT::Sandbox::User=root download libvulkan-dev \
+    && dpkg-deb -x libvulkan-dev_*.deb /opt/sotc-vulkan-headers \
+    && rm -f libvulkan-dev_*.deb \
     && rm -rf /var/lib/apt/lists/*
 ENV CC=clang CXX=clang++ CMAKE_BUILD_PARALLEL_LEVEL=2 LP_NUM_THREADS=2
 WORKDIR /src
