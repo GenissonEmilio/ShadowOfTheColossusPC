@@ -420,6 +420,8 @@ int main()
     backend->uploadTexture(lateTexture, 1, 1, greenTexel, 1);
     require(backend->hasTexture(lateTexture), "model texture becomes available");
     drawWithLateTexture(green);
+    constexpr uint8_t supersededTexel[] = {0, 0, 255, 128};
+    backend->uploadTexture(lateTexture, 1, 1, supersededTexel, 1);
     constexpr uint8_t replacementTexel[] = {255, 0, 255, 128};
     backend->uploadTexture(lateTexture, 1, 1, replacementTexel, 1);
     drawWithLateTexture(magenta);

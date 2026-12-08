@@ -5,6 +5,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <iterator>
 #include <mutex>
@@ -250,11 +251,18 @@ namespace native_renderer::vulkan
         }
     }
 
+    struct Presenter::PresentTiming
+    {
+        PresentPacer::TimePoint ready, deadline, dispatch, driverBegin, driverEnd, callbackBegin, callbackEnd;
+        PresentResult result;
+        bool drained;
+    };
+
     class Presenter::Pacing
     {
     public:
         Pacing(Presenter &presenter, PresentCallback callback)
-            : presenter_(presenter), callback_(std::move(callback)), thread_([this] { run(); }) {}
+            : presenter_(presenter), callback_(std::move(callback)), samples_(makeTrace()), thread_([this] { run(); }) {}
 
         ~Pacing()
         {
@@ -265,6 +273,7 @@ namespace native_renderer::vulkan
                 wake();
             }
             thread_.join();
+            writeTrace();
 #if defined(_WIN32) && defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
             if (timer_)
                 CloseHandle(timer_);
@@ -277,7 +286,8 @@ namespace native_renderer::vulkan
         {
             const std::lock_guard lock(mutex_);
             pending_ = present;
-            deadline_ = pacer_.deadline(PresentPacer::Clock::now());
+            ready_ = PresentPacer::Clock::now();
+            deadline_ = pacer_.deadline(ready_);
             condition_.notify_one();
         }
 
@@ -294,7 +304,7 @@ namespace native_renderer::vulkan
             pending_.reset();
             wake();
             lock.unlock();
-            send(present);
+            send(present, true);
         }
 
         void reset() { pacer_.reset(); }
@@ -334,12 +344,67 @@ namespace native_renderer::vulkan
             condition_.wait_until(lock, deadline);
         }
 
-        void send(const PreparedPresent &present)
+        static constexpr size_t maxSamples = 131072;
+
+        static std::vector<PresentTiming> makeTrace()
         {
-            const PresentResult result = presenter_.presentPrepared(present, nullptr);
+            std::vector<PresentTiming> samples;
+            const char *option = std::getenv("SOTC_VULKAN_PACING_TRACE");
+            if (option && option[0] == '1' && option[1] == '\0')
+                samples.reserve(maxSamples);
+            return samples;
+        }
+
+        void writeTrace() const
+        {
+            if (samples_.empty())
+                return;
+            std::FILE *file = std::fopen("vulkan-pacing.csv", "w");
+            if (!file)
+            {
+                std::fputs("[vulkan] could not open pacing trace\n", stderr);
+                return;
+            }
+            auto us = [](PresentPacer::TimePoint time) -> long long {
+                return std::chrono::duration_cast<std::chrono::microseconds>(time.time_since_epoch()).count();
+            };
+            bool ok = std::fputs("ready_us,deadline_us,dispatch_us,driver_begin_us,driver_end_us,"
+                                 "callback_begin_us,callback_end_us,drained,result\n", file) >= 0;
+            for (const auto &s : samples_)
+            {
+                if (!ok)
+                    break;
+                ok = std::fprintf(file, "%lld,%lld,%lld,%lld,%lld,%lld,%lld,%d,%d\n",
+                                  us(s.ready), us(s.deadline), us(s.dispatch), us(s.driverBegin), us(s.driverEnd),
+                                  us(s.callbackBegin), us(s.callbackEnd), s.drained, static_cast<int>(s.result)) >= 0;
+            }
+            if (std::fclose(file) != 0 || !ok)
+                std::fputs("[vulkan] could not write pacing trace\n", stderr);
+        }
+
+        void send(const PreparedPresent &present, bool drained)
+        {
+            // drain() completes the previous send before the next enqueue can update ready_ or deadline_.
+            PresentTiming *timing = nullptr;
+            if (samples_.capacity() && samples_.size() < maxSamples)
+            {
+                timing = &samples_.emplace_back();
+                timing->ready = ready_;
+                timing->deadline = deadline_;
+                timing->dispatch = PresentPacer::Clock::now();
+                timing->drained = drained;
+            }
+            const PresentResult result = presenter_.presentPrepared(present, nullptr, timing);
             if (result != PresentResult::Presented)
                 pacer_.reset();
+            if (timing)
+            {
+                timing->result = result;
+                timing->callbackBegin = PresentPacer::Clock::now();
+            }
             callback_(result, presenter_.presentMode_);
+            if (timing)
+                timing->callbackEnd = PresentPacer::Clock::now();
         }
 
         void run()
@@ -365,7 +430,7 @@ namespace native_renderer::vulkan
                 pending_.reset();
                 presenting_ = true;
                 lock.unlock();
-                send(present);
+                send(present, false);
                 lock.lock();
                 presenting_ = false;
                 condition_.notify_all();
@@ -378,7 +443,8 @@ namespace native_renderer::vulkan
         std::condition_variable condition_;
         PresentPacer pacer_;
         std::optional<PreparedPresent> pending_;
-        PresentPacer::TimePoint deadline_{};
+        std::vector<PresentTiming> samples_;
+        PresentPacer::TimePoint ready_{}, deadline_{};
         bool presenting_ = false;
         bool stopping_ = false;
 #if defined(_WIN32) && defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
@@ -795,7 +861,7 @@ namespace native_renderer::vulkan
         return presentPrepared(prepared, &error);
     }
 
-    PresentResult Presenter::presentPrepared(const PreparedPresent &frame, std::string *error)
+    PresentResult Presenter::presentPrepared(const PreparedPresent &frame, std::string *error, PresentTiming *timing)
     {
         VkPresentInfoKHR presentInfo{};
         presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -809,7 +875,11 @@ namespace native_renderer::vulkan
             std::unique_lock queueLock(context_->queueMutex, std::defer_lock);
             if (pacing_)
                 queueLock.lock();
+            if (timing)
+                timing->driverBegin = PresentPacer::Clock::now();
             result = vkQueuePresentKHR(context_->presentQueue, &presentInfo);
+            if (timing)
+                timing->driverEnd = PresentPacer::Clock::now();
         }
         if (result == VK_ERROR_OUT_OF_DATE_KHR)
         {

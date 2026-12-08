@@ -3,6 +3,7 @@
 #include "vk_context.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <utility>
@@ -117,6 +118,8 @@ namespace native_renderer::vulkan
     public:
         HostArena(const Context &context, VkBufferUsageFlags usage) : m_context(context), m_usage(usage) {}
 
+        void keepRetiredPages() { m_keepRetiredPages = true; }
+
         VkResult allocate(VkDeviceSize bytes, BufferSlice &slice)
         {
             if (m_page && m_page.use_count() == 1)
@@ -132,29 +135,57 @@ namespace native_renderer::vulkan
                 return VK_SUCCESS;
             }
 
-            constexpr VkDeviceSize pageSize = 4u * 1024u * 1024u;
-            auto page = std::make_shared<HostBuffer>(m_context);
-            const VkResult result = page->create(std::max(pageSize, bytes), m_usage);
-            if (result == VK_SUCCESS)
+            std::shared_ptr<HostBuffer> page;
+            if (m_keepRetiredPages && bytes <= kPageSize)
             {
-                m_page = std::move(page);
-                slice = {m_page, 0};
-                m_tail = bytes;
+                for (auto &retired : m_retired)
+                {
+                    if (retired && retired.use_count() == 1)
+                    {
+                        page = std::move(retired);
+                        break;
+                    }
+                }
             }
-            return result;
+            if (!page)
+            {
+                page = std::make_shared<HostBuffer>(m_context);
+                const VkResult result = page->create(std::max(kPageSize, bytes), m_usage);
+                if (result != VK_SUCCESS)
+                    return result;
+            }
+
+            // Retain only standard pages. Slices in pending submissions keep
+            // their own reference, even if the arena's small cache fills up.
+            if (m_keepRetiredPages && m_page && m_page->size == kPageSize)
+            {
+                m_retired[m_nextRetired] = std::move(m_page);
+                m_nextRetired = (m_nextRetired + 1) % m_retired.size();
+            }
+            m_page = std::move(page);
+            slice = {m_page, 0};
+            m_tail = bytes;
+            return VK_SUCCESS;
         }
 
         void reset()
         {
             m_page.reset();
+            m_retired = {};
+            m_nextRetired = 0;
             m_tail = 0;
         }
 
     private:
+        static constexpr VkDeviceSize kPageSize = 4u * 1024u * 1024u;
+
         const Context &m_context;
         const VkBufferUsageFlags m_usage;
         std::shared_ptr<HostBuffer> m_page;
+        std::array<std::shared_ptr<HostBuffer>, 2> m_retired;
+        std::size_t m_nextRetired = 0;
         VkDeviceSize m_tail = 0;
+        bool m_keepRetiredPages = false;
     };
 
     class Image

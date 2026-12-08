@@ -1310,13 +1310,14 @@ bool PS2Runtime::initialize(const char *title)
             if (wantVulkan && !diagnostic)
             {
                 const auto disc = getIoPaths().elfPath.filename();
+                const char *shader = std::getenv("SOTC_SHADER");
                 if (disc == "SCES_533.26")
                     unsupported = "has not been validated for the PAL campaign";
                 else if (!tuning.showNative)
                     unsupported = "requires native rendering";
                 else if (video.frameGeneration || video.upscaleFsr || tuning.fxaa || tuning.frameCap30 ||
                          video.fullscreen || video.screenMode == hostmenu::kScreenInteger ||
-                         std::getenv("SOTC_SHADER"))
+                         (shader && *shader))
                     unsupported = "does not support the selected display options yet";
             }
             if (wantVulkan && (diagnosticDirect || (!diagnostic && unsupported.empty())))

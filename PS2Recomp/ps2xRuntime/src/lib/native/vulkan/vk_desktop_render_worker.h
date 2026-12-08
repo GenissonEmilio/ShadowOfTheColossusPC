@@ -32,6 +32,8 @@ namespace native_renderer::detail
             std::function<void()> failed;
             std::function<bool()> backendFailed = {};
             void (*initializeThread)() = nullptr;
+            // The frame owns both arrays until this call returns. Indices are mesh-local.
+            std::function<void(uint64_t, const Vertex *, uint32_t, const uint32_t *, uint32_t)> uploadIndexedFrameMesh = {};
         };
 
         DesktopVulkanRenderWorker(std::unique_ptr<Backend> backend, Options options)
@@ -442,6 +444,13 @@ namespace native_renderer::detail
             {
                 const auto *vertices = mesh.count ? frame.vertices.data() + mesh.vertexStart : nullptr;
                 m_backend->uploadMesh(mesh.id, vertices, mesh.count, true);
+                return;
+            }
+
+            if (m_options.uploadIndexedFrameMesh)
+            {
+                m_options.uploadIndexedFrameMesh(mesh.id, frame.vertices.data() + mesh.vertexStart, mesh.count,
+                                                 frame.indices.data() + mesh.indexStart, mesh.indexCount);
                 return;
             }
 

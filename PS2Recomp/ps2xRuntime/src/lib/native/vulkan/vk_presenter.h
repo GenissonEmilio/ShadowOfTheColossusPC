@@ -132,7 +132,8 @@ namespace native_renderer::vulkan
 
         VkResult rebuild(VkExtent2D framebufferExtent, VkFormat sourceFormat, std::string &error);
         void destroySwapchain();
-        PresentResult presentPrepared(const PreparedPresent &frame, std::string *error);
+        struct PresentTiming;
+        PresentResult presentPrepared(const PreparedPresent &frame, std::string *error, PresentTiming *timing = nullptr);
 
         std::unique_ptr<Pacing> pacing_;
         const Context *context_ = nullptr;

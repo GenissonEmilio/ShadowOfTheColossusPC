@@ -322,6 +322,63 @@ int main()
     worker.endFrame(300, 1);
     require(failed.load() && !worker.captureState(current, error), "worker failures wake the EE and block invalid captures");
 
+    // The direct path must borrow the recorded slices, even while the EE is
+    // filling a different frame. The earlier indexed draw covers the fallback
+    // for backends that need their own index base.
+    {
+        Tuning directTuning;
+        directTuning.renderThread = true;
+        auto directBackend = std::make_unique<FakeBackend>();
+        auto *view = directBackend.get();
+        std::promise<void> reading, resume;
+        auto mayRead = resume.get_future();
+        const Vertex *lastVertices = nullptr;
+        const uint32_t *lastIndices = nullptr;
+        unsigned calls = 0;
+        DesktopVulkanRenderWorker::Options directOptions{16, [&] { return directTuning; }, {}, {}, {}};
+        directOptions.uploadIndexedFrameMesh = [&](uint64_t id, const Vertex *vertices, uint32_t count,
+                                                   const uint32_t *indices, uint32_t indexCount) {
+            require(id == 20 + calls && count == 3 && indexCount == 3, "only committed indexed meshes use the direct path");
+            if (++calls == 1)
+            {
+                reading.set_value();
+                require(mayRead.wait_for(5s) == std::future_status::ready, "the EE must release the indexed upload");
+            }
+            else
+                require(vertices == lastVertices && indices == lastIndices, "the worker borrows the original arrays");
+            require(indices[0] == 2 && indices[1] == 1 && indices[2] == 0 && vertices[2].x == float(id),
+                    "each indexed slice has its own vertices and mesh-local indices");
+        };
+        DesktopVulkanRenderWorker direct(std::move(directBackend), std::move(directOptions));
+        direct.beginFrame();
+        for (uint64_t id : {20u, 21u})
+        {
+            Vertex *vertices = direct.frameMesh(4);
+            vertices[2].x = float(id);
+            uint32_t *indices = direct.frameMeshIndices(6, base);
+            indices[0] = 2;
+            indices[1] = 1;
+            indices[2] = 0;
+            lastVertices = vertices;
+            lastIndices = indices;
+            direct.commitFrameMesh(id, 3, 3);
+        }
+        direct.endFrame(110, 1);
+        require(reading.get_future().wait_for(5s) == std::future_status::ready, "worker started the direct upload");
+        direct.beginFrame();
+        direct.frameMesh(4)[2].x = 99.0f;
+        direct.frameMeshIndices(6, base)[0] = 0;
+        direct.cancelFrameMesh();
+        direct.uploadMesh(8, replacement, 3, true);
+        direct.draw(8, clip, state);
+        resume.set_value();
+        direct.endFrame(111, 1);
+        direct.finishFrames();
+        require(calls == 2 && view->frames.size() == 2 && view->frames[1].draws.size() == 1 &&
+                    view->frames[1].draws[0].vertex == replacement[0].x,
+                "cancelled geometry is discarded and unindexed geometry still uses the regular upload");
+    }
+
     auto pending = std::make_unique<FakeBackend>();
     std::promise<void> releasePending;
     pending->releaseWorker = releasePending.get_future().share();
