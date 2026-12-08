@@ -204,6 +204,44 @@ No par sem perfil, com a ordem das passagens invertida, o agrupamento registrou 
 
 No par seguinte, também sem perfil e com as opções do launcher Windows, desligamos a cadência adicional e voltamos a executar a ordenação original primeiro. A taxa foi de 54,69 para 58,03 quadros novos/s, o p95 de 27,73 para 24,83 ms e o p99 de 36,84 para 31,92 ms. Os resultados de FPS variaram entre as passagens. A redução de custo da ordenação e as melhorias nos dois pares sustentam a ativação no launcher Windows quando o usuário escolhe Vulkan. No Linux, a opção continua experimental.
 
+#### Picos no preparo dos quadros
+
+O Vulkan reaproveita a projeção de vértices de tiras já expandidas quando as posições XYZ coincidem bit a bit. A preparação mantém as regras de recorte, profundidade e transparência. O backend também reaproveita a capacidade do plano de cópias da tela, omite o passe de reflexão quando o quadro não tem um desenho que o usa e evita buscas repetidas da mesma textura ao preparar desenhos consecutivos. A filtragem e os modos de endereçamento continuam resolvidos por desenho.
+
+O diagnóstico `--vulkan-production-profile` mede preparo, gravação, submissão e upload de texturas sem a varredura de primitivas de `--alpha-profile`. Use `--paced-vulkan --vulkan-pacing-trace` em uma passagem de diagnóstico separada para cruzar os estágios com a entrega de quadros prontos pelo mesmo relógio monotônico. Os VBlanks podem avançar entre o preparo e a apresentação.
+
+A opção `--vulkan-worker-queue` permite que até um quadro adicional aguarde o worker. Uploads persistentes, expulsões do cache e operações de estado mantêm suas barreiras. A opção fica desligada por padrão porque pode acrescentar até um quadro de latência de entrada.
+
+A matriz BAAB do commit `96cd18f` manteve RTX 2060, Windows, SCUS-97472, janela oculta, corredor e escadarias nos VBlanks 4540 a 5799 e preset Original a 1×. VSync, geração de quadros, FXAA, FSR e limite de 30 FPS estavam desligados nas duas APIs. As quatro passagens usaram o mesmo executável, sem fila adicional, cadência experimental ou perfis de diagnóstico.
+
+| Passagem | API | Quadros novos/s | Intervalo p95 | Intervalo p99 | Intervalos acima de 50 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | Vulkan | 54,89 | 27,33 ms | 40,38 ms | 3 |
+| 2 | OpenGL | 59,53 | 16,69 ms | 20,37 ms | 0 |
+| 3 | OpenGL | 59,88 | 16,68 ms | 16,97 ms | 0 |
+| 4 | Vulkan | 60,01 | 21,22 ms | 24,42 ms | 0 |
+| Mediana | OpenGL | 59,71 | 16,69 ms | 18,67 ms | |
+| Mediana | Vulkan | 57,45 | 24,27 ms | 32,40 ms | |
+
+A verificação automática rejeitou a matriz. O Vulkan ficou 3,78% abaixo do OpenGL em quadros novos, com p95 7,58 ms maior e p99 13,73 ms maior. Na quarta passagem, o Vulkan entregou os 1.260 quadros da faixa, mas os dois percentis ainda ficaram acima de ambas as passagens OpenGL.
+
+Um controle BA anterior, com o binário de `bbdc5d4`, marcou 40,50 quadros novos/s com p95 de 56,00 ms e p99 de 106,24 ms no Vulkan. O OpenGL marcou 56,31 quadros novos/s, p95 de 30,21 ms e p99 de 37,94 ms. A variação também atingiu o OpenGL, então o controle isolado não sustenta uma atribuição do ganho entre builds. Os intervalos refletem a entrega observada pelo aplicativo. A janela oculta não mede a exibição no monitor.
+
+Uma passagem separada combinou a fila experimental, a cadência em thread separada e o perfil de produção. Registrou 59,95 quadros novos/s, p95 de 17,28 ms, p99 de 19,88 ms e nenhum intervalo acima de 50 ms. O cruzamento pelo relógio monotônico associou 1.259 apresentações da faixa aos estágios de produção. O p95 do preparo de desenhos foi 7,49 ms, o da gravação foi 3,82 ms, o da espera pela geometria anterior foi 0,34 ms e o da submissão foi 0,44 ms. Houve uploads em 212 quadros, inclusive em 5 dos 12 intervalos de pelo menos 20 ms. Entre os quadros com upload, o p95 da criação de imagens foi 0,60 ms e o da cópia para staging foi 0,05 ms.
+
+O perfil não estabelece o ganho isolado da fila. Ela foi ligada junto com a cadência e a coleta de métricas, e o p95 e o p99 continuaram acima das medianas OpenGL. O diagnóstico pode ser repetido com as opções da matriz acrescidas de `--sequence B --vulkan-worker-queue --paced-vulkan --vulkan-pacing-trace --vulkan-production-profile` no lugar de `--sequence BAAB --require-vulkan-gain`.
+
+| Passagem experimental | Quadros novos/s | Intervalo p95 | Intervalo p99 |
+| --- | ---: | ---: | ---: |
+| Fila e cadência, sem perfil | 58,35 | 21,95 ms | 29,08 ms |
+| Fila, cadência e cache de bindings, sem perfil | 57,93 | 22,06 ms | 27,32 ms |
+
+As duas passagens experimentais ficaram abaixo do OpenGL em quadros novos e nos dois percentis. O p95 entre entregas de quadros prontos no perfil foi de 21,21 ms. A cadência isoladamente não remove o atraso na produção. A PR segue em rascunho.
+
+O build Windows passou nos 17 testes do laboratório Vulkan e nos quatro testes Python do benchmark. As fixtures incluem comparação de pixels nas fases de transparência e verificações de reflexos, sombras e história temporal. As quatro passagens da campanha usaram as mesmas opções de qualidade. O CI da PR aprovou os diagnósticos Vulkan e os builds Windows, Linux e Android para o commit medido.
+
+Em uma execução visual à parte, `SOTC_VULKAN_DIAGNOSTIC=compare` renderizou a mesma entrada nos dois backends. Dos 14 pares de 512 × 448 na parte final da rota do corredor, o maior erro médio por canal RGB de um quadro foi 0,29 em 255. No par mais diferente, 0,129% dos pixels divergiram em mais de oito níveis em algum canal. A inspeção do par mais diferente e da passagem pelo portão mostrou geometria, iluminação e texturas correspondentes, com pequenas diferenças localizadas. O modo de diagnóstico lê os alvos de renderização e a comparação não cobre a swapchain direta, a fila experimental ou a campanha inteira. O preparo a frio continua pendente porque o executável foi vinculado com 284 objetos do jogo já compilados.
+
 #### Caminho Android
 
 O Vulkan no Android ainda prepara e apresenta o quadro no caminho do produtor, com aquisição da swapchain e apresentação FIFO. O log anterior de Vulkan terminou antes do intervalo de VBlanks medido no OpenGL ES, então as contagens existentes não formam um par. O trabalho desta rodada preserva o caminho oficial em OpenGL ES. A comparação móvel continua dependendo de passagens com a mesma cena e de contadores separados para produção, apresentação e frames adiados.
