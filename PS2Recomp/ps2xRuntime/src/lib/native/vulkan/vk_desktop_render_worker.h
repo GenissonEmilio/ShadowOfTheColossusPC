@@ -1,10 +1,10 @@
 #pragma once
 
 #include "../native_backend.h"
+#include "vk_recorded_draw.h"
 #include "runtime/native_tuning.h"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -36,6 +36,8 @@ namespace native_renderer::detail
             std::function<void(uint64_t, const Vertex *, uint32_t, const uint32_t *, uint32_t)> uploadIndexedFrameMesh = {};
             // Allow one more recorded frame at the cost of up to one frame of input latency.
             bool boundedQueue = false;
+            // Borrow the resolved draw list through endFrame, returning its storage to the frame.
+            std::function<void(std::vector<VulkanRecordedDraw> &, uint32_t, uint32_t)> endFrameWithDraws = {};
         };
 
         DesktopVulkanRenderWorker(std::unique_ptr<Backend> backend, Options options)
@@ -74,9 +76,19 @@ namespace native_renderer::detail
             const bool valid = vertices && count && count % 3u == 0 && count <= std::vector<Vertex>{}.max_size();
             if (perFrame)
             {
-                const size_t first = m_recording.vertices.size();
+                const size_t first = m_recording.usedVertices;
                 if (valid)
-                    m_recording.vertices.insert(m_recording.vertices.end(), vertices, vertices + count);
+                {
+                    auto &storage = m_recording.vertices;
+                    if (count <= storage.size() - first)
+                        std::copy_n(vertices, count, storage.data() + first);
+                    else
+                    {
+                        storage.resize(first);
+                        storage.insert(storage.end(), vertices, vertices + count);
+                    }
+                    m_recording.usedVertices += count;
+                }
                 m_recording.frameMeshes.push_back({id, first, 0, valid ? count : 0u, 0});
                 return;
             }
@@ -96,11 +108,11 @@ namespace native_renderer::detail
             cancelFrameMesh();
             if (!count)
                 return nullptr;
-            m_vertexStart = m_recording.vertices.size();
-            m_indexStart = m_recording.indices.size();
-            m_recording.vertices.resize(m_vertexStart + count);
+            const size_t end = m_recording.usedVertices + count;
+            if (end > m_recording.vertices.size())
+                m_recording.vertices.resize(end);
             m_pendingVertices = count;
-            return m_recording.vertices.data() + m_vertexStart;
+            return m_recording.vertices.data() + m_recording.usedVertices;
         }
 
         uint32_t *frameMeshIndices(uint32_t count, uint32_t &base) override
@@ -108,29 +120,28 @@ namespace native_renderer::detail
             base = 0;
             if (!m_pendingVertices)
                 return nullptr;
-            m_recording.indices.resize(m_indexStart + count);
+            const size_t end = m_recording.usedIndices + count;
+            if (end > m_recording.indices.size())
+                m_recording.indices.resize(end);
             m_pendingIndices = count;
-            return count ? m_recording.indices.data() + m_indexStart : nullptr;
+            return count ? m_recording.indices.data() + m_recording.usedIndices : nullptr;
         }
 
         void commitFrameMesh(uint64_t id, uint32_t count, uint32_t indexCount) override
         {
             const bool valid = m_pendingVertices && count <= m_pendingVertices && indexCount <= m_pendingIndices;
-            m_recording.frameMeshes.push_back({id, m_vertexStart, m_indexStart, valid ? count : 0u, valid ? indexCount : 0u});
-            if (m_pendingVertices)
+            m_recording.frameMeshes.push_back({id, m_recording.usedVertices, m_recording.usedIndices,
+                                               valid ? count : 0u, valid ? indexCount : 0u});
+            if (valid)
             {
-                m_recording.vertices.resize(m_vertexStart + (valid ? count : 0u));
-                m_recording.indices.resize(m_indexStart + (valid ? indexCount : 0u));
+                m_recording.usedVertices += count;
+                m_recording.usedIndices += indexCount;
             }
             m_pendingVertices = m_pendingIndices = 0;
         }
 
         void cancelFrameMesh() override
         {
-            if (!m_pendingVertices)
-                return;
-            m_recording.vertices.resize(m_vertexStart);
-            m_recording.indices.resize(m_indexStart);
             m_pendingVertices = m_pendingIndices = 0;
         }
 
@@ -193,8 +204,7 @@ namespace native_renderer::detail
         {
             if (!clip)
                 return;
-            Draw &draw = m_recording.draws.emplace_back(Draw{mesh, {}, state});
-            std::copy_n(clip, draw.clip.size(), draw.clip.data());
+            m_recording.draws.emplace_back(mesh, clip, state);
         }
 
         void setFog(const Fog &fog) override { m_recording.fog = fog; }
@@ -328,13 +338,6 @@ namespace native_renderer::detail
         }
 
     private:
-        struct Draw
-        {
-            uint64_t mesh;
-            std::array<float, 16> clip;
-            DrawState state;
-        };
-
         struct FrameMesh
         {
             uint64_t id;
@@ -375,11 +378,14 @@ namespace native_renderer::detail
         {
             std::vector<Upload> uploads;
             std::vector<FrameMesh> frameMeshes;
+            // Keep scratch elements alive across frames. Only committed ranges
+            // advance the cursors, so oversized reservations need no clearing.
             std::vector<Vertex> vertices;
             std::vector<uint32_t> indices;
+            size_t usedVertices = 0, usedIndices = 0;
             std::vector<Palette> palettes;
             std::vector<float> paletteData;
-            std::vector<Draw> draws;
+            std::vector<VulkanRecordedDraw> draws;
             std::vector<ScreenBlur> blurs;
             Fog fog{};
             Bloom bloom{};
@@ -392,8 +398,7 @@ namespace native_renderer::detail
             void clearTransient()
             {
                 frameMeshes.clear();
-                vertices.clear();
-                indices.clear();
+                usedVertices = usedIndices = 0;
                 palettes.clear();
                 paletteData.clear();
                 draws.clear();
@@ -483,16 +488,35 @@ namespace native_renderer::detail
                 apply(frame, mesh);
             for (auto &palette : frame.palettes)
                 palette.backendHandle = m_backend->framePalette(frame.paletteData.data() + palette.at, palette.count);
-            for (auto &draw : frame.draws)
-            {
+            const auto resolvePalette = [&frame](VulkanRecordedDraw &draw) {
                 auto &handle = draw.state.skinPalette;
-                if (handle)
+                if (!handle)
+                    return true;
+                if (handle > frame.palettes.size())
+                    return false;
+                handle = frame.palettes[handle - 1u].backendHandle;
+                return handle != 0;
+            };
+            if (m_options.endFrameWithDraws)
+            {
+                // Move only draws following a rejected palette, preserving
+                // the original order within each display layer.
+                auto kept = frame.draws.begin();
+                for (auto it = kept; it != frame.draws.end(); ++it)
                 {
-                    if (handle > frame.palettes.size() || !frame.palettes[handle - 1u].backendHandle)
+                    if (!resolvePalette(*it))
                         continue;
-                    handle = frame.palettes[handle - 1u].backendHandle;
+                    if (kept != it)
+                        *kept = std::move(*it);
+                    ++kept;
                 }
-                m_backend->draw(draw.mesh, draw.clip.data(), draw.state);
+                frame.draws.erase(kept, frame.draws.end());
+            }
+            else
+            {
+                for (auto &draw : frame.draws)
+                    if (resolvePalette(draw))
+                        m_backend->draw(draw.mesh, draw.clip, draw.state);
             }
             m_backend->setFog(frame.fog);
             m_backend->setBloom(frame.bloom);
@@ -502,7 +526,10 @@ namespace native_renderer::detail
             m_backend->setDepthOfField(frame.dof);
             if (frame.hold)
                 m_backend->holdFrame();
-            m_backend->endFrame(frame.width, frame.height);
+            if (m_options.endFrameWithDraws)
+                m_options.endFrameWithDraws(frame.draws, frame.width, frame.height);
+            else
+                m_backend->endFrame(frame.width, frame.height);
         }
 
         void reconcileCache(bool eviction)
@@ -623,7 +650,6 @@ namespace native_renderer::detail
         const bool m_canSkin;
         std::unordered_set<uint64_t> m_knownMeshes, m_knownTextures;
         Frame m_recording, m_queuedFrame, m_bufferedFrame;
-        size_t m_vertexStart = 0, m_indexStart = 0;
         uint32_t m_pendingVertices = 0, m_pendingIndices = 0;
 
         mutable std::mutex m_mutex;

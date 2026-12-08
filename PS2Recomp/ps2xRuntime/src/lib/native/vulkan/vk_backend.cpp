@@ -5,6 +5,7 @@
 #include "vk_color_image.h"
 #include "vk_fullscreen_effects.h"
 #include "vk_geometry_resources.h"
+#include "vk_recorded_draw.h"
 #include "vk_screen_color.h"
 #include "vk_temporal_history.h"
 #include "shaders/native_geometry_layout.h"
@@ -34,6 +35,17 @@
 #include <optional>
 #include <unordered_map>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#undef DrawState
+#endif
 
 namespace native_renderer::detail
 {
@@ -204,12 +216,7 @@ namespace native_renderer::detail
         enum class AlphaDepth : uint8_t { None, PerPrimitive, Prepass };
         enum class GeometryInput : uint8_t { Rigid, Skinned, Shadow };
 
-        struct Draw
-        {
-            uint64_t mesh;
-            float clip[16];
-            DrawState state;
-        };
+        using Draw = VulkanRecordedDraw;
 
         struct PreparedDraw
         {
@@ -254,6 +261,22 @@ namespace native_renderer::detail
         {
             bool probePrimitives = false;
             bool sampleDrawPrep = false;
+#if defined(_WIN32)
+            bool sampleCpuCycles = false;
+            uint64_t recordCycles = 0, submitCycles = 0, threadId = 0;
+
+            uint64_t threadCycles() const
+            {
+                ULONG64 cycles = 0;
+                return sampleCpuCycles && QueryThreadCycleTime(GetCurrentThread(), &cycles) ? cycles : 0;
+            }
+
+            uint64_t elapsedCycles(uint64_t start) const
+            {
+                const auto end = start ? threadCycles() : 0;
+                return end >= start ? end - start : 0;
+            }
+#endif
             struct DrawPrep
             {
                 unsigned long long samples = 0, draws = 0, groupCalls = 0, cachedGroupCalls = 0, triangles = 0;
@@ -270,7 +293,9 @@ namespace native_renderer::detail
             std::array<AlphaCounters, 2> counters{};
             uint64_t time = 0, vblank = 0, submission = 0;
             uint64_t fenceUs = 0, prepareUs = 0, prepareDrawsUs = 0, recordUs = 0, submitUs = 0;
+            uint64_t retireUs = 0, evictUs = 0, stagingFlushUs = 0, recordSetupUs = 0;
             uint64_t submitEndResetUs = 0, submitQueueWaitUs = 0, submitDriverUs = 0;
+            uint64_t submitDriverBeginUs = 0;
             uint64_t sortUs = 0;
             uint64_t alphaDrawsSaved = 0;
             uint64_t textureSetHits = 0, textureSetWrites = 0, textureSetRecycled = 0, transientTextureSetWrites = 0;
@@ -285,7 +310,14 @@ namespace native_renderer::detail
                 vblank = ps2_stats::vblanks.load(std::memory_order_relaxed);
                 submission = ps2_stats::vif1Chains.load(std::memory_order_relaxed);
                 fenceUs = prepareUs = prepareDrawsUs = recordUs = submitUs = alphaDrawsSaved = 0;
+                retireUs = evictUs = stagingFlushUs = recordSetupUs = 0;
                 submitEndResetUs = submitQueueWaitUs = submitDriverUs = 0;
+                submitDriverBeginUs = 0;
+#if defined(_WIN32)
+                recordCycles = submitCycles = 0;
+                if (sampleCpuCycles && !threadId)
+                    threadId = GetCurrentThreadId();
+#endif
                 sortUs = 0;
                 textureSetHits = textureSetWrites = textureSetRecycled = transientTextureSetWrites = 0;
                 pipelineBindsSkipped = vertexBindsSkipped = indexBindsSkipped = textureRebindsSkipped = 0;
@@ -343,7 +375,12 @@ namespace native_renderer::detail
                     "texture_copy_us=%llu texture_alpha_us=%llu draw_prep_sample=%llu draw_prep_draws=%llu "
                     "draw_prep_group_calls=%llu draw_prep_cached_group_calls=%llu draw_prep_triangles=%llu draw_prep_setup_us=%llu "
                     "draw_prep_group_us=%llu draw_prep_uniform_us=%llu "
-                    "submit_end_reset_us=%llu submit_queue_wait_us=%llu submit_driver_us=%llu\n",
+                    "submit_end_reset_us=%llu submit_queue_wait_us=%llu submit_driver_us=%llu submit_driver_begin_us=%llu"
+                    " retire_us=%llu evict_us=%llu staging_flush_us=%llu record_setup_us=%llu"
+#if defined(_WIN32)
+                    " render_tid=%llu record_cycles=%llu submit_cycles=%llu"
+#endif
+                    "\n",
                     static_cast<unsigned long long>(frame), static_cast<unsigned long long>(vblank),
                     static_cast<unsigned long long>(submission), static_cast<unsigned long long>(time), unsigned(submitted),
                     static_cast<unsigned long long>(fenceUs), static_cast<unsigned long long>(prepareUs),
@@ -364,7 +401,14 @@ namespace native_renderer::detail
                     drawPrep.samples, drawPrep.draws, drawPrep.groupCalls, drawPrep.cachedGroupCalls, drawPrep.triangles,
                     drawPrep.setupUs, drawPrep.groupUs, drawPrep.uniformUs,
                     static_cast<unsigned long long>(submitEndResetUs), static_cast<unsigned long long>(submitQueueWaitUs),
-                    static_cast<unsigned long long>(submitDriverUs));
+                    static_cast<unsigned long long>(submitDriverUs), static_cast<unsigned long long>(submitDriverBeginUs),
+                    static_cast<unsigned long long>(retireUs), static_cast<unsigned long long>(evictUs),
+                    static_cast<unsigned long long>(stagingFlushUs), static_cast<unsigned long long>(recordSetupUs)
+#if defined(_WIN32)
+                    , static_cast<unsigned long long>(threadId), static_cast<unsigned long long>(recordCycles),
+                    static_cast<unsigned long long>(submitCycles)
+#endif
+                );
                 // Texture uploads are prepared before endFrame calls begin().
                 textureUploads = {};
                 probes.clear();
@@ -411,6 +455,9 @@ namespace native_renderer::detail
             void rewriteFramePalette(uint32_t handle, const float *qwords, uint32_t count) override;
             void uploadTexture(uint64_t id, uint32_t width, uint32_t height, const uint8_t *pixels, uint32_t levels) override;
             void draw(uint64_t id, const float clip[16], const DrawState &state) override;
+#if defined(SOTC_DESKTOP_VULKAN_WORKER)
+            void endFrameWithDraws(std::vector<Draw> &draws, uint32_t width, uint32_t height);
+#endif
             void beginFrame() override;
             void endFrame(uint32_t width, uint32_t height) override;
             void holdFrame() override { m_hold = true; }
@@ -579,10 +626,12 @@ namespace native_renderer::detail
             bool m_pairAlphaPhases = false, m_groupAlphaPhases = false;
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
             bool m_cacheGeometryBindings = false;
+            bool m_alphaStrips = false;
             bool m_bindVertexPages = false;
             bool m_bucketDrawOrder = false;
 #else
             static constexpr bool m_bindVertexPages = false;
+            static constexpr bool m_alphaStrips = false;
             static constexpr bool m_bucketDrawOrder = false;
 #endif
             FrameOutput m_output;
@@ -773,6 +822,11 @@ namespace native_renderer::detail
                 m_groupAlphaPhases = true;
                 std::fputs("[vulkan] FB_ONLY disjoint alpha groups enabled\n", stderr);
             }
+            if (const char *strips = std::getenv("SOTC_VULKAN_ALPHA_STRIPS"); strips && std::strcmp(strips, "1") == 0)
+            {
+                m_alphaStrips = m_groupAlphaPhases = true;
+                std::fputs("[vulkan] FB_ONLY strip boundary detection enabled\n", stderr);
+            }
             if (const char *pair = std::getenv("SOTC_VULKAN_ALPHA_PAIR"); pair && std::strcmp(pair, "1") == 0)
                 m_pairAlphaPhases = true;
             m_pairAlphaPhases = m_pairAlphaPhases || m_groupAlphaPhases;
@@ -786,7 +840,13 @@ namespace native_renderer::detail
             const bool probePrimitives = profile && std::strcmp(profile, "1") == 0;
             const bool timeProduction = productionProfile && std::strcmp(productionProfile, "1") == 0;
             const bool sampleDrawPrep = drawPrepProfile && std::strcmp(drawPrepProfile, "1") == 0;
-            if (probePrimitives || timeProduction || sampleDrawPrep)
+#if defined(_WIN32)
+            const char *cpuProfile = std::getenv("SOTC_VULKAN_CPU_CYCLES");
+            const bool sampleCpuCycles = cpuProfile && std::strcmp(cpuProfile, "1") == 0;
+#else
+            constexpr bool sampleCpuCycles = false;
+#endif
+            if (probePrimitives || timeProduction || sampleDrawPrep || sampleCpuCycles)
             {
                 m_alphaProfile = std::make_unique<AlphaProfile>();
                 m_alphaProfile->probePrimitives = probePrimitives;
@@ -795,6 +855,11 @@ namespace native_renderer::detail
                     std::fputs("[vulkan] production stage profile enabled\n", stderr);
                 if (sampleDrawPrep)
                     std::fputs("[vulkan] draw preparation sampling enabled\n", stderr);
+#if defined(_WIN32)
+                m_alphaProfile->sampleCpuCycles = sampleCpuCycles;
+                if (sampleCpuCycles)
+                    std::fputs("[vulkan] Windows render thread cycle profile enabled\n", stderr);
+#endif
                 if (probePrimitives)
                     std::fputs("[vulkan-alpha] counters=logical_mixed_draws,logical_mixed_triangles,recorded_draw_instances,"
                                "recorded_depth_only_calls,predicted_pass_runs,predicted_fail_runs,predicted_mixed_triangles,"
@@ -1753,11 +1818,28 @@ namespace native_renderer::detail
         {
             if (!clip || m_deviceFailed)
                 return;
-            auto &draw = m_draws.emplace_back();
-            draw.mesh = id;
-            std::copy_n(clip, 16, draw.clip);
-            draw.state = state;
+            m_draws.emplace_back(id, clip, state);
         }
+
+#if defined(SOTC_DESKTOP_VULKAN_WORKER)
+        void VulkanBackend::endFrameWithDraws(std::vector<Draw> &draws, uint32_t width, uint32_t height)
+        {
+            // Draws are CPU input only. Even if recording throws, give the
+            // allocation back to its frame and drop pointers into that storage.
+            struct ReturnDraws
+            {
+                VulkanBackend &backend;
+                std::vector<Draw> &draws;
+                ~ReturnDraws()
+                {
+                    backend.m_drawOrder.clear();
+                    backend.m_draws.swap(draws);
+                }
+            } restore{*this, draws};
+            m_draws.swap(draws);
+            endFrame(width, height);
+        }
+#endif
 
         bool VulkanBackend::skipEffectDraw(const DrawState &state)
         {
@@ -2115,8 +2197,10 @@ namespace native_renderer::detail
                     const auto *indices = mesh->indices.storage ? mesh->indices.storage->data + mesh->indices.offset : nullptr;
                     const auto extent = m_target->extent;
                     const uint64_t groupStart = prep ? ps2_stats::nowUs() : 0;
-                    prepared.alphaDrawsSaved = appendDisjointAlphaGroups(vertices, indices, mesh->count / 3u, draw.clip,
-                                                                         extent.width, extent.height, m_alphaGroups);
+                    prepared.alphaDrawsSaved = m_alphaStrips && !indices
+                        ? appendStripAlphaGroups(vertices, mesh->count / 3u, draw.clip, extent.width, extent.height, m_alphaGroups)
+                        : appendDisjointAlphaGroups(vertices, indices, mesh->count / 3u, draw.clip,
+                                                    extent.width, extent.height, m_alphaGroups);
                     if (prep)
                     {
                         prep->groupUs += ps2_stats::nowUs() - groupStart;
@@ -2717,16 +2801,25 @@ namespace native_renderer::detail
             VkResult result;
             {
                 const std::lock_guard lock(m_context.queueMutex);
+#if defined(_WIN32)
+                const uint64_t startCycles = profile ? profile->threadCycles() : 0;
+#endif
                 if (profile)
                     driverStart = ps2_stats::nowUs();
                 result = vkQueueSubmit(m_context.graphicsQueue, 1, &submit, m_finished);
                 if (profile)
+                {
                     driverEnd = ps2_stats::nowUs();
+#if defined(_WIN32)
+                    profile->submitCycles = profile->elapsedCycles(startCycles);
+#endif
+                }
             }
             if (profile)
             {
                 profile->submitQueueWaitUs = driverStart - waitStart;
                 profile->submitDriverUs = driverEnd - driverStart;
+                profile->submitDriverBeginUs = driverStart;
             }
             if (!check(result, "submit geometry work"))
                 return false;
@@ -2814,22 +2907,31 @@ namespace native_renderer::detail
             const bool held = std::exchange(m_hold, false) || m_skipNext;
             m_skipNext = false;
             const uint64_t prepareStart = profile ? ps2_stats::nowUs() : 0;
+            if (profile)
+                profile->retireUs = prepareStart - profile->time;
             const bool drawReady = !held && width && height && createTarget({width, height}) &&
                 prepareEffects() && prepareScreenEffects();
             const uint64_t prepareDrawsStart = profile && drawReady ? ps2_stats::nowUs() : 0;
             const bool render = drawReady && prepareDraws();
+            const uint64_t prepareEnd = profile ? ps2_stats::nowUs() : 0;
             if (profile)
             {
-                const uint64_t done = ps2_stats::nowUs();
-                profile->prepareUs = done - prepareStart;
+                profile->prepareUs = prepareEnd - prepareStart;
                 if (drawReady)
-                    profile->prepareDrawsUs = done - prepareDrawsStart;
+                    profile->prepareDrawsUs = prepareEnd - prepareDrawsStart;
             }
             if (m_sink)
                 evictUnused();
+            const uint64_t flushStart = profile ? ps2_stats::nowUs() : 0;
             const bool uploadsReady = !m_deviceFailed && std::all_of(m_uploads.begin(), m_uploads.end(), [this](const auto &upload) {
                 return check(upload.source.storage->flush(), "flush geometry texture staging");
             });
+            const uint64_t flushEnd = profile ? ps2_stats::nowUs() : 0;
+            if (profile)
+            {
+                profile->evictUs = flushStart - prepareEnd;
+                profile->stagingFlushUs = flushEnd - flushStart;
+            }
             bool submitted = false;
             if (!m_deviceFailed && uploadsReady && (render || !m_uploads.empty()) &&
                 check(vkResetCommandPool(m_context.device, m_commandPool, 0), "reset geometry command pool"))
@@ -2839,7 +2941,12 @@ namespace native_renderer::detail
                 begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
                 if (check(vkBeginCommandBuffer(m_cmd, &begin), "start geometry commands"))
                 {
+#if defined(_WIN32)
+                    const uint64_t startCycles = profile ? profile->threadCycles() : 0;
+#endif
                     const uint64_t recordStart = profile ? ps2_stats::nowUs() : 0;
+                    if (profile)
+                        profile->recordSetupUs = recordStart - flushEnd;
                     const bool timestamp = render && m_geometryTimestamps;
                     if (timestamp)
                     {
@@ -2850,11 +2957,18 @@ namespace native_renderer::detail
                     const bool recorded = !render || recordFrame();
                     if (timestamp && recorded)
                         vkCmdWriteTimestamp(m_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_geometryTimestamps, 1);
-                    const uint64_t submitStart = profile ? ps2_stats::nowUs() : 0;
+                    const uint64_t recordEnd = profile ? ps2_stats::nowUs() : 0;
+#if defined(_WIN32)
+                    if (profile)
+                        profile->recordCycles = profile->elapsedCycles(startCycles);
+                    const uint64_t submitStart = profile && profile->sampleCpuCycles ? ps2_stats::nowUs() : recordEnd;
+#else
+                    const uint64_t submitStart = recordEnd;
+#endif
                     submitted = recorded && submitCommands();
                     if (profile)
                     {
-                        profile->recordUs = submitStart - recordStart;
+                        profile->recordUs = recordEnd - recordStart;
                         if (recorded)
                             profile->submitUs = ps2_stats::nowUs() - submitStart;
                     }
@@ -2974,12 +3088,26 @@ namespace native_renderer::detail
                 [renderer] { return renderer->desktopWorkerFailed(); }
             };
 #if defined(_WIN32)
-            workerOptions.initializeThread = [] { ps2_load::setThreadSlot(ps2_load::kRender); };
+            workerOptions.initializeThread = [] {
+                ps2_load::setThreadSlot(ps2_load::kRender);
+                const char *priority = std::getenv("SOTC_VULKAN_WORKER_PRIORITY");
+                if (priority && std::strcmp(priority, "1") == 0 &&
+                    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL))
+                    std::fputs("[graphics] Vulkan worker above-normal priority enabled\n", stderr);
+            };
 #endif
             workerOptions.uploadIndexedFrameMesh = [renderer](uint64_t id, const Vertex *vertices, uint32_t count,
                                                               const uint32_t *indices, uint32_t indexCount) {
                 renderer->uploadFrameMesh(id, vertices, count, indices, indexCount);
             };
+            const char *transfer = std::getenv("SOTC_VULKAN_DRAW_TRANSFER");
+            if (transfer && std::strcmp(transfer, "1") == 0)
+            {
+                workerOptions.endFrameWithDraws = [renderer](std::vector<Draw> &draws, uint32_t width, uint32_t height) {
+                    renderer->endFrameWithDraws(draws, width, height);
+                };
+                std::fputs("[graphics] Vulkan draw ownership transfer enabled\n", stderr);
+            }
             const char *queue = std::getenv("SOTC_VULKAN_WORKER_QUEUE");
             workerOptions.boundedQueue = queue && std::strcmp(queue, "1") == 0;
             if (workerOptions.boundedQueue)

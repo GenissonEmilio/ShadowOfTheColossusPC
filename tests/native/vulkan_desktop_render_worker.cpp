@@ -81,6 +81,11 @@ namespace
         uint32_t framePalette(const float *data, uint32_t count) override
         {
             require(count == 2 && data[4] == 8.0f, "partial rewrite must preserve the rest of a palette");
+            if (rejectNextPalette)
+            {
+                rejectNextPalette = false;
+                return 0;
+            }
             palettes.push_back(data[0]);
             return static_cast<uint32_t>(palettes.size()) + 40u;
         }
@@ -178,6 +183,7 @@ namespace
         std::shared_future<void> releaseWorker;
         unsigned finishCalls = 0;
         bool evict = false, failDuringUpload = false, uploadFailed = false;
+        bool rejectNextPalette = false;
 
     private:
         std::unordered_map<uint64_t, float> meshes, frameMeshes;
@@ -377,6 +383,54 @@ int main()
         require(calls == 2 && view->frames.size() == 2 && view->frames[1].draws.size() == 1 &&
                     view->frames[1].draws[0].vertex == replacement[0].x,
                 "cancelled geometry is discarded and unindexed geometry still uses the regular upload");
+    }
+
+    // A transferred list replaces individual draw calls, including empty
+    // frames. Exercise both unknown handles and a backend palette rejection.
+    {
+        Tuning sync{};
+        sync.renderThread = false;
+        auto receiver = std::make_unique<FakeBackend>();
+        auto *view = receiver.get();
+        view->rejectNextPalette = true;
+        bool stopped = false;
+        DesktopVulkanRenderWorker::Options transfer{16, [&] { return sync; }, {}, {}, [&] { stopped = true; }};
+        using Draw = native_renderer::detail::VulkanRecordedDraw;
+        const Draw *storage = nullptr;
+        transfer.endFrameWithDraws = [&](std::vector<Draw> &draws, uint32_t width, uint32_t height) {
+            if (width == 120)
+            {
+                require(draws.size() == 3 && draws[0].mesh == 1 && draws[1].mesh == 3 && draws[2].mesh == 5 &&
+                        draws[1].state.skinPalette == 41 && draws[1].clip[0] == 90.0f,
+                        "transfer preserves order, matrix and remapped palette across rejected draws");
+                storage = draws.data();
+            }
+            else if (width == 122)
+                require(draws.size() == 1 && draws.data() == storage, "the original frame reuses its draw allocation");
+            else
+                require(draws.empty(), "empty frames also use the transfer callback");
+            view->endFrame(width, height);
+        };
+        DesktopVulkanRenderWorker batch(std::move(receiver), std::move(transfer));
+        batch.beginFrame();
+        const auto rejected = batch.framePalette(palette, 2);
+        const auto valid = batch.framePalette(palette, 2);
+        DrawState item{};
+        for (uint32_t id = 1; id <= 5; ++id)
+        {
+            item.skinPalette = id == 2 ? rejected : id == 3 ? valid : id == 4 ? 99u : 0u;
+            batch.draw(id, clip, item);
+        }
+        batch.endFrame(120, 1);
+        batch.beginFrame();
+        batch.endFrame(121, 1);
+        batch.beginFrame();
+        batch.draw(6, clip, item);
+        batch.endFrame(122, 1);
+        require(view->frames.size() == 3 && view->frames.front().draws.empty(), "transfer skips per-draw replay");
+        batch.beginFrame();
+        batch.endFrame(300, 1);
+        require(stopped && !batch.captureState(current, error), "transfer failure wakes the waiting producer");
     }
 
     // Block A at presentation. Only an asynchronous, upload-free B can

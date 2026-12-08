@@ -48,6 +48,14 @@ VULKAN_EXPERIMENTS = {
                               "Record Vulkan fences, acquire, command recording, queue waits and driver calls"),
     "vulkan_pacing_recover": ("SOTC_VULKAN_PACING_RECOVER", "[vulkan] immediate pacing recovery enabled",
                               "Avoid restarting the pacing lead after a late Vulkan frame"),
+    "vulkan_alpha_strips": ("SOTC_VULKAN_ALPHA_STRIPS", "[vulkan] FB_ONLY strip boundary detection enabled",
+                            "Skip redundant projections in expanded Vulkan alpha strips"),
+    "vulkan_draw_transfer": ("SOTC_VULKAN_DRAW_TRANSFER", "[graphics] Vulkan draw ownership transfer enabled",
+                              "Transfer the completed draw list to the desktop Vulkan backend"),
+    "vulkan_worker_priority": ("SOTC_VULKAN_WORKER_PRIORITY", "[graphics] Vulkan worker above-normal priority enabled",
+                                "Test above-normal priority for the Windows Vulkan render worker"),
+    "vulkan_cpu_cycles": ("SOTC_VULKAN_CPU_CYCLES", "[vulkan] Windows render thread cycle profile enabled",
+                           "Measure scheduled CPU cycles in the Windows render worker"),
 }
 
 
@@ -345,12 +353,15 @@ def main():
         require(not args.alpha_groups or args.alpha_pair, "--alpha-groups requires --alpha-pair")
         require(not args.paced_vulkan or args.render_worker, "--paced-vulkan requires --render-worker")
         require(not args.vulkan_worker_queue or args.render_worker, "--vulkan-worker-queue requires --render-worker")
+        require(not args.vulkan_worker_priority or args.render_worker, "--vulkan-worker-priority requires --render-worker")
+        require(not args.vulkan_draw_transfer or args.render_worker, "--vulkan-draw-transfer requires --render-worker")
         require(not args.vulkan_pacing_trace or args.paced_vulkan, "--vulkan-pacing-trace requires --paced-vulkan")
         require(not args.vulkan_pacing_recover or args.paced_vulkan, "--vulkan-pacing-recover requires --paced-vulkan")
         if args.require_vulkan_gain:
             require(args.sequence.count("A") >= 2 and args.sequence.count("B") >= 2 and
                     not (args.profile or args.alpha_profile or args.vulkan_pacing_trace or args.vulkan_production_profile or
-                         args.vulkan_draw_prep_profile or args.vulkan_geometry_timestamps or args.vulkan_present_stages),
+                         args.vulkan_draw_prep_profile or args.vulkan_geometry_timestamps or args.vulkan_present_stages or
+                         args.vulkan_cpu_cycles),
                     "The Vulkan gain check requires two runs per renderer without profiling")
         require(args.gpu.strip(), "--gpu must name the intended adapter")
         require(math.isfinite(args.timeout) and args.timeout > 0 and math.isfinite(args.cooldown) and

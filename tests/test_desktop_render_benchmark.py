@@ -88,6 +88,10 @@ class DesktopRendererBenchmarkTest(unittest.TestCase):
                                 "[vulkan] geometry GPU timestamps enabled\n"
                                 "[vulkan] presentation stages trace enabled\n"
                                 "[vulkan] immediate pacing recovery enabled\n"
+                                "[vulkan] FB_ONLY strip boundary detection enabled\n"
+                                "[graphics] Vulkan draw ownership transfer enabled\n"
+                                "[graphics] Vulkan worker above-normal priority enabled\n"
+                                "[vulkan] Windows render thread cycle profile enabled\n"
                                 "[vulkan] geometry prototype on Test GPU (vendor=0x10de)\n", encoding="utf-8")
         vulkan = benchmark.summarize_run(self.run_directory, route, "vulkan", "Test GPU", "SCUS-97472")
         self.assertEqual(vulkan["vulkan_present_modes"], ["immediate"])

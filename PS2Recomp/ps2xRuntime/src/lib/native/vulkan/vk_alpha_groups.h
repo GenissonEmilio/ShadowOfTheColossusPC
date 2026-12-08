@@ -171,6 +171,35 @@ namespace native_renderer::vulkan
         return saved;
     }
 
+    // In an expanded strip the first position often repeats the preceding
+    // triangle's second position. Their projected bounds must overlap there,
+    // or an invalid projection already forces a break. Split at those boundaries
+    // so isolated triangles need no projection and cannot change the phase plan.
+    inline uint32_t appendStripAlphaGroups(const uint8_t *vertices, uint32_t triangles, const float *clip,
+                                          uint32_t width, uint32_t height, std::vector<AlphaGroup> &groups)
+    {
+        uint32_t saved = 0, first = 0;
+        for (uint32_t end = 1; end <= triangles; ++end)
+        {
+            const auto *next = vertices + size_t(end) * 3u * sizeof(Vertex);
+            if (end != triangles && std::memcmp(next, next - 2 * sizeof(Vertex), 3 * sizeof(float)) != 0)
+                continue;
+            if (end - first > 1)
+            {
+                const auto start = groups.size();
+                saved += appendDisjointAlphaGroups(vertices + size_t(first) * 3u * sizeof(Vertex), nullptr,
+                                                   end - first, clip, width, height, groups);
+                for (auto i = start; i < groups.size(); ++i)
+                {
+                    groups[i].first += first;
+                    groups[i].end += first;
+                }
+            }
+            first = end;
+        }
+        return saved;
+    }
+
     template <typename Emit>
     void recordPairedAlphaPhases(uint32_t triangles, std::span<const AlphaGroup> merged, Emit emit)
     {
