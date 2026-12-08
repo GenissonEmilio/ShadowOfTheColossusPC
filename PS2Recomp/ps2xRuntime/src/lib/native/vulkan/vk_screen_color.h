@@ -21,12 +21,24 @@ namespace native_renderer::vulkan
     {
     public:
         ScreenCopyPlan(bool previousReady, float waterSetting, float hazeSetting, float effectDetail)
-            : m_waterSource(source(previousReady, waterSetting)), m_hazeSource(source(previousReady, hazeSetting)),
-              m_effectSize(256u << static_cast<uint32_t>(std::min(2.0f, std::max(0.0f, effectDetail + 0.5f)))) {}
+        {
+            reset(previousReady, waterSetting, hazeSetting, effectDetail);
+        }
+
+        void reset(bool previousReady, float waterSetting, float hazeSetting, float effectDetail)
+        {
+            m_waterSource = source(previousReady, waterSetting);
+            m_hazeSource = source(previousReady, hazeSetting);
+            m_effectSize = 256u << static_cast<uint32_t>(std::min(2.0f, std::max(0.0f, effectDetail + 0.5f)));
+            m_reflectionSource = false;
+            m_reflectionSample = false;
+            m_captures.clear();
+        }
 
         void add(const DrawState &state)
         {
-            m_hasReflection |= state.reflectionSource;
+            m_reflectionSource |= state.reflectionSource;
+            m_reflectionSample |= state.reflectionSample && !state.reflectionSource;
             if (state.refractionSample && m_waterSource != ScreenSource::Previous)
                 capture(WaterCaptureOrder).water = true;
             if (state.screenCopy && m_hazeSource != ScreenSource::Previous)
@@ -37,7 +49,7 @@ namespace native_renderer::vulkan
         ScreenSource waterSource() const { return m_waterSource; }
         ScreenSource hazeSource() const { return m_hazeSource; }
         uint32_t reflectionSize() const { return m_effectSize; }
-        bool hasReflection() const { return m_hasReflection; }
+        bool hasReflection() const { return m_reflectionSource && m_reflectionSample; }
 
     private:
         static ScreenSource source(bool previousReady, float setting)
@@ -58,7 +70,7 @@ namespace native_renderer::vulkan
 
         ScreenSource m_waterSource, m_hazeSource;
         uint32_t m_effectSize;
-        bool m_hasReflection = false;
+        bool m_reflectionSource, m_reflectionSample;
         std::vector<ScreenCapture> m_captures;
     };
 

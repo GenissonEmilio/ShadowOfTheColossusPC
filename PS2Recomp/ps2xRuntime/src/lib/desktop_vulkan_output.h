@@ -172,6 +172,7 @@ namespace native_renderer::vulkan
                 const bool logTiming = snapshot ? snapshot->frameLog : tuning().frameLog;
                 const uint64_t start = logTiming ? nowUs() : 0;
                 PresentImage source{frame.image, frame.format, frame.extent};
+                source.frameId = frame.frameId;
                 // Geometry published the image for transfer on this same queue.
                 source.stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
                 source.access = VK_ACCESS_TRANSFER_READ_BIT;

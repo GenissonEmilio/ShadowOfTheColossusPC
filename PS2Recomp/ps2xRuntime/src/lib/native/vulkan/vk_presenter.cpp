@@ -5,9 +5,11 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <iterator>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <system_error>
 #include <thread>
@@ -250,11 +252,61 @@ namespace native_renderer::vulkan
         }
     }
 
+    struct Presenter::PresentStages
+    {
+        uint64_t frameId;
+        PresentPacer::TimePoint begin, drainEnd, fenceBegin, fenceEnd, acquireBegin, acquireEnd, recordEnd;
+        PresentPacer::TimePoint submitLock, submitBegin, submitEnd, presentLock, driverBegin, driverEnd;
+        VkResult acquireResult, presentResult;
+        PresentResult result;
+    };
+
+    void Presenter::writeStages() const
+    {
+        if (stages_.empty())
+            return;
+        std::FILE *file = std::fopen("vulkan-present-stages.csv", "w");
+        if (!file)
+        {
+            std::fputs("[vulkan] could not open presentation stages trace\n", stderr);
+            return;
+        }
+        auto us = [](PresentPacer::TimePoint time) -> long long {
+            return std::chrono::duration_cast<std::chrono::microseconds>(time.time_since_epoch()).count();
+        };
+        bool ok = std::fputs("frame_id,present_begin_us,drain_end_us,fence_begin_us,fence_end_us,"
+                             "acquire_begin_us,acquire_end_us,acquire_result,record_end_us,submit_lock_us,"
+                             "submit_begin_us,submit_end_us,present_lock_us,driver_begin_us,driver_end_us,"
+                             "present_result,result\n", file) >= 0;
+        for (const auto &s : stages_)
+        {
+            if (!ok)
+                break;
+            const auto acquire = s.acquireEnd == PresentPacer::TimePoint{} ? "" : std::to_string(s.acquireResult);
+            const auto present = s.driverEnd == PresentPacer::TimePoint{} ? "" : std::to_string(s.presentResult);
+            ok = std::fprintf(file, "%llu,%lld,%lld,%lld,%lld,%lld,%lld,%s,%lld,%lld,%lld,%lld,%lld,%lld,%lld,%s,%d\n",
+                              static_cast<unsigned long long>(s.frameId), us(s.begin), us(s.drainEnd), us(s.fenceBegin),
+                              us(s.fenceEnd), us(s.acquireBegin), us(s.acquireEnd), acquire.c_str(), us(s.recordEnd),
+                              us(s.submitLock), us(s.submitBegin), us(s.submitEnd), us(s.presentLock), us(s.driverBegin),
+                              us(s.driverEnd), present.c_str(), static_cast<int>(s.result)) >= 0;
+        }
+        if (std::fclose(file) != 0 || !ok)
+            std::fputs("[vulkan] could not write presentation stages trace\n", stderr);
+    }
+
+    struct Presenter::PresentTiming
+    {
+        PresentPacer::TimePoint ready, deadline, dispatch, driverBegin, driverEnd, callbackBegin, callbackEnd;
+        PresentResult result;
+        bool drained;
+    };
+
     class Presenter::Pacing
     {
     public:
-        Pacing(Presenter &presenter, PresentCallback callback)
-            : presenter_(presenter), callback_(std::move(callback)), thread_([this] { run(); }) {}
+        Pacing(Presenter &presenter, PresentCallback callback, bool recover)
+            : presenter_(presenter), callback_(std::move(callback)), pacer_(recover),
+              samples_(makeTrace()), thread_([this] { run(); }) {}
 
         ~Pacing()
         {
@@ -265,6 +317,7 @@ namespace native_renderer::vulkan
                 wake();
             }
             thread_.join();
+            writeTrace();
 #if defined(_WIN32) && defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
             if (timer_)
                 CloseHandle(timer_);
@@ -277,7 +330,8 @@ namespace native_renderer::vulkan
         {
             const std::lock_guard lock(mutex_);
             pending_ = present;
-            deadline_ = pacer_.deadline(PresentPacer::Clock::now());
+            ready_ = PresentPacer::Clock::now();
+            deadline_ = pacer_.deadline(ready_);
             condition_.notify_one();
         }
 
@@ -294,7 +348,7 @@ namespace native_renderer::vulkan
             pending_.reset();
             wake();
             lock.unlock();
-            send(present);
+            send(present, true);
         }
 
         void reset() { pacer_.reset(); }
@@ -334,12 +388,78 @@ namespace native_renderer::vulkan
             condition_.wait_until(lock, deadline);
         }
 
-        void send(const PreparedPresent &present)
+        static constexpr size_t maxSamples = 131072;
+
+        static std::vector<PresentTiming> makeTrace()
         {
-            const PresentResult result = presenter_.presentPrepared(present, nullptr);
+            std::vector<PresentTiming> samples;
+            const char *option = std::getenv("SOTC_VULKAN_PACING_TRACE");
+            if (option && option[0] == '1' && option[1] == '\0')
+            {
+                try
+                {
+                    samples.reserve(maxSamples);
+                }
+                catch (const std::bad_alloc &)
+                {
+                    std::fputs("[vulkan] could not allocate pacing trace\n", stderr);
+                }
+            }
+            return samples;
+        }
+
+        void writeTrace() const
+        {
+            if (samples_.empty())
+                return;
+            std::FILE *file = std::fopen("vulkan-pacing.csv", "w");
+            if (!file)
+            {
+                std::fputs("[vulkan] could not open pacing trace\n", stderr);
+                return;
+            }
+            auto us = [](PresentPacer::TimePoint time) -> long long {
+                return std::chrono::duration_cast<std::chrono::microseconds>(time.time_since_epoch()).count();
+            };
+            bool ok = std::fputs("ready_us,deadline_us,dispatch_us,driver_begin_us,driver_end_us,"
+                                 "callback_begin_us,callback_end_us,drained,result\n", file) >= 0;
+            for (const auto &s : samples_)
+            {
+                if (!ok)
+                    break;
+                ok = std::fprintf(file, "%lld,%lld,%lld,%lld,%lld,%lld,%lld,%d,%d\n",
+                                  us(s.ready), us(s.deadline), us(s.dispatch), us(s.driverBegin), us(s.driverEnd),
+                                  us(s.callbackBegin), us(s.callbackEnd), s.drained, static_cast<int>(s.result)) >= 0;
+            }
+            if (std::fclose(file) != 0 || !ok)
+                std::fputs("[vulkan] could not write pacing trace\n", stderr);
+        }
+
+        void send(const PreparedPresent &present, bool drained)
+        {
+            // drain() completes the previous send before the next enqueue can update ready_ or deadline_.
+            PresentTiming *timing = nullptr;
+            if (samples_.capacity() && samples_.size() < maxSamples)
+            {
+                timing = &samples_.emplace_back();
+                timing->ready = ready_;
+                timing->deadline = deadline_;
+                timing->dispatch = PresentPacer::Clock::now();
+                timing->drained = drained;
+            }
+            const PresentResult result = presenter_.presentPrepared(present, nullptr, timing);
+            if (present.stages)
+                present.stages->result = result;
             if (result != PresentResult::Presented)
                 pacer_.reset();
+            if (timing)
+            {
+                timing->result = result;
+                timing->callbackBegin = PresentPacer::Clock::now();
+            }
             callback_(result, presenter_.presentMode_);
+            if (timing)
+                timing->callbackEnd = PresentPacer::Clock::now();
         }
 
         void run()
@@ -365,7 +485,7 @@ namespace native_renderer::vulkan
                 pending_.reset();
                 presenting_ = true;
                 lock.unlock();
-                send(present);
+                send(present, false);
                 lock.lock();
                 presenting_ = false;
                 condition_.notify_all();
@@ -378,7 +498,8 @@ namespace native_renderer::vulkan
         std::condition_variable condition_;
         PresentPacer pacer_;
         std::optional<PreparedPresent> pending_;
-        PresentPacer::TimePoint deadline_{};
+        std::vector<PresentTiming> samples_;
+        PresentPacer::TimePoint ready_{}, deadline_{};
         bool presenting_ = false;
         bool stopping_ = false;
 #if defined(_WIN32) && defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
@@ -456,6 +577,19 @@ namespace native_renderer::vulkan
                 return false;
             }
         }
+        const char *trace = std::getenv("SOTC_VULKAN_PRESENT_STAGES");
+        if (trace && trace[0] == '1' && trace[1] == '\0')
+        {
+            try
+            {
+                stages_.reserve(131072);
+                std::fputs("[vulkan] presentation stages trace enabled\n", stderr);
+            }
+            catch (const std::bad_alloc &)
+            {
+                std::fputs("[vulkan] could not allocate presentation stages trace\n", stderr);
+            }
+        }
         return true;
     }
 
@@ -468,7 +602,11 @@ namespace native_renderer::vulkan
         }
         try
         {
-            pacing_ = std::make_unique<Pacing>(*this, std::move(callback));
+            const char *option = std::getenv("SOTC_VULKAN_PACING_RECOVER");
+            const bool recover = option && option[0] == '1' && option[1] == '\0';
+            pacing_ = std::make_unique<Pacing>(*this, std::move(callback), recover);
+            if (recover)
+                std::fputs("[vulkan] immediate pacing recovery enabled\n", stderr);
         }
         catch (const std::system_error &failure)
         {
@@ -512,6 +650,8 @@ namespace native_renderer::vulkan
             return;
         waitIdle();
         pacing_.reset();
+        writeStages();
+        std::vector<PresentStages>().swap(stages_);
         destroySwapchain();
         for (auto &frame : frames_)
         {
@@ -659,7 +799,28 @@ namespace native_renderer::vulkan
 
     PresentResult Presenter::present(const PresentImage &source, VkExtent2D framebufferExtent, std::string &error)
     {
+        const bool trace = stages_.size() < stages_.capacity();
+        const auto begin = trace ? PresentPacer::Clock::now() : PresentPacer::TimePoint{};
         flushPresentations();
+        // Drain completes the previous sample. Only send() finishes a queued
+        // sample, even if it runs before enqueue returns.
+        PresentStages *stages = nullptr;
+        if (trace)
+        {
+            stages = &stages_.emplace_back();
+            stages->frameId = source.frameId;
+            stages->begin = begin;
+            stages->drainEnd = PresentPacer::Clock::now();
+        }
+        const auto result = prepareAndPresent(source, framebufferExtent, error, stages);
+        if (stages && result != PresentResult::Queued)
+            stages->result = result;
+        return result;
+    }
+
+    PresentResult Presenter::prepareAndPresent(const PresentImage &source, VkExtent2D framebufferExtent,
+                                               std::string &error, PresentStages *stages)
+    {
         error.clear();
         if (!context_)
         {
@@ -719,7 +880,11 @@ namespace native_renderer::vulkan
         }
 
         Frame &frame = frames_[nextFrame_];
+        if (stages)
+            stages->fenceBegin = PresentPacer::Clock::now();
         result = vkWaitForFences(context_->device, 1, &frame.submitted, VK_TRUE, UINT64_MAX);
+        if (stages)
+            stages->fenceEnd = PresentPacer::Clock::now();
         if (result != VK_SUCCESS)
             return presentFailure(report(result, "vkWaitForFences for presentation commands", error));
         result = vkResetCommandBuffer(frame.commands, 0);
@@ -734,7 +899,14 @@ namespace native_renderer::vulkan
             return presentFailure(report(result, "vkBeginCommandBuffer for presentation", error));
 
         uint32_t index = 0;
+        if (stages)
+            stages->acquireBegin = PresentPacer::Clock::now();
         result = vkAcquireNextImageKHR(context_->device, swapchain_, kAcquireTimeoutNs, frame.acquired, VK_NULL_HANDLE, &index);
+        if (stages)
+        {
+            stages->acquireEnd = PresentPacer::Clock::now();
+            stages->acquireResult = result;
+        }
         if (result == VK_ERROR_OUT_OF_DATE_KHR)
         {
             rebuildNeeded_ = true;
@@ -750,6 +922,8 @@ namespace native_renderer::vulkan
         const auto &image = images_[index];
         recordTransfer(frame.commands, source, image.image, extent_, destination, copy, blitFilter_);
         result = vkEndCommandBuffer(frame.commands);
+        if (stages)
+            stages->recordEnd = PresentPacer::Clock::now();
         if (result != VK_SUCCESS)
         {
             terminalResult_ = result;
@@ -775,9 +949,19 @@ namespace native_renderer::vulkan
         submit.pSignalSemaphores = &image.ready;
         {
             std::unique_lock queueLock(context_->queueMutex, std::defer_lock);
+            if (stages && pacing_)
+                stages->submitLock = PresentPacer::Clock::now();
             if (pacing_)
                 queueLock.lock();
+            if (stages)
+            {
+                stages->submitBegin = PresentPacer::Clock::now();
+                if (!pacing_)
+                    stages->submitLock = stages->submitBegin;
+            }
             result = vkQueueSubmit(context_->graphicsQueue, 1, &submit, frame.submitted);
+            if (stages)
+                stages->submitEnd = PresentPacer::Clock::now();
         }
         if (result != VK_SUCCESS)
         {
@@ -786,7 +970,7 @@ namespace native_renderer::vulkan
         }
         nextFrame_ = (nextFrame_ + 1) % frames_.size();
 
-        const PreparedPresent prepared{swapchain_, image.ready, index, acquiredSuboptimal};
+        const PreparedPresent prepared{swapchain_, image.ready, index, acquiredSuboptimal, stages};
         if (pacing_ && !vsync_ && presentMode_ == VK_PRESENT_MODE_IMMEDIATE_KHR)
         {
             pacing_->enqueue(prepared);
@@ -795,7 +979,7 @@ namespace native_renderer::vulkan
         return presentPrepared(prepared, &error);
     }
 
-    PresentResult Presenter::presentPrepared(const PreparedPresent &frame, std::string *error)
+    PresentResult Presenter::presentPrepared(const PreparedPresent &frame, std::string *error, PresentTiming *timing)
     {
         VkPresentInfoKHR presentInfo{};
         presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -807,9 +991,30 @@ namespace native_renderer::vulkan
         VkResult result;
         {
             std::unique_lock queueLock(context_->queueMutex, std::defer_lock);
+            if (frame.stages && pacing_)
+                frame.stages->presentLock = PresentPacer::Clock::now();
             if (pacing_)
                 queueLock.lock();
+            const bool trace = timing || frame.stages;
+            const auto begin = trace ? PresentPacer::Clock::now() : PresentPacer::TimePoint{};
             result = vkQueuePresentKHR(context_->presentQueue, &presentInfo);
+            if (trace)
+            {
+                const auto end = PresentPacer::Clock::now();
+                if (timing)
+                {
+                    timing->driverBegin = begin;
+                    timing->driverEnd = end;
+                }
+                if (frame.stages)
+                {
+                    if (!pacing_)
+                        frame.stages->presentLock = begin;
+                    frame.stages->driverBegin = begin;
+                    frame.stages->driverEnd = end;
+                    frame.stages->presentResult = result;
+                }
+            }
         }
         if (result == VK_ERROR_OUT_OF_DATE_KHR)
         {

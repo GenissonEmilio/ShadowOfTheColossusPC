@@ -131,28 +131,35 @@ namespace native_renderer::vulkan
             }
             runSize = 0;
         };
+        AlphaBounds previousSecond, previousThird;
         for (uint32_t triangle = 0; triangle < triangles; ++triangle)
         {
             const uint32_t first = triangle * 3u;
-            auto bounds = vertexBounds(first);
-            if (bounds.valid)
+            // Expanded strips repeat the last two positions of the previous
+            // triangle. Other vertex attributes can differ in the triangle list.
+            const bool reuseStripVertices = [&] {
+                if (indices || !previousThird.valid)
+                    return false;
+                const auto *vertex = vertices + size_t(first) * sizeof(Vertex);
+                constexpr size_t positionBytes = 3 * sizeof(float);
+                return std::memcmp(vertex, vertex - 2 * sizeof(Vertex), positionBytes) == 0 &&
+                       std::memcmp(vertex + sizeof(Vertex), vertex - sizeof(Vertex), positionBytes) == 0;
+            }();
+            auto bounds = reuseStripVertices ? previousSecond : vertexBounds(first);
+            const auto second = bounds.valid ? (reuseStripVertices ? previousThird : vertexBounds(first + 1u)) : AlphaBounds{};
+            const auto third = second.valid ? vertexBounds(first + 2u) : AlphaBounds{};
+            if (!indices)
             {
-                for (uint32_t i = 1; i < 3; ++i)
-                {
-                    const auto next = vertexBounds(first + i);
-                    if (!next.valid)
-                    {
-                        bounds.valid = false;
-                        break;
-                    }
-                    bounds.include(next);
-                }
+                previousSecond = second;
+                previousThird = third;
             }
-            if (!bounds.valid)
+            if (!third.valid)
             {
                 flush();
                 continue;
             }
+            bounds.include(second);
+            bounds.include(third);
             if (runSize == disjoint.size() ||
                 std::any_of(disjoint.begin(), disjoint.begin() + runSize, [&](const auto &other) { return bounds.overlaps(other); }))
                 flush();
@@ -161,6 +168,35 @@ namespace native_renderer::vulkan
             disjoint[runSize++] = bounds;
         }
         flush();
+        return saved;
+    }
+
+    // In an expanded strip the first position often repeats the preceding
+    // triangle's second position. Their projected bounds must overlap there,
+    // or an invalid projection already forces a break. Split at those boundaries
+    // so isolated triangles need no projection and cannot change the phase plan.
+    inline uint32_t appendStripAlphaGroups(const uint8_t *vertices, uint32_t triangles, const float *clip,
+                                          uint32_t width, uint32_t height, std::vector<AlphaGroup> &groups)
+    {
+        uint32_t saved = 0, first = 0;
+        for (uint32_t end = 1; end <= triangles; ++end)
+        {
+            const auto *next = vertices + size_t(end) * 3u * sizeof(Vertex);
+            if (end != triangles && std::memcmp(next, next - 2 * sizeof(Vertex), 3 * sizeof(float)) != 0)
+                continue;
+            if (end - first > 1)
+            {
+                const auto start = groups.size();
+                saved += appendDisjointAlphaGroups(vertices + size_t(first) * 3u * sizeof(Vertex), nullptr,
+                                                   end - first, clip, width, height, groups);
+                for (auto i = start; i < groups.size(); ++i)
+                {
+                    groups[i].first += first;
+                    groups[i].end += first;
+                }
+            }
+            first = end;
+        }
         return saved;
     }
 

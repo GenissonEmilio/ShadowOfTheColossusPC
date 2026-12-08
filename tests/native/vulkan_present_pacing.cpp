@@ -39,5 +39,23 @@ int main()
     pacer.reset();
     if (!expect(pacer, 196000, 203000) || !expect(pacer, 192000, 199000))
         return 1;
+
+    // At exactly two periods the default policy still starts with the lead.
+    pacer.reset();
+    if (!expect(pacer, 100000, 107000) || !expect(pacer, 133334, 140334))
+        return 1;
+
+    PresentPacer recovery(true);
+    if (!expect(recovery, 100000, 107000) ||
+        !expect(recovery, 133334, 133334) || // No old deadline after a stall.
+        !expect(recovery, 146000, 150001) || // Anchor the next period at recovery.
+        !expect(recovery, 190000, 190000) ||
+        !expect(recovery, 191000, 198000) || // A burst still observes the lead cap.
+        !expect(recovery, 180000, 187000))
+        return 1;
+
+    recovery.reset();
+    if (!expect(recovery, 300000, 307000) || !expect(recovery, 318000, 323667))
+        return 1;
     return 0;
 }

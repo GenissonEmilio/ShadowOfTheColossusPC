@@ -28,7 +28,7 @@ enum : uint64_t
     texture = 1, halfAlphaTexture, mipAlphaTexture, lateTexture,
     textured, nearRed, farBlue, farGreen, halfAlphaRed, transparentRed, farBlendBackground, overlap, transient, skinned,
     skyTop, skyBottom, fogNear, fogMiddle, fogFar, fogLate, focusLeft, focusRight, glowLayer, bloomNear, bloomLeft, bloomLate,
-    phaseOverlap, phaseProbe, phaseFirstTriangle
+    drawPreparationMesh, phaseOverlap, phaseProbe, phaseFirstTriangle
 };
 
 struct Image
@@ -112,6 +112,54 @@ void publish(Backend &backend, Image &image, uint32_t w = width, uint32_t h = he
     backend.endFrame(w, h);
     require(image.read(backend) == FrameRead::Updated && image.w == w && image.h == h,
             "new frame published at the requested size");
+}
+
+void testDrawPreparation(Backend &backend, Image &image)
+{
+    upload(backend, drawPreparationMesh, 1.0f, {0, 0, 255, 128});
+    auto vertices = triangle(1.0f, {128, 128, 128, 128});
+    vertices[1].x = vertices[1].z;
+    vertices[2].y = vertices[2].z;
+    for (auto &vertex : vertices)
+        vertex.u = vertex.v = 0.25f;
+
+    backend.beginFrame();
+    auto *frameVertices = backend.frameMesh(uint32_t(vertices.size()));
+    require(frameVertices != nullptr, "draw preparation transient vertices allocated");
+    std::copy(vertices.begin(), vertices.end(), frameVertices);
+    backend.commitFrameMesh(drawPreparationMesh, uint32_t(vertices.size()), 0);
+
+    DrawState sampled;
+    sampled.blend = Blend::Opaque;
+    sampled.texture = texture;
+    sampled.uvOffset[0] = 1.0f;
+    std::array<float, 16> clip;
+    std::copy_n(projection, clip.size(), clip.begin());
+    clip[0] = 1.0f / 3.0f;
+    clip[8] = -2.0f / 3.0f;
+    backend.draw(drawPreparationMesh, clip.data(), sampled);
+
+    sampled.clamp = 1;
+    clip[8] = 0.0f;
+    backend.draw(drawPreparationMesh, clip.data(), sampled);
+
+    sampled.lodK = 1.0f;
+    sampled.lodScale = 0.0f;
+    sampled.maxLod = 1.0f;
+    sampled.opacity = 0.5f;
+    clip[8] = 2.0f / 3.0f;
+    backend.draw(drawPreparationMesh, clip.data(), sampled);
+    publish(backend, image);
+    pixel(image, 10, 34, red, "the transient mesh takes precedence and its scrolled U coordinate repeats");
+    pixel(image, 31, 34, green, "the same texture ID uses the next draw's clamp sampler");
+    pixel(image, 51, 34, {255, 0, 255, 128}, "the same texture and sampler use each draw's mip and opacity");
+
+    backend.beginFrame();
+    sampled.texture = 0;
+    sampled.opacity = 1.0f;
+    draw(backend, drawPreparationMesh, 0, sampled);
+    publish(backend, image);
+    pixel(image, 31, 34, blue, "the next frame resolves the persistent mesh again");
 }
 
 void testSkinning(Backend &backend, Image &image)
@@ -286,6 +334,7 @@ void testDisjointAlphaGroups(Backend &backend)
     constexpr std::array mergedPhases = {Phase{0, 0, 9}, Phase{1, 0, 9}};
     constexpr std::array pairedPhases = {Phase{0, 0, 3}, Phase{1, 0, 6}, Phase{0, 3, 6}, Phase{1, 6, 3}};
     constexpr std::array partialPhases = {Phase{0, 0, 6}, Phase{1, 0, 9}, Phase{0, 6, 3}};
+    constexpr std::array stripPhases = {Phase{0, 0, 3}, Phase{1, 0, 9}, Phase{0, 3, 6}};
     const auto fixture = [](std::array<float, 3> centers) {
         constexpr std::array colors = {Pixel{255, 0, 0, 128}, Pixel{0, 255, 0, 128}, Pixel{0, 0, 255, 128}};
         std::array<Vertex, 9> vertices;
@@ -346,6 +395,14 @@ void testDisjointAlphaGroups(Backend &backend)
     const auto disjoint = fixture({-0.66f, 0.0f, 0.66f});
     verify(disjoint, 2, mergedPhases);
     verify(fixture({0.0f, 0.0f, 0.0f}), 0, pairedPhases);
+    auto strip = fixture({-0.66f, -0.66f, 0.66f});
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        strip[i + 3].x = strip[i + 1].x;
+        strip[i + 3].y = strip[i + 1].y;
+        strip[i + 3].z = strip[i + 1].z;
+    }
+    verify(strip, 1, stripPhases);
     auto clipped = disjoint;
     clipped[3].z = 0.06f;
     verify(clipped, 0, pairedPhases);
@@ -398,6 +455,7 @@ int main()
     pixel(image, 31, 23, red, "the first frame can bind the transient reflection descriptor");
 
     testSkinning(*backend, image);
+    testDrawPreparation(*backend, image);
     testAlphaPhasePairing(*backend);
     testDisjointAlphaGroups(*backend);
 
@@ -420,6 +478,8 @@ int main()
     backend->uploadTexture(lateTexture, 1, 1, greenTexel, 1);
     require(backend->hasTexture(lateTexture), "model texture becomes available");
     drawWithLateTexture(green);
+    constexpr uint8_t supersededTexel[] = {0, 0, 255, 128};
+    backend->uploadTexture(lateTexture, 1, 1, supersededTexel, 1);
     constexpr uint8_t replacementTexel[] = {255, 0, 255, 128};
     backend->uploadTexture(lateTexture, 1, 1, replacementTexel, 1);
     drawWithLateTexture(magenta);
@@ -465,6 +525,21 @@ int main()
     draw(*backend, farGreen, 2, opaque);
     publish(*backend, image);
     pixel(image, 31, 23, green, "depth write can be disabled and equal depths retain submission order");
+
+    backend->beginFrame();
+    draw(*backend, nearRed, 63, noDepthWrite);
+    draw(*backend, farGreen, 63, noDepthWrite);
+    draw(*backend, farBlue, 3, noDepthWrite);
+    publish(*backend, image);
+    pixel(image, 31, 23, green, "layer 63 preserves arrival order after sorting earlier layers");
+
+    backend->beginFrame();
+    draw(*backend, farBlue, UINT32_MAX, noDepthWrite);
+    draw(*backend, farGreen, 64, noDepthWrite);
+    draw(*backend, nearRed, UINT32_MAX, noDepthWrite);
+    draw(*backend, farGreen, 63, noDepthWrite);
+    publish(*backend, image);
+    pixel(image, 31, 23, red, "overflow layers sort numerically and preserve equal-order draws");
 
     DrawState sprite = opaque;
     sprite.screen = true;

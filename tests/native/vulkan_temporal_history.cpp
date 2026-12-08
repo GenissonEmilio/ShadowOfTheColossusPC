@@ -43,6 +43,10 @@ namespace
                 copies[1].order == 19 && copies[1].haze && !copies[1].water &&
                 copies[2].order == 23 && copies[2].haze && !copies[2].water,
                 "unordered submissions merge same-layer captures and preserve every layer boundary");
+        require(!plan.hasReflection(), "reflection sources alone do not need a reflection pass");
+        DrawState reflection;
+        reflection.reflectionSample = true;
+        plan.add(reflection);
         require(plan.hasReflection() && plan.reflectionSize() == 1024, "reflection requests use the configured detail");
 
         ScreenCopyPlan feedback(true, 2.0f, 2.0f, 0.0f);
@@ -50,6 +54,11 @@ namespace
         feedback.add(water);
         require(feedback.waterSource() == ScreenSource::Previous && feedback.hazeSource() == ScreenSource::Previous &&
                 feedback.captures().empty(), "ready feedback needs no current-frame capture");
+
+        plan.reset(true, 2.0f, 2.0f, 0.0f);
+        plan.add(reflection);
+        require(plan.captures().empty() && !plan.hasReflection() && plan.reflectionSize() == 256,
+                "new frame forgets captures and reflection sources");
     }
 
     struct Commands

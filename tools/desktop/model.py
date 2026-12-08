@@ -482,6 +482,13 @@ class Library:
         selected_preferences = preferences(self.directory)
         if environment.get("SOTC_GRAPHICS_API") not in GRAPHICS_APIS:
             environment["SOTC_GRAPHICS_API"] = selected_preferences["graphics_api"]
+        if boot.name != PAL_BOOT and environment["SOTC_GRAPHICS_API"] == "vulkan":
+            environment.setdefault("SOTC_VULKAN_RENDER_WORKER", "1")
+            environment.setdefault("SOTC_VULKAN_TEXTURE_SET_CACHE", "1")
+            if "SOTC_VULKAN_ALPHA_PAIR" not in environment:
+                environment.setdefault("SOTC_VULKAN_ALPHA_GROUPS", "1")
+            if WINDOWS:
+                environment.setdefault("SOTC_VULKAN_DRAW_ORDER", "1")
         if boot.name == PAL_BOOT:
             # Benchmark modes are selected directly on the runtime. Both normal
             # PAL modes boot with GS and the original IOP services.

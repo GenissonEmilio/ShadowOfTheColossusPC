@@ -23,6 +23,42 @@ VK_DEVICE = re.compile(r"^\[vulkan\] geometry (?:prototype )?on (.+)$", re.M)
 TRACE_COLUMNS = ["renderer", "time_us", "vblank", "submissions", "host", "real", "generated", "repeated", "native"]
 METRICS = ("game_submissions_fps", "presented_fps", "real_fps", "generated_fps", "repeated_fps",
            "real_gap_p50_ms", "real_gap_p95_ms", "real_gap_p99_ms", "real_gap_max_ms")
+VULKAN_EXPERIMENTS = {
+    "vulkan_bind_cache": ("SOTC_VULKAN_BIND_CACHE", "[vulkan] geometry binding cache enabled",
+                          "Reuse matching Vulkan geometry bindings"),
+    "vulkan_upload_batch": ("SOTC_VULKAN_UPLOAD_BATCH", "[vulkan] batched texture uploads enabled",
+                            "Batch Vulkan texture upload barriers"),
+    "vulkan_reuse_pages": ("SOTC_VULKAN_REUSE_PAGES", "[vulkan] transient buffer page reuse enabled",
+                           "Keep a bounded cache of retired Vulkan buffer pages"),
+    "vulkan_draw_order": ("SOTC_VULKAN_DRAW_ORDER", "[vulkan] stable draw buckets enabled",
+                          "Use stable Vulkan draw buckets by layer"),
+    "vulkan_worker_queue": ("SOTC_VULKAN_WORKER_QUEUE", "[graphics] Vulkan bounded render queue enabled",
+                            "Allow one waiting frame on the experimental Vulkan worker"),
+    "vulkan_production_profile": ("SOTC_VULKAN_PRODUCTION_PROFILE", "[vulkan] production stage profile enabled",
+                                  "Measure Vulkan production stages without per-triangle probes"),
+    "vulkan_draw_prep_profile": ("SOTC_VULKAN_DRAW_PREP_PROFILE", "[vulkan] draw preparation sampling enabled",
+                                 "Sample Vulkan draw preparation substeps"),
+    "vulkan_cached_mesh_memory": ("SOTC_VULKAN_CACHED_MESH_MEMORY", "[vulkan] CPU-cached mesh memory preferred",
+                                  "Prefer CPU-cached memory for Vulkan geometry when available on the same heap"),
+    "vulkan_vertex_pages": ("SOTC_VULKAN_VERTEX_PAGES", "[vulkan] vertex page bindings enabled",
+                            "Reuse Vulkan vertex bindings across slices of the same page"),
+    "vulkan_geometry_timestamps": ("SOTC_VULKAN_GEOMETRY_TIMESTAMPS", "[vulkan] geometry GPU timestamps enabled",
+                                   "Record GPU geometry duration without waiting for timestamp queries"),
+    "vulkan_present_stages": ("SOTC_VULKAN_PRESENT_STAGES", "[vulkan] presentation stages trace enabled",
+                              "Record Vulkan fences, acquire, command recording, queue waits and driver calls"),
+    "vulkan_pacing_recover": ("SOTC_VULKAN_PACING_RECOVER", "[vulkan] immediate pacing recovery enabled",
+                              "Avoid restarting the pacing lead after a late Vulkan frame"),
+    "vulkan_alpha_strips": ("SOTC_VULKAN_ALPHA_STRIPS", "[vulkan] FB_ONLY strip boundary detection enabled",
+                            "Skip redundant projections in expanded Vulkan alpha strips"),
+    "vulkan_draw_transfer": ("SOTC_VULKAN_DRAW_TRANSFER", "[graphics] Vulkan draw ownership transfer enabled",
+                              "Transfer the completed draw list to the desktop Vulkan backend"),
+    "vulkan_worker_priority": ("SOTC_VULKAN_WORKER_PRIORITY", "[graphics] Vulkan worker above-normal priority enabled",
+                                "Test above-normal priority for the Windows Vulkan render worker"),
+    "vulkan_cpu_cycles": ("SOTC_VULKAN_CPU_CYCLES", "[vulkan] Windows render thread cycle profile enabled",
+                           "Measure scheduled CPU cycles in the Windows render worker"),
+    "vulkan_defer_texture_release": ("SOTC_VULKAN_DEFER_TEXTURE_RELEASE", "[vulkan] bounded deferred texture release enabled",
+                                    "Spread texture destruction over frames after Vulkan has retired their GPU use"),
+}
 
 
 def require(condition, message):
@@ -163,6 +199,8 @@ def summarize_run(run, route, renderer, gpu, campaign):
         "vulkan_alpha_groups": "[vulkan] FB_ONLY disjoint alpha groups enabled" in log,
         "vulkan_present_pacing": "[graphics] Vulkan paced presentation enabled" in log,
         "vulkan_texture_set_cache": "[vulkan] persistent texture descriptors enabled" in log,
+        "vulkan_experiments": [option for option, (_, marker, _) in VULKAN_EXPERIMENTS.items()
+                               if marker in log],
         "regions": regions,
     }
 
@@ -238,6 +276,12 @@ def run_game(directory, args, route, renderer, campaign, settings):
         env["SOTC_VULKAN_PACING"] = "1"
     if renderer == "vulkan" and args.texture_set_cache:
         env["SOTC_VULKAN_TEXTURE_SET_CACHE"] = "1"
+    if renderer == "vulkan":
+        for option, (variable, _, _) in VULKAN_EXPERIMENTS.items():
+            if getattr(args, option):
+                env[variable] = "1"
+        if args.vulkan_pacing_trace:
+            env["SOTC_VULKAN_PACING_TRACE"] = "1"
     if args.profile:
         env.update(SOTC_FRAME_LOG="1", SOTC_FRAME_LOG_ALL="1")
     if args.cpu_skinning:
@@ -261,6 +305,17 @@ def run_game(directory, args, route, renderer, campaign, settings):
                 f"Vulkan immediate-mode pacing did not activate in {directory}")
     if renderer == "vulkan" and args.texture_set_cache:
         require(result["vulkan_texture_set_cache"], f"Vulkan persistent texture descriptors did not activate in {directory}")
+    if renderer == "vulkan":
+        for option in VULKAN_EXPERIMENTS:
+            if getattr(args, option):
+                require(option in result["vulkan_experiments"], f"{option} did not activate in {directory}")
+        if args.vulkan_pacing_trace:
+            require((directory / "vulkan-pacing.csv").is_file(), f"Pacing trace missing in {directory}")
+        if args.vulkan_present_stages:
+            require((directory / "vulkan-present-stages.csv").is_file(), f"Presentation stage trace missing in {directory}")
+        if args.vulkan_geometry_timestamps:
+            require("[vulkan-gpu] frame=" in (directory / "last-game.log").read_text(encoding="utf-8", errors="replace"),
+                    f"GPU timestamp results missing in {directory}")
     if renderer == "vulkan" and args.render_worker:
         require("[graphics] Vulkan desktop render worker enabled" in
                 (directory / "last-game.log").read_text(encoding="utf-8", errors="replace"),
@@ -288,6 +343,9 @@ def main():
     parser.add_argument("--alpha-groups", action="store_true", help="Group disjoint rigid triangles in Vulkan alpha-depth draws")
     parser.add_argument("--paced-vulkan", action="store_true", help="Use the experimental Vulkan presentation thread in immediate mode")
     parser.add_argument("--texture-set-cache", action="store_true", help="Reuse Vulkan texture descriptors between frames")
+    for option, (_, _, help_text) in VULKAN_EXPERIMENTS.items():
+        parser.add_argument("--" + option.replace("_", "-"), action="store_true", help=help_text)
+    parser.add_argument("--vulkan-pacing-trace", action="store_true", help="Record the Vulkan pacing stages for diagnosis")
     parser.add_argument("--require-vulkan-gain", action="store_true", help="Fail unless Vulkan improves FPS and maintains p95/p99 for every measured scene")
     parser.add_argument("--cooldown", type=float, default=15, help="Seconds between runs")
     parser.add_argument("--timeout", type=float, default=380, help="Seconds allowed per run")
@@ -296,8 +354,16 @@ def main():
         require(re.fullmatch(r"[AB]+", args.sequence), "--sequence accepts only A and B")
         require(not args.alpha_groups or args.alpha_pair, "--alpha-groups requires --alpha-pair")
         require(not args.paced_vulkan or args.render_worker, "--paced-vulkan requires --render-worker")
+        require(not args.vulkan_worker_queue or args.render_worker, "--vulkan-worker-queue requires --render-worker")
+        require(not args.vulkan_worker_priority or args.render_worker, "--vulkan-worker-priority requires --render-worker")
+        require(not args.vulkan_draw_transfer or args.render_worker, "--vulkan-draw-transfer requires --render-worker")
+        require(not args.vulkan_pacing_trace or args.paced_vulkan, "--vulkan-pacing-trace requires --paced-vulkan")
+        require(not args.vulkan_pacing_recover or args.paced_vulkan, "--vulkan-pacing-recover requires --paced-vulkan")
         if args.require_vulkan_gain:
-            require(args.sequence.count("A") >= 2 and args.sequence.count("B") >= 2 and not (args.profile or args.alpha_profile),
+            require(args.sequence.count("A") >= 2 and args.sequence.count("B") >= 2 and
+                    not (args.profile or args.alpha_profile or args.vulkan_pacing_trace or args.vulkan_production_profile or
+                         args.vulkan_draw_prep_profile or args.vulkan_geometry_timestamps or args.vulkan_present_stages or
+                         args.vulkan_cpu_cycles),
                     "The Vulkan gain check requires two runs per renderer without profiling")
         require(args.gpu.strip(), "--gpu must name the intended adapter")
         require(math.isfinite(args.timeout) and args.timeout > 0 and math.isfinite(args.cooldown) and
@@ -338,6 +404,8 @@ def main():
             "alpha_groups": args.alpha_groups,
             "paced_vulkan": args.paced_vulkan,
             "texture_set_cache": args.texture_set_cache,
+            "vulkan_experiments": [option for option in VULKAN_EXPERIMENTS if getattr(args, option)],
+            "vulkan_pacing_trace": args.vulkan_pacing_trace,
             "require_vulkan_gain": args.require_vulkan_gain,
         }
         write_json(args.out / "inputs.json", metadata)

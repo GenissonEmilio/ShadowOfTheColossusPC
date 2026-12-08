@@ -5,6 +5,7 @@
 #include "vk_color_image.h"
 #include "vk_fullscreen_effects.h"
 #include "vk_geometry_resources.h"
+#include "vk_recorded_draw.h"
 #include "vk_screen_color.h"
 #include "vk_temporal_history.h"
 #include "shaders/native_geometry_layout.h"
@@ -34,6 +35,17 @@
 #include <optional>
 #include <unordered_map>
 #include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#undef DrawState
+#endif
 
 namespace native_renderer::detail
 {
@@ -141,7 +153,9 @@ namespace native_renderer::detail
         struct Texture : Image
         {
             using Image::Image;
-            ~Texture()
+            ~Texture() { releasePersistentSets(); }
+
+            void releasePersistentSets()
             {
                 if (!persistentSets)
                     return;
@@ -150,6 +164,7 @@ namespace native_renderer::detail
                 for (uint32_t clamp = 0; clamp < sets.size(); ++clamp)
                     if (persistentMask & (1u << clamp))
                         persistentSets->available[persistentSets->freeCount++] = sets[clamp];
+                persistentSets = nullptr;
             }
 
             std::array<VkDescriptorSet, 4> sets{};
@@ -204,12 +219,7 @@ namespace native_renderer::detail
         enum class AlphaDepth : uint8_t { None, PerPrimitive, Prepass };
         enum class GeometryInput : uint8_t { Rigid, Skinned, Shadow };
 
-        struct Draw
-        {
-            uint64_t mesh;
-            float clip[16];
-            DrawState state;
-        };
+        using Draw = VulkanRecordedDraw;
 
         struct PreparedDraw
         {
@@ -234,6 +244,14 @@ namespace native_renderer::detail
             uint8_t reference;
         };
 
+        struct GeometryBindings
+        {
+            VkPipeline pipeline = VK_NULL_HANDLE;
+            VkBuffer vertex = VK_NULL_HANDLE, index = VK_NULL_HANDLE;
+            VkDeviceSize vertexOffset = 0, indexOffset = 0;
+            VkDescriptorSet texture = VK_NULL_HANDLE;
+        };
+
         struct AlphaCounters
         {
             unsigned long long mixedDraws = 0, mixedTriangles = 0;
@@ -244,22 +262,70 @@ namespace native_renderer::detail
 
         struct AlphaProfile
         {
+            bool probePrimitives = false;
+            bool sampleDrawPrep = false;
+#if defined(_WIN32)
+            bool sampleCpuCycles = false;
+            uint64_t recordCycles = 0, submitCycles = 0, threadId = 0;
+
+            uint64_t threadCycles() const
+            {
+                ULONG64 cycles = 0;
+                return sampleCpuCycles && QueryThreadCycleTime(GetCurrentThread(), &cycles) ? cycles : 0;
+            }
+
+            uint64_t elapsedCycles(uint64_t start) const
+            {
+                const auto end = start ? threadCycles() : 0;
+                return end >= start ? end - start : 0;
+            }
+#endif
+            struct DrawPrep
+            {
+                unsigned long long samples = 0, draws = 0, groupCalls = 0, cachedGroupCalls = 0, triangles = 0;
+                unsigned long long setupUs = 0, groupUs = 0, uniformUs = 0;
+            } drawPrep;
+            struct TextureUploads
+            {
+                unsigned long long firstUs = 0, vblank = 0, vif1 = 0;
+                unsigned long long count = 0, bytes = 0;
+                unsigned long long imageUs = 0, stagingUs = 0, copyUs = 0, alphaUs = 0;
+            } textureUploads;
+
             std::vector<AlphaProbe> probes;
             std::array<AlphaCounters, 2> counters{};
             uint64_t time = 0, vblank = 0, submission = 0;
             uint64_t fenceUs = 0, prepareUs = 0, prepareDrawsUs = 0, recordUs = 0, submitUs = 0;
+            uint64_t retireUs = 0, evictUs = 0, stagingFlushUs = 0, recordSetupUs = 0;
+            unsigned long long evictedMeshes = 0, evictedTextures = 0, pendingTextureBytes = 0, releaseTexturesUs = 0;
+            uint64_t submitEndResetUs = 0, submitQueueWaitUs = 0, submitDriverUs = 0;
+            uint64_t submitDriverBeginUs = 0;
+            uint64_t sortUs = 0;
             uint64_t alphaDrawsSaved = 0;
             uint64_t textureSetHits = 0, textureSetWrites = 0, textureSetRecycled = 0, transientTextureSetWrites = 0;
+            uint64_t pipelineBindsSkipped = 0, vertexBindsSkipped = 0, indexBindsSkipped = 0, textureRebindsSkipped = 0;
 
             void begin()
             {
                 probes.clear();
                 counters = {};
+                drawPrep = {};
                 time = ps2_stats::nowUs();
                 vblank = ps2_stats::vblanks.load(std::memory_order_relaxed);
                 submission = ps2_stats::vif1Chains.load(std::memory_order_relaxed);
                 fenceUs = prepareUs = prepareDrawsUs = recordUs = submitUs = alphaDrawsSaved = 0;
+                retireUs = evictUs = stagingFlushUs = recordSetupUs = 0;
+                evictedMeshes = evictedTextures = pendingTextureBytes = releaseTexturesUs = 0;
+                submitEndResetUs = submitQueueWaitUs = submitDriverUs = 0;
+                submitDriverBeginUs = 0;
+#if defined(_WIN32)
+                recordCycles = submitCycles = 0;
+                if (sampleCpuCycles && !threadId)
+                    threadId = GetCurrentThreadId();
+#endif
+                sortUs = 0;
                 textureSetHits = textureSetWrites = textureSetRecycled = transientTextureSetWrites = 0;
+                pipelineBindsSkipped = vertexBindsSkipped = indexBindsSkipped = textureRebindsSkipped = 0;
             }
 
             void report(uint64_t frame, bool submitted)
@@ -307,7 +373,20 @@ namespace native_renderer::detail
                     "fence_us=%llu prepare_us=%llu prepare_draws_us=%llu record_us=%llu submit_us=%llu estimate_us=%llu "
                     "alpha_draws_saved=%llu texture_set_hits=%llu texture_set_writes=%llu "
                     "texture_set_recycled=%llu transient_texture_set_writes=%llu "
-                    "rigid=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu skinned=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
+                    "rigid=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu skinned=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu "
+                    "pipeline_binds_skipped=%llu vertex_binds_skipped=%llu index_binds_skipped=%llu texture_rebinds_skipped=%llu "
+                     "sort_us=%llu texture_upload_first_us=%llu texture_upload_vblank=%llu texture_upload_vif1=%llu "
+                     "texture_upload_count=%llu texture_upload_bytes=%llu texture_image_us=%llu texture_staging_us=%llu "
+                    "texture_copy_us=%llu texture_alpha_us=%llu draw_prep_sample=%llu draw_prep_draws=%llu "
+                    "draw_prep_group_calls=%llu draw_prep_cached_group_calls=%llu draw_prep_triangles=%llu draw_prep_setup_us=%llu "
+                    "draw_prep_group_us=%llu draw_prep_uniform_us=%llu "
+                    "submit_end_reset_us=%llu submit_queue_wait_us=%llu submit_driver_us=%llu submit_driver_begin_us=%llu"
+                    " retire_us=%llu evict_us=%llu staging_flush_us=%llu record_setup_us=%llu"
+                    " evicted_meshes=%llu evicted_textures=%llu pending_texture_bytes=%llu release_textures_us=%llu"
+#if defined(_WIN32)
+                    " render_tid=%llu record_cycles=%llu submit_cycles=%llu"
+#endif
+                    "\n",
                     static_cast<unsigned long long>(frame), static_cast<unsigned long long>(vblank),
                     static_cast<unsigned long long>(submission), static_cast<unsigned long long>(time), unsigned(submitted),
                     static_cast<unsigned long long>(fenceUs), static_cast<unsigned long long>(prepareUs),
@@ -319,7 +398,26 @@ namespace native_renderer::detail
                     rigid.mixedDraws, rigid.mixedTriangles, rigid.replayedDraws, rigid.depthOnlyCalls,
                     rigid.passRuns, rigid.failRuns, rigid.remainingMixed, rigid.colorCalls,
                     skinned.mixedDraws, skinned.mixedTriangles, skinned.replayedDraws, skinned.depthOnlyCalls,
-                    skinned.passRuns, skinned.failRuns, skinned.remainingMixed, skinned.colorCalls);
+                    skinned.passRuns, skinned.failRuns, skinned.remainingMixed, skinned.colorCalls,
+                    static_cast<unsigned long long>(pipelineBindsSkipped), static_cast<unsigned long long>(vertexBindsSkipped),
+                    static_cast<unsigned long long>(indexBindsSkipped), static_cast<unsigned long long>(textureRebindsSkipped),
+                     static_cast<unsigned long long>(sortUs), textureUploads.firstUs, textureUploads.vblank,
+                     textureUploads.vif1, textureUploads.count, textureUploads.bytes, textureUploads.imageUs,
+                     textureUploads.stagingUs, textureUploads.copyUs, textureUploads.alphaUs,
+                    drawPrep.samples, drawPrep.draws, drawPrep.groupCalls, drawPrep.cachedGroupCalls, drawPrep.triangles,
+                    drawPrep.setupUs, drawPrep.groupUs, drawPrep.uniformUs,
+                    static_cast<unsigned long long>(submitEndResetUs), static_cast<unsigned long long>(submitQueueWaitUs),
+                    static_cast<unsigned long long>(submitDriverUs), static_cast<unsigned long long>(submitDriverBeginUs),
+                    static_cast<unsigned long long>(retireUs), static_cast<unsigned long long>(evictUs),
+                    static_cast<unsigned long long>(stagingFlushUs), static_cast<unsigned long long>(recordSetupUs),
+                    evictedMeshes, evictedTextures, pendingTextureBytes, releaseTexturesUs
+#if defined(_WIN32)
+                    , static_cast<unsigned long long>(threadId), static_cast<unsigned long long>(recordCycles),
+                    static_cast<unsigned long long>(submitCycles)
+#endif
+                );
+                // Texture uploads are prepared before endFrame calls begin().
+                textureUploads = {};
                 probes.clear();
             }
         };
@@ -340,7 +438,11 @@ namespace native_renderer::detail
             void failDesktopWorker() { deviceFailed(); }
             bool desktopWorkerFailed() const { return m_deviceFailed; }
 #endif
-            bool cacheEvictionDue() const { return m_frame >= kUnusedFrames && m_frame % 256 == 0; }
+            bool cacheEvictionDue(uint32_t offset = 0) const
+            {
+                const uint64_t frame = m_frame + offset;
+                return frame >= kUnusedFrames && frame % 256 == 0;
+            }
             ~VulkanBackend() override;
             bool initialize(const ContextOptions &options, std::string &error);
 
@@ -350,6 +452,8 @@ namespace native_renderer::detail
             Vertex *frameMesh(uint32_t count) override;
             uint32_t *frameMeshIndices(uint32_t count, uint32_t &base) override;
             void commitFrameMesh(uint64_t id, uint32_t count, uint32_t indexCount) override;
+            void uploadFrameMesh(uint64_t id, const Vertex *vertices, uint32_t count,
+                                 const uint32_t *indices, uint32_t indexCount);
             void cancelFrameMesh() override { m_pendingVertices = m_pendingIndices = 0; }
             bool canSkin() override { return m_skinnedDepthPipeline != VK_NULL_HANDLE; }
             void uploadSkinnedMesh(uint64_t id, const SkinVertex *vertices, uint32_t count,
@@ -358,6 +462,9 @@ namespace native_renderer::detail
             void rewriteFramePalette(uint32_t handle, const float *qwords, uint32_t count) override;
             void uploadTexture(uint64_t id, uint32_t width, uint32_t height, const uint8_t *pixels, uint32_t levels) override;
             void draw(uint64_t id, const float clip[16], const DrawState &state) override;
+#if defined(SOTC_DESKTOP_VULKAN_WORKER)
+            void endFrameWithDraws(std::vector<Draw> &draws, uint32_t width, uint32_t height);
+#endif
             void beginFrame() override;
             void endFrame(uint32_t width, uint32_t height) override;
             void holdFrame() override { m_hold = true; }
@@ -442,6 +549,8 @@ namespace native_renderer::detail
             void recordUploads();
             bool submitCommands();
             bool retireGeometry(uint64_t *fenceUs = nullptr);
+            void initializeGeometryTimestamps();
+            void reportGeometryTimestamps();
             bool makeMesh(Mesh &mesh, HostArena &arena, const void *vertices, uint32_t count,
                           const uint32_t *indices, uint32_t indexCount, size_t stride = sizeof(Vertex));
             bool skipEffectDraw(const DrawState &state);
@@ -451,10 +560,12 @@ namespace native_renderer::detail
             void updateTextureSet(VkImageView view, uint32_t clamp, VkDescriptorSet set);
             void writeUniform(const Draw &draw, uint32_t offset, uint32_t textureMode, uint32_t alphaMode, uint32_t paletteOffset);
             bool recordFrame();
-            void drawPrepared(const PreparedDraw &draw, bool useBackground);
+            void drawPrepared(const PreparedDraw &draw, bool useBackground, GeometryBindings &bindings);
             void publishReadback();
             void clearRecording();
             void evictUnused();
+            void deferTextureRelease(std::shared_ptr<Texture> &texture);
+            void releaseDeferredTextures(size_t limit);
 
             Context m_context;
             FullscreenEffects m_effects{m_context};
@@ -468,6 +579,8 @@ namespace native_renderer::detail
             VkCommandPool m_commandPool = VK_NULL_HANDLE;
             VkCommandBuffer m_cmd = VK_NULL_HANDLE;
             VkFence m_finished = VK_NULL_HANDLE;
+            VkQueryPool m_geometryTimestamps = VK_NULL_HANDLE;
+            uint64_t m_timestampFrame = 0, m_timestampMask = 0;
             bool m_geometryInFlight = false;
             bool m_commitHistory = false, m_commitBloom = false, m_commitGsBloom = false;
             VkRenderPass m_renderPass = VK_NULL_HANDLE, m_resumePass = VK_NULL_HANDLE, m_glowPass = VK_NULL_HANDLE;
@@ -494,9 +607,20 @@ namespace native_renderer::detail
             std::unordered_map<uint64_t, Mesh> m_meshes, m_frameMeshes;
             // Declared before all texture owners so their slots can be returned during teardown.
             std::unique_ptr<PersistentTextureSets> m_persistentTextureSets;
+            // Only resources already detached from the caches may enter this
+            // queue. Keep their allocations bounded across sweeps.
+            static constexpr VkDeviceSize kDeferredTextureBytes = 32u * 1024u * 1024u;
+            std::array<std::shared_ptr<Texture>, 64> m_deferredTextures;
+            size_t m_deferredTextureHead = 0, m_deferredTextureCount = 0;
+            VkDeviceSize m_deferredTextureBytes = 0;
+            bool m_deferTextureRelease = false;
             std::unordered_map<uint64_t, std::shared_ptr<Texture>> m_textures;
             std::shared_ptr<Texture> m_white;
             std::vector<TextureUpload> m_uploads;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+            std::vector<VkImageMemoryBarrier> m_uploadBarriers;
+            bool m_batchUploadBarriers = false;
+#endif
             // The guest prepares the next frame while the previous draw is on
             // the GPU. Keep replaced resources and staging pages until its fence.
             std::vector<TextureUpload> m_submittedUploads;
@@ -511,10 +635,21 @@ namespace native_renderer::detail
             std::unique_ptr<FullscreenTarget> m_backgroundSmall, m_dofSmall, m_dofHalf;
             std::array<std::unique_ptr<FullscreenTarget>, 4> m_glowSmall;
             std::vector<Draw> m_draws;
+            std::vector<const Draw *> m_drawOrder;
             std::vector<PreparedDraw> m_prepared;
             std::vector<AlphaGroup> m_alphaGroups;
             std::unique_ptr<AlphaProfile> m_alphaProfile;
             bool m_pairAlphaPhases = false, m_groupAlphaPhases = false;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+            bool m_cacheGeometryBindings = false;
+            bool m_alphaStrips = false;
+            bool m_bindVertexPages = false;
+            bool m_bucketDrawOrder = false;
+#else
+            static constexpr bool m_bindVertexPages = false;
+            static constexpr bool m_alphaStrips = false;
+            static constexpr bool m_bucketDrawOrder = false;
+#endif
             FrameOutput m_output;
             std::vector<uint8_t> m_readbackScratch;
             Fog m_fog{};
@@ -573,6 +708,8 @@ namespace native_renderer::detail
                 vkDestroyRenderPass(device, m_renderPass, nullptr);
             if (m_finished)
                 vkDestroyFence(device, m_finished, nullptr);
+            if (m_geometryTimestamps)
+                vkDestroyQueryPool(device, m_geometryTimestamps, nullptr);
             if (m_commandPool)
                 vkDestroyCommandPool(device, m_commandPool, nullptr);
         }
@@ -656,16 +793,62 @@ namespace native_renderer::detail
             if (m_sink && !m_sink->initialize(m_context, error))
                 return false;
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+            if (m_sink)
+            {
+                const char *defer = std::getenv("SOTC_VULKAN_DEFER_TEXTURE_RELEASE");
+                m_deferTextureRelease = defer && std::strcmp(defer, "1") == 0;
+                if (m_deferTextureRelease)
+                    std::fputs("[vulkan] bounded deferred texture release enabled\n", stderr);
+            }
+            if (const char *profileGpu = std::getenv("SOTC_VULKAN_GEOMETRY_TIMESTAMPS"); profileGpu && std::strcmp(profileGpu, "1") == 0)
+                initializeGeometryTimestamps();
+            if (const char *pages = std::getenv("SOTC_VULKAN_VERTEX_PAGES"); pages && std::strcmp(pages, "1") == 0)
+            {
+                m_bindVertexPages = true;
+                std::fputs("[vulkan] vertex page bindings enabled\n", stderr);
+            }
+            if (const char *cache = std::getenv("SOTC_VULKAN_CACHED_MESH_MEMORY"); cache && std::strcmp(cache, "1") == 0)
+            {
+                m_staticArena.preferCachedReads();
+                m_frameArena.preferCachedReads();
+                std::fputs("[vulkan] CPU-cached mesh memory preferred\n", stderr);
+            }
+            if (const char *reuse = std::getenv("SOTC_VULKAN_REUSE_PAGES"); reuse && std::strcmp(reuse, "1") == 0)
+            {
+                m_frameArena.keepRetiredPages();
+                m_uploadArena.keepRetiredPages();
+                std::fputs("[vulkan] transient buffer page reuse enabled\n", stderr);
+            }
             if (const char *cache = std::getenv("SOTC_VULKAN_TEXTURE_SET_CACHE");
                 cache && std::strcmp(cache, "1") == 0 && !initializePersistentTextureSets())
             {
                 error = m_error;
                 return false;
             }
+            if (const char *cache = std::getenv("SOTC_VULKAN_BIND_CACHE"); cache && std::strcmp(cache, "1") == 0)
+            {
+                m_cacheGeometryBindings = true;
+                std::fputs("[vulkan] geometry binding cache enabled\n", stderr);
+            }
+            if (const char *order = std::getenv("SOTC_VULKAN_DRAW_ORDER"); order && std::strcmp(order, "1") == 0)
+            {
+                m_bucketDrawOrder = true;
+                std::fputs("[vulkan] stable draw buckets enabled\n", stderr);
+            }
+            if (const char *batch = std::getenv("SOTC_VULKAN_UPLOAD_BATCH"); batch && std::strcmp(batch, "1") == 0)
+            {
+                m_batchUploadBarriers = true;
+                std::fputs("[vulkan] batched texture uploads enabled\n", stderr);
+            }
             if (const char *group = std::getenv("SOTC_VULKAN_ALPHA_GROUPS"); group && std::strcmp(group, "1") == 0)
             {
                 m_groupAlphaPhases = true;
                 std::fputs("[vulkan] FB_ONLY disjoint alpha groups enabled\n", stderr);
+            }
+            if (const char *strips = std::getenv("SOTC_VULKAN_ALPHA_STRIPS"); strips && std::strcmp(strips, "1") == 0)
+            {
+                m_alphaStrips = m_groupAlphaPhases = true;
+                std::fputs("[vulkan] FB_ONLY strip boundary detection enabled\n", stderr);
             }
             if (const char *pair = std::getenv("SOTC_VULKAN_ALPHA_PAIR"); pair && std::strcmp(pair, "1") == 0)
                 m_pairAlphaPhases = true;
@@ -674,12 +857,36 @@ namespace native_renderer::detail
             {
                 std::fputs("[vulkan] FB_ONLY alpha phase pairing enabled\n", stderr);
             }
-            if (const char *profile = std::getenv("SOTC_VULKAN_ALPHA_PROFILE"); profile && std::strcmp(profile, "1") == 0)
+            const char *profile = std::getenv("SOTC_VULKAN_ALPHA_PROFILE");
+            const char *productionProfile = std::getenv("SOTC_VULKAN_PRODUCTION_PROFILE");
+            const char *drawPrepProfile = std::getenv("SOTC_VULKAN_DRAW_PREP_PROFILE");
+            const bool probePrimitives = profile && std::strcmp(profile, "1") == 0;
+            const bool timeProduction = productionProfile && std::strcmp(productionProfile, "1") == 0;
+            const bool sampleDrawPrep = drawPrepProfile && std::strcmp(drawPrepProfile, "1") == 0;
+#if defined(_WIN32)
+            const char *cpuProfile = std::getenv("SOTC_VULKAN_CPU_CYCLES");
+            const bool sampleCpuCycles = cpuProfile && std::strcmp(cpuProfile, "1") == 0;
+#else
+            constexpr bool sampleCpuCycles = false;
+#endif
+            if (probePrimitives || timeProduction || sampleDrawPrep || sampleCpuCycles)
             {
                 m_alphaProfile = std::make_unique<AlphaProfile>();
-                std::fputs("[vulkan-alpha] counters=logical_mixed_draws,logical_mixed_triangles,recorded_draw_instances,"
-                           "recorded_depth_only_calls,predicted_pass_runs,predicted_fail_runs,predicted_mixed_triangles,"
-                           "recorded_color_calls\n", stderr);
+                m_alphaProfile->probePrimitives = probePrimitives;
+                m_alphaProfile->sampleDrawPrep = sampleDrawPrep;
+                if (timeProduction)
+                    std::fputs("[vulkan] production stage profile enabled\n", stderr);
+                if (sampleDrawPrep)
+                    std::fputs("[vulkan] draw preparation sampling enabled\n", stderr);
+#if defined(_WIN32)
+                m_alphaProfile->sampleCpuCycles = sampleCpuCycles;
+                if (sampleCpuCycles)
+                    std::fputs("[vulkan] Windows render thread cycle profile enabled\n", stderr);
+#endif
+                if (probePrimitives)
+                    std::fputs("[vulkan-alpha] counters=logical_mixed_draws,logical_mixed_triangles,recorded_draw_instances,"
+                               "recorded_depth_only_calls,predicted_pass_runs,predicted_fail_runs,predicted_mixed_triangles,"
+                               "recorded_color_calls\n", stderr);
             }
 #endif
             std::fprintf(stderr, "[vulkan] geometry prototype on %s (%s)\n", m_context.deviceDescription().c_str(),
@@ -1051,9 +1258,9 @@ namespace native_renderer::detail
             const bool previousReady = m_history.previousView(extent) != VK_NULL_HANDLE;
 #if defined(PS2X_HAVE_VULKAN)
             const auto &options = vulkanTuning();
-            m_copyPlan = ScreenCopyPlan(previousReady, options.waterSource, options.hazeSource, options.effectDetail);
+            m_copyPlan.reset(previousReady, options.waterSource, options.hazeSource, options.effectDetail);
 #else
-            m_copyPlan = ScreenCopyPlan(previousReady, 0.0f, 0.0f, 0.0f);
+            m_copyPlan.reset(previousReady, 0.0f, 0.0f, 0.0f);
 #endif
             for (const auto &draw : m_draws)
                 m_copyPlan.add(draw.state);
@@ -1223,7 +1430,8 @@ namespace native_renderer::detail
             }
             vkUpdateDescriptorSets(m_context.device, static_cast<uint32_t>(std::size(writes)), writes, 0, nullptr);
 
-            return (!fogActive() && !dofActive() && !m_glow.enabled && !m_bloom.enabled && m_blurs.empty()) ||
+            return (!fogActive() && !dofActive() && !m_glow.enabled && !m_bloom.enabled &&
+                    m_softShadowOrder == 0 && m_blurs.empty()) ||
                 check(m_effects.beginFrame(), "reset fullscreen descriptors");
         }
 
@@ -1356,7 +1564,7 @@ namespace native_renderer::detail
             if (indexCount && std::any_of(indices, indices + indexCount, [&](uint32_t i) { return i >= count; }))
                 return false;
 
-            if (!check(arena.allocate(bytes, mesh.vertices), "allocate geometry vertex slice"))
+            if (!check(arena.allocate(bytes, mesh.vertices, m_bindVertexPages ? stride : 0), "allocate geometry vertex slice"))
                 return false;
             std::memcpy(mesh.vertices.storage->data + mesh.vertices.offset, vertices, static_cast<size_t>(bytes));
             mesh.vertices.storage->dirty = true;
@@ -1466,13 +1674,23 @@ namespace native_renderer::detail
         {
             if (m_deviceFailed)
                 return;
-            Mesh mesh;
-            if (count <= m_pendingVertices && indexCount <= m_pendingIndices &&
-                makeMesh(mesh, m_frameArena, m_vertexScratch.data(), count, m_indexScratch.data(), indexCount))
-                m_frameMeshes.insert_or_assign(id, std::move(mesh));
+            if (count <= m_pendingVertices && indexCount <= m_pendingIndices)
+                uploadFrameMesh(id, m_vertexScratch.data(), count, m_indexScratch.data(), indexCount);
             else
                 m_frameMeshes.erase(id);
             cancelFrameMesh();
+        }
+
+        void VulkanBackend::uploadFrameMesh(uint64_t id, const Vertex *vertices, uint32_t count,
+                                            const uint32_t *indices, uint32_t indexCount)
+        {
+            if (m_deviceFailed)
+                return;
+            Mesh mesh;
+            if (makeMesh(mesh, m_frameArena, vertices, count, indices, indexCount))
+                m_frameMeshes.insert_or_assign(id, std::move(mesh));
+            else
+                m_frameMeshes.erase(id);
         }
 
         bool VulkanBackend::queueTexture(std::shared_ptr<Texture> texture, VkExtent2D extent, const uint8_t *pixels, uint32_t levels)
@@ -1486,6 +1704,7 @@ namespace native_renderer::detail
 
             TextureUpload upload;
             upload.texture = std::move(texture);
+            upload.regions.reserve(levels);
             VkDeviceSize bytes = 0;
             for (uint32_t level = 0, w = extent.width, h = extent.height; level < levels; ++level)
             {
@@ -1498,17 +1717,49 @@ namespace native_renderer::detail
                 w = std::max(w / 2u, 1u);
                 h = std::max(h / 2u, 1u);
             }
-            if (bytes > std::numeric_limits<size_t>::max() ||
-                !check(upload.texture->create(extent, kColorFormat, levels, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                                              VK_IMAGE_ASPECT_COLOR_BIT), "create geometry texture") ||
-                !check(m_uploadArena.allocate(bytes, upload.source), "allocate geometry texture staging slice"))
+            if (bytes > std::numeric_limits<size_t>::max())
+                return false;
+
+            auto *timing = m_alphaProfile ? &m_alphaProfile->textureUploads : nullptr;
+            if (timing)
+            {
+                if (timing->count++ == 0)
+                {
+                    timing->firstUs = ps2_stats::nowUs();
+                    timing->vblank = ps2_stats::vblanks.load(std::memory_order_relaxed);
+                    timing->vif1 = ps2_stats::vif1Chains.load(std::memory_order_relaxed);
+                }
+                timing->bytes += bytes;
+            }
+            const uint64_t imageStart = timing ? ps2_stats::nowUs() : 0;
+            const auto imageResult = upload.texture->create(extent, kColorFormat, levels,
+                                                          VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                                          VK_IMAGE_ASPECT_COLOR_BIT);
+            if (timing)
+                timing->imageUs += ps2_stats::nowUs() - imageStart;
+            if (!check(imageResult, "create geometry texture"))
+                return false;
+
+            const uint64_t stagingStart = timing ? ps2_stats::nowUs() : 0;
+            const auto stagingResult = m_uploadArena.allocate(bytes, upload.source);
+            if (timing)
+                timing->stagingUs += ps2_stats::nowUs() - stagingStart;
+            if (!check(stagingResult, "allocate geometry texture staging slice"))
                 return false;
             for (auto &region : upload.regions)
                 region.bufferOffset += upload.source.offset;
+
+            const uint64_t copyStart = timing ? ps2_stats::nowUs() : 0;
             std::memcpy(upload.source.storage->data + upload.source.offset, pixels, static_cast<size_t>(bytes));
             upload.source.storage->dirty = true;
             const size_t baseBytes = static_cast<size_t>(extent.width) * extent.height * 4u;
+            const uint64_t alphaStart = timing ? ps2_stats::nowUs() : 0;
             upload.texture->alpha = textureAlphaRanges(pixels, baseBytes, static_cast<size_t>(bytes));
+            if (timing)
+            {
+                timing->copyUs += alphaStart - copyStart;
+                timing->alphaUs += ps2_stats::nowUs() - alphaStart;
+            }
             upload.texture->used = m_frame;
             m_uploads.push_back(std::move(upload));
             return true;
@@ -1530,9 +1781,7 @@ namespace native_renderer::detail
 
         void VulkanBackend::recordUploads()
         {
-            for (const auto &upload : m_uploads)
-            {
-                const auto &texture = *upload.texture;
+            const auto transferBarrier = [](const Texture &texture) {
                 VkImageMemoryBarrier barrier{};
                 barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
                 barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -1542,14 +1791,47 @@ namespace native_renderer::detail
                 barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 barrier.image = texture.image;
                 barrier.subresourceRange = texture.range;
-                vkCmdPipelineBarrier(m_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
-                                     0, nullptr, 0, nullptr, 1, &barrier);
-                vkCmdCopyBufferToImage(m_cmd, upload.source.storage->buffer, texture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                return barrier;
+            };
+            const auto copy = [this](const TextureUpload &upload) {
+                vkCmdCopyBufferToImage(m_cmd, upload.source.storage->buffer, upload.texture->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                        static_cast<uint32_t>(upload.regions.size()), upload.regions.data());
+            };
+            const auto prepareShaderRead = [](VkImageMemoryBarrier &barrier) {
                 barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
                 barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
                 barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            };
+
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+            if (m_batchUploadBarriers && m_uploads.size() > 1)
+            {
+                // Each upload owns a distinct image, including replacements of the same texture ID.
+                m_uploadBarriers.clear();
+                m_uploadBarriers.reserve(m_uploads.size());
+                for (const auto &upload : m_uploads)
+                    m_uploadBarriers.push_back(transferBarrier(*upload.texture));
+                const auto barrierCount = static_cast<uint32_t>(m_uploadBarriers.size());
+                vkCmdPipelineBarrier(m_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                                     0, nullptr, 0, nullptr, barrierCount, m_uploadBarriers.data());
+                for (const auto &upload : m_uploads)
+                    copy(upload);
+                for (auto &barrier : m_uploadBarriers)
+                    prepareShaderRead(barrier);
+                vkCmdPipelineBarrier(m_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                                     0, nullptr, 0, nullptr, barrierCount, m_uploadBarriers.data());
+                return;
+            }
+#endif
+
+            for (const auto &upload : m_uploads)
+            {
+                auto barrier = transferBarrier(*upload.texture);
+                vkCmdPipelineBarrier(m_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                                     0, nullptr, 0, nullptr, 1, &barrier);
+                copy(upload);
+                prepareShaderRead(barrier);
                 vkCmdPipelineBarrier(m_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
                                      0, nullptr, 0, nullptr, 1, &barrier);
             }
@@ -1559,11 +1841,28 @@ namespace native_renderer::detail
         {
             if (!clip || m_deviceFailed)
                 return;
-            auto &draw = m_draws.emplace_back();
-            draw.mesh = id;
-            std::copy_n(clip, 16, draw.clip);
-            draw.state = state;
+            m_draws.emplace_back(id, clip, state);
         }
+
+#if defined(SOTC_DESKTOP_VULKAN_WORKER)
+        void VulkanBackend::endFrameWithDraws(std::vector<Draw> &draws, uint32_t width, uint32_t height)
+        {
+            // Draws are CPU input only. Even if recording throws, give the
+            // allocation back to its frame and drop pointers into that storage.
+            struct ReturnDraws
+            {
+                VulkanBackend &backend;
+                std::vector<Draw> &draws;
+                ~ReturnDraws()
+                {
+                    backend.m_drawOrder.clear();
+                    backend.m_draws.swap(draws);
+                }
+            } restore{*this, draws};
+            m_draws.swap(draws);
+            endFrame(width, height);
+        }
+#endif
 
         bool VulkanBackend::skipEffectDraw(const DrawState &state)
         {
@@ -1660,13 +1959,17 @@ namespace native_renderer::detail
         void VulkanBackend::writeUniform(const Draw &draw, uint32_t offset, uint32_t textureMode, uint32_t alphaMode, uint32_t paletteOffset)
         {
             const auto &state = draw.state;
-            GeometryUniforms uniforms{};
-            std::copy_n(draw.clip, 16, uniforms.clip);
+            auto *destination = m_uniforms->data + offset;
+            std::memcpy(destination + offsetof(GeometryUniforms, clip), draw.clip, sizeof(draw.clip));
+            // Only lit and Fresnel vertices read the light matrices. Shadow vertices use clip alone.
             if (state.lit || state.fresnel)
-            {
-                std::copy_n(state.light, 16, uniforms.directions);
-                std::copy_n(state.light + 16, 16, uniforms.colours);
-            }
+                std::memcpy(destination + offsetof(GeometryUniforms, directions), state.light, sizeof(state.light));
+
+            // Stage only the remaining fields, including reserved bytes, for a contiguous mapped write.
+            constexpr size_t tail = offsetof(GeometryUniforms, material);
+            GeometryUniforms uniforms;
+            auto *fields = reinterpret_cast<uint8_t *>(&uniforms) + tail;
+            std::memset(fields, 0, sizeof(uniforms) - tail);
             uniforms.material[0] = state.opacity;
             uniforms.material[1] = state.uvOffset[0];
             uniforms.material[2] = state.uvOffset[1];
@@ -1676,14 +1979,17 @@ namespace native_renderer::detail
             uniforms.texture[1] = state.lodScale;
             uniforms.texture[2] = std::max(0.0f, state.maxLod);
             uniforms.texture[3] = m_fog.scale;
-            for (uint32_t channel = 0; channel < 3; ++channel)
-                uniforms.debug[channel] = static_cast<float>((state.debugColour >> (channel * 8)) & 0xffu) / 255.0f;
-            uniforms.debug[3] = state.debugColour ? 1.0f : 0.0f;
             if (textureMode == kTextureReflection || textureMode == kTextureRefraction)
             {
                 std::copy_n(state.reflectionTint, 4, uniforms.debug);
                 if (textureMode == kTextureReflection)
                     std::copy_n(state.mirrorRipple, 2, uniforms.texture);
+            }
+            else if (state.debugColour)
+            {
+                for (uint32_t channel = 0; channel < 3; ++channel)
+                    uniforms.debug[channel] = static_cast<float>((state.debugColour >> (channel * 8)) & 0xffu) / 255.0f;
+                uniforms.debug[3] = 1.0f;
             }
             uniforms.state[0] = textureMode;
             uniforms.state[1] = state.fresnel ? kLightFresnel : (state.lit ? kLightDiffuse : kLightNone);
@@ -1700,7 +2006,7 @@ namespace native_renderer::detail
                 uniforms.depthFog[2] = static_cast<float>(m_fog.steps);
                 uniforms.depthFog[3] = 1.0f;
             }
-            std::memcpy(m_uniforms->data + offset, &uniforms, sizeof(uniforms));
+            std::memcpy(destination + tail, fields, sizeof(uniforms) - tail);
             m_uniforms->dirty = true;
         }
 
@@ -1708,16 +2014,62 @@ namespace native_renderer::detail
         {
             if (m_draws.empty())
                 return true;
+            auto *prep = m_alphaProfile && m_alphaProfile->sampleDrawPrep && m_frame % 4u == 0 ? &m_alphaProfile->drawPrep : nullptr;
+            const uint64_t setupStart = prep ? ps2_stats::nowUs() : 0;
             if (!ensureUniformStorage(m_draws.size()) ||
                 (!m_persistentTextureSets && !ensureTexturePool(m_draws.size())) || !uploadSkinPalettes())
                 return false;
-            std::stable_sort(m_draws.begin(), m_draws.end(), [](const Draw &left, const Draw &right) { return left.state.order < right.state.order; });
+            const uint64_t sortStart = m_alphaProfile ? ps2_stats::nowUs() : 0;
+            if (prep)
+            {
+                prep->samples = 1;
+                prep->setupUs = sortStart - setupStart;
+                prep->draws = m_draws.size();
+            }
+            if (m_bucketDrawOrder)
+            {
+                constexpr uint32_t layerCount = 64;
+                std::array<size_t, layerCount + 1> next{};
+                for (const auto &draw : m_draws)
+                    ++next[std::min(draw.state.order, layerCount)];
+
+                // Prefix sums give each layer its own range. Fill each range in submission order.
+                size_t first = 0;
+                for (auto &bucket : next)
+                {
+                    const size_t count = bucket;
+                    bucket = first;
+                    first += count;
+                }
+                m_drawOrder.resize(m_draws.size());
+                const size_t overflow = next.back();
+                for (const auto &draw : m_draws)
+                    m_drawOrder[next[std::min(draw.state.order, layerCount)]++] = &draw;
+                if (m_drawOrder.size() - overflow > 1)
+                {
+                    std::stable_sort(m_drawOrder.begin() + overflow, m_drawOrder.end(), [](const Draw *left, const Draw *right) {
+                        return left->state.order < right->state.order;
+                    });
+                }
+            }
+            else
+            {
+                std::stable_sort(m_draws.begin(), m_draws.end(), [](const Draw &left, const Draw &right) {
+                    return left.state.order < right.state.order;
+                });
+            }
+            if (m_alphaProfile)
+                m_alphaProfile->sortUs = ps2_stats::nowUs() - sortStart;
             m_prepared.reserve(m_draws.size());
             const VkImageView previous = m_history.previousView(m_target->extent);
             std::array<VkDescriptorSet, kTexturePrevious + 1> effectSets{};
+            const bool hasFrameMeshes = !m_frameMeshes.empty();
+            uint64_t lastTextureId = 0;
+            Texture *lastTexture = nullptr;
             uint32_t offset = 0;
-            for (const auto &draw : m_draws)
+            for (size_t i = 0; i < m_draws.size(); ++i)
             {
+                const auto &draw = m_bucketDrawOrder ? *m_drawOrder[i] : m_draws[i];
                 const auto &state = draw.state;
                 if (skipEffectDraw(state))
                     continue;
@@ -1754,13 +2106,19 @@ namespace native_renderer::detail
                 const bool sceneTexture = textureMode >= kTextureReflection;
                 if (sceneTexture && !effectView)
                     continue;
-                auto frameMesh = m_frameMeshes.find(draw.mesh);
-                auto keptMesh = m_meshes.find(draw.mesh);
-                Mesh *mesh = frameMesh != m_frameMeshes.end() ? &frameMesh->second : (keptMesh != m_meshes.end() ? &keptMesh->second : nullptr);
-                if (!mesh)
+                const auto frameMesh = hasFrameMeshes ? m_frameMeshes.find(draw.mesh) : m_frameMeshes.end();
+                Mesh *mesh;
+                if (frameMesh != m_frameMeshes.end())
+                    mesh = &frameMesh->second;
+                else
                 {
-                    diagnose(Diagnostic::MissingMesh, "draw references a missing mesh; skipped");
-                    continue;
+                    const auto keptMesh = m_meshes.find(draw.mesh);
+                    if (keptMesh == m_meshes.end())
+                    {
+                        diagnose(Diagnostic::MissingMesh, "draw references a missing mesh; skipped");
+                        continue;
+                    }
+                    mesh = &keptMesh->second;
                 }
                 uint32_t paletteOffset = 0;
                 if (mesh->skinned || state.skinPalette || state.skinPaletteCount)
@@ -1790,15 +2148,21 @@ namespace native_renderer::detail
                     Texture *texture = m_white.get();
                     if (state.texture)
                     {
-                        const auto found = m_textures.find(state.texture);
-                        if (found == m_textures.end())
+                        // Texture uploads and eviction happen outside this loop.
+                        if (state.texture != lastTextureId)
+                        {
+                            const auto found = m_textures.find(state.texture);
+                            lastTextureId = state.texture;
+                            lastTexture = found != m_textures.end() ? found->second.get() : nullptr;
+                        }
+                        if (!lastTexture)
                         {
                             diagnose(Diagnostic::MissingTexture, "draw references a missing texture; using vertex colors");
                             textureMode = kTextureNone;
                         }
                         else
                         {
-                            texture = found->second.get();
+                            texture = lastTexture;
                             texels = texture->alpha.forMaxLod(std::max(0.0f, state.maxLod));
                         }
                     }
@@ -1807,8 +2171,9 @@ namespace native_renderer::detail
                         return false;
                 }
                 mesh->used = m_frame;
-                if (!check(mesh->vertices.storage->flush(), "flush geometry vertices") ||
-                    (mesh->indices.storage && !check(mesh->indices.storage->flush(), "flush geometry indices")))
+                if ((mesh->vertices.storage->dirty && !check(mesh->vertices.storage->flush(), "flush geometry vertices")) ||
+                    (mesh->indices.storage && mesh->indices.storage->dirty &&
+                     !check(mesh->indices.storage->flush(), "flush geometry indices")))
                     return false;
 
                 const auto blend = static_cast<size_t>(state.blend) < m_pipelines.size() ? state.blend : Blend::Normal;
@@ -1833,7 +2198,7 @@ namespace native_renderer::detail
                 {
                     const bool overwritesColor = blend == Blend::Opaque || (blend == Blend::Normal && state.alphaReference >= 128);
                     alphaDepth = overwritesColor && mesh->count > 3 ? AlphaDepth::Prepass : AlphaDepth::PerPrimitive;
-                    if (m_alphaProfile && alphaDepth == AlphaDepth::PerPrimitive)
+                    if (m_alphaProfile && m_alphaProfile->probePrimitives && alphaDepth == AlphaDepth::PerPrimitive)
                         m_alphaProfile->probes.push_back({mesh, texels, state.opacity, state.alphaReference});
                 }
                 const Depth depth = writeDepth && alphaTest == FramebufferAlphaTest::AllPass
@@ -1854,34 +2219,136 @@ namespace native_renderer::detail
                     const auto *vertices = mesh->vertices.storage->data + mesh->vertices.offset;
                     const auto *indices = mesh->indices.storage ? mesh->indices.storage->data + mesh->indices.offset : nullptr;
                     const auto extent = m_target->extent;
-                    prepared.alphaDrawsSaved = appendDisjointAlphaGroups(vertices, indices, mesh->count / 3u, draw.clip,
-                                                                         extent.width, extent.height, m_alphaGroups);
+                    const uint64_t groupStart = prep ? ps2_stats::nowUs() : 0;
+                    prepared.alphaDrawsSaved = m_alphaStrips && !indices
+                        ? appendStripAlphaGroups(vertices, mesh->count / 3u, draw.clip, extent.width, extent.height, m_alphaGroups)
+                        : appendDisjointAlphaGroups(vertices, indices, mesh->count / 3u, draw.clip,
+                                                    extent.width, extent.height, m_alphaGroups);
+                    if (prep)
+                    {
+                        prep->groupUs += ps2_stats::nowUs() - groupStart;
+                        ++prep->groupCalls;
+                        prep->cachedGroupCalls += mesh->vertices.storage->hostCached &&
+                            (!mesh->indices.storage || mesh->indices.storage->hostCached);
+                        prep->triangles += mesh->count / 3u;
+                    }
                     prepared.alphaGroupCount = m_alphaGroups.size() - prepared.alphaGroupFirst;
                 }
+                const uint64_t uniformStart = prep ? ps2_stats::nowUs() : 0;
                 writeUniform(draw, offset, textureMode, conditionalAlpha ? kAlphaFramebufferOnly : kAlphaCutout, paletteOffset);
+                if (prep)
+                    prep->uniformUs += ps2_stats::nowUs() - uniformStart;
                 offset += static_cast<uint32_t>(m_uniformStride);
                 m_prepared.push_back(prepared);
             }
             return check(m_uniforms->flush(), "flush geometry uniforms");
         }
 
-        void VulkanBackend::drawPrepared(const PreparedDraw &draw, bool useBackground)
+        void VulkanBackend::drawPrepared(const PreparedDraw &draw, bool useBackground, GeometryBindings &bindings)
         {
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+            const bool cache = m_cacheGeometryBindings;
+#else
+            constexpr bool cache = false;
+#endif
+            auto *profile = m_alphaProfile.get();
             const auto &mesh = *draw.mesh;
             const auto depthOnly = mesh.skinned ? m_skinnedDepthPipeline : m_depthPipeline;
-            vkCmdBindVertexBuffers(m_cmd, 0, 1, &mesh.vertices.storage->buffer, &mesh.vertices.offset);
-            if (mesh.indices.storage)
-                vkCmdBindIndexBuffer(m_cmd, mesh.indices.storage->buffer, mesh.indices.offset, VK_INDEX_TYPE_UINT32);
+            const VkBuffer vertex = mesh.vertices.storage->buffer;
+            auto vertexOffset = mesh.vertices.offset;
+            uint32_t firstVertex = 0;
+            if (m_bindVertexPages)
+            {
+                // makeMesh aligns each slice to its pipeline stride. Indexed
+                // draws take a signed base vertex, including alpha replays.
+                const auto base = mesh.skinned ? vertexOffset / sizeof(SkinVertex) : vertexOffset / sizeof(Vertex);
+                if (base + mesh.vertexCount <= std::numeric_limits<int32_t>::max())
+                {
+                    firstVertex = static_cast<uint32_t>(base);
+                    vertexOffset = 0;
+                }
+            }
+            const bool cacheVertex = cache || m_bindVertexPages;
+            if (cacheVertex && bindings.vertex == vertex && bindings.vertexOffset == vertexOffset)
+            {
+                if (profile)
+                    ++profile->vertexBindsSkipped;
+            }
+            else
+            {
+                vkCmdBindVertexBuffers(m_cmd, 0, 1, &vertex, &vertexOffset);
+                if (cacheVertex)
+                {
+                    bindings.vertex = vertex;
+                    bindings.vertexOffset = vertexOffset;
+                }
+            }
+
+            uint32_t firstIndex = 0;
+            const bool indexed = bool(mesh.indices.storage);
+            if (indexed)
+            {
+                const VkBuffer index = mesh.indices.storage->buffer;
+                auto offset = mesh.indices.offset;
+                if (cache)
+                {
+                    // HostArena aligns every slice to at least four bytes.
+                    // Move the slice offset into the draw to share the page binding.
+                    const auto base = offset / sizeof(uint32_t);
+                    if (base + mesh.count <= std::numeric_limits<uint32_t>::max())
+                    {
+                        firstIndex = static_cast<uint32_t>(base);
+                        offset = 0;
+                    }
+                }
+                if (cache && bindings.index == index && bindings.indexOffset == offset)
+                {
+                    if (profile)
+                        ++profile->indexBindsSkipped;
+                }
+                else
+                {
+                    vkCmdBindIndexBuffer(m_cmd, index, offset, VK_INDEX_TYPE_UINT32);
+                    if (cache)
+                    {
+                        bindings.index = index;
+                        bindings.indexOffset = offset;
+                    }
+                }
+            }
 
             // The depth-only fragment specialization uses the same draw uniforms and layout.
-            const VkDescriptorSet sets[] = {draw.texture, m_uniformSets[useBackground ? 1 : 0]};
-            vkCmdBindDescriptorSets(m_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipelineLayout, 0, 2, sets, 1, &draw.uniformOffset);
+            const auto uniforms = m_uniformSets[useBackground ? 1 : 0];
+            if (cache && bindings.texture == draw.texture)
+            {
+                // All geometry pipelines use this layout, so updating set 1 preserves set 0.
+                vkCmdBindDescriptorSets(m_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipelineLayout, 1, 1, &uniforms, 1, &draw.uniformOffset);
+                if (profile)
+                    ++profile->textureRebindsSkipped;
+            }
+            else
+            {
+                const VkDescriptorSet sets[] = {draw.texture, uniforms};
+                vkCmdBindDescriptorSets(m_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipelineLayout, 0, 2, sets, 1, &draw.uniformOffset);
+                if (cache)
+                    bindings.texture = draw.texture;
+            }
             const auto phase = [&](VkPipeline pipeline, uint32_t first, uint32_t count) {
-                vkCmdBindPipeline(m_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-                if (mesh.indices.storage)
-                    vkCmdDrawIndexed(m_cmd, count, 1, first, 0, 0);
+                if (cache && bindings.pipeline == pipeline)
+                {
+                    if (profile)
+                        ++profile->pipelineBindsSkipped;
+                }
                 else
-                    vkCmdDraw(m_cmd, count, 1, first, 0);
+                {
+                    vkCmdBindPipeline(m_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                    if (cache)
+                        bindings.pipeline = pipeline;
+                }
+                if (indexed)
+                    vkCmdDrawIndexed(m_cmd, count, 1, firstIndex + first, static_cast<int32_t>(firstVertex), 0);
+                else
+                    vkCmdDraw(m_cmd, count, 1, firstVertex + first, 0);
             };
             if (draw.alphaDepth != AlphaDepth::PerPrimitive)
             {
@@ -1898,13 +2365,13 @@ namespace native_renderer::detail
             const uint32_t triangles = mesh.count / 3u;
             const uint32_t groups = triangles - draw.alphaDrawsSaved;
             const bool pair = m_pairAlphaPhases && triangles > 1;
-            if (m_alphaProfile)
+            if (profile)
             {
-                auto &counts = m_alphaProfile->counters[mesh.skinned];
+                auto &counts = profile->counters[mesh.skinned];
                 ++counts.replayedDraws;
                 counts.depthOnlyCalls += pair ? (groups + 1u) / 2u : triangles;
                 counts.colorCalls += pair ? groups / 2u + 1u : triangles;
-                m_alphaProfile->alphaDrawsSaved += draw.alphaDrawsSaved;
+                profile->alphaDrawsSaved += draw.alphaDrawsSaved;
             }
             if (pair)
             {
@@ -1958,9 +2425,10 @@ namespace native_renderer::detail
         {
             auto &target = *m_reflection;
             beginGeometry(m_renderPass, target.framebuffer, target.extent, 1.0f, m_fog.colour);
+            GeometryBindings bindings;
             for (const auto &draw : m_prepared)
                 if (draw.reflectionSource)
-                    drawPrepared(draw, false);
+                    drawPrepared(draw, false, bindings);
             vkCmdEndRenderPass(m_cmd);
             transitionImage(m_cmd, target.color, kColorAttachment, kColorSample);
         }
@@ -1968,9 +2436,10 @@ namespace native_renderer::detail
         bool VulkanBackend::recordBackdrop()
         {
             beginGeometry(m_renderPass, m_backdrop->framebuffer, m_backdrop->extent, 1.0f);
+            GeometryBindings bindings;
             for (const auto &draw : m_prepared)
                 if (draw.background && !draw.reflectionSource)
-                    drawPrepared(draw, false);
+                    drawPrepared(draw, false, bindings);
             vkCmdEndRenderPass(m_cmd);
             transitionImage(m_cmd, m_backdrop->color, kColorAttachment, kColorSample);
             const auto &small = *m_backgroundSmall;
@@ -2069,11 +2538,12 @@ namespace native_renderer::detail
             const bool fog = fogActive();
             const auto extent = m_target->extent;
             beginGeometry(m_glowPass, m_target->glowFramebuffer, extent, 0.0f);
+            GeometryBindings bindings;
             auto layer = std::lower_bound(m_prepared.begin(), m_prepared.end(), m_glow.order,
                                           [](const PreparedDraw &draw, uint32_t order) { return draw.order < order; });
             for (; layer != m_prepared.end() && layer->order == m_glow.order; ++layer)
                 if (!layer->reflectionSource && (!fog || !layer->background))
-                    drawPrepared(*layer, fog);
+                    drawPrepared(*layer, fog, bindings);
             vkCmdEndRenderPass(m_cmd);
             transitionImage(m_cmd, *m_target->glow, kColorAttachment, kColorSample);
 
@@ -2191,12 +2661,15 @@ namespace native_renderer::detail
                     return true;
                 beginGeometry(loaded ? m_resumePass : m_renderPass, m_target->framebuffer, extent, 1.0f);
                 loaded = true;
+                GeometryBindings bindings;
                 const PreparedDraw *pendingShadow = nullptr;
                 const auto resolve = [&]() {
                     if (!pendingShadow)
                         return true;
                     const float strength = pendingShadow->shadowStrength;
                     pendingShadow = nullptr;
+                    // The fullscreen resolve replaces the geometry pipeline and descriptors.
+                    bindings = {};
                     return check(m_effects.resolveShadowStencil(m_cmd, m_white->view, false, strength),
                                  "composite hard shadows");
                 };
@@ -2211,7 +2684,7 @@ namespace native_renderer::detail
                         success = false;
                         break;
                     }
-                    drawPrepared(*next, fog);
+                    drawPrepared(*next, fog, bindings);
                     if (next->shadowVolume && m_softShadowOrder == 0)
                         pendingShadow = &*next;
                 }
@@ -2289,19 +2762,87 @@ namespace native_renderer::detail
             return true;
         }
 
+        void VulkanBackend::initializeGeometryTimestamps()
+        {
+            uint32_t count = 0;
+            vkGetPhysicalDeviceQueueFamilyProperties(m_context.physicalDevice, &count, nullptr);
+            std::vector<VkQueueFamilyProperties> families(count);
+            vkGetPhysicalDeviceQueueFamilyProperties(m_context.physicalDevice, &count, families.data());
+            if (m_context.graphicsQueueFamily >= count)
+                return;
+            const uint32_t bits = families[m_context.graphicsQueueFamily].timestampValidBits;
+            if (!bits || !(m_context.properties.limits.timestampPeriod > 0.0f))
+                return;
+
+            VkQueryPoolCreateInfo info{};
+            info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+            info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            info.queryCount = 2;
+            VkQueryPool pool = VK_NULL_HANDLE;
+            if (vkCreateQueryPool(m_context.device, &info, nullptr, &pool) != VK_SUCCESS)
+                return;
+            m_geometryTimestamps = pool;
+            m_timestampMask = bits >= 64 ? UINT64_MAX : (uint64_t{1} << bits) - 1;
+            std::fputs("[vulkan] geometry GPU timestamps enabled\n", stderr);
+        }
+
+        void VulkanBackend::reportGeometryTimestamps()
+        {
+            const uint64_t frame = std::exchange(m_timestampFrame, 0);
+            if (!frame)
+                return;
+            // The submission's existing fence has completed. Never wait for a
+            // query or read it on the frame production path before that fence.
+            std::array<uint64_t, 2> ticks{};
+            if (vkGetQueryPoolResults(m_context.device, m_geometryTimestamps, 0, 2, sizeof(ticks), ticks.data(),
+                                      sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+            {
+                const uint64_t elapsed = (ticks[1] - ticks[0]) & m_timestampMask;
+                const double durationUs = double(elapsed) * m_context.properties.limits.timestampPeriod / 1000.0;
+                std::fprintf(stderr, "[vulkan-gpu] frame=%llu geometry_us=%.3f\n",
+                             static_cast<unsigned long long>(frame), durationUs);
+            }
+        }
+
         bool VulkanBackend::submitCommands()
         {
             VkSubmitInfo submit{};
             submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
             submit.commandBufferCount = 1;
             submit.pCommandBuffers = &m_cmd;
-            if (!check(vkEndCommandBuffer(m_cmd), "finish geometry commands") ||
-                !check(vkResetFences(m_context.device, 1, &m_finished), "reset geometry fence"))
+            auto *profile = m_alphaProfile.get();
+            const uint64_t endStart = profile ? ps2_stats::nowUs() : 0;
+            const bool finalized = check(vkEndCommandBuffer(m_cmd), "finish geometry commands") &&
+                check(vkResetFences(m_context.device, 1, &m_finished), "reset geometry fence");
+            if (profile)
+                profile->submitEndResetUs = ps2_stats::nowUs() - endStart;
+            if (!finalized)
                 return false;
+
+            const uint64_t waitStart = profile ? ps2_stats::nowUs() : 0;
+            uint64_t driverStart = 0, driverEnd = 0;
             VkResult result;
             {
                 const std::lock_guard lock(m_context.queueMutex);
+#if defined(_WIN32)
+                const uint64_t startCycles = profile ? profile->threadCycles() : 0;
+#endif
+                if (profile)
+                    driverStart = ps2_stats::nowUs();
                 result = vkQueueSubmit(m_context.graphicsQueue, 1, &submit, m_finished);
+                if (profile)
+                {
+                    driverEnd = ps2_stats::nowUs();
+#if defined(_WIN32)
+                    profile->submitCycles = profile->elapsedCycles(startCycles);
+#endif
+                }
+            }
+            if (profile)
+            {
+                profile->submitQueueWaitUs = driverStart - waitStart;
+                profile->submitDriverUs = driverEnd - driverStart;
+                profile->submitDriverBeginUs = driverStart;
             }
             if (!check(result, "submit geometry work"))
                 return false;
@@ -2325,11 +2866,16 @@ namespace native_renderer::detail
                 return false;
             }
             m_geometryInFlight = false;
+            if (m_timestampFrame)
+                reportGeometryTimestamps();
             if (std::exchange(m_commitHistory, false))
                 m_history.commitPrevious(m_commitBloom, m_commitGsBloom);
             m_submittedUploads.clear();
             m_submittedFrameMeshes.clear();
             m_replacedMeshes.clear();
+            if (m_deferTextureRelease)
+                for (auto &texture : m_replacedTextures)
+                    deferTextureRelease(texture);
             m_replacedTextures.clear();
             return true;
         }
@@ -2349,6 +2895,7 @@ namespace native_renderer::detail
 
         void VulkanBackend::clearRecording()
         {
+            m_drawOrder.clear();
             m_draws.clear();
             m_prepared.clear();
             m_alphaGroups.clear();
@@ -2386,22 +2933,31 @@ namespace native_renderer::detail
             const bool held = std::exchange(m_hold, false) || m_skipNext;
             m_skipNext = false;
             const uint64_t prepareStart = profile ? ps2_stats::nowUs() : 0;
+            if (profile)
+                profile->retireUs = prepareStart - profile->time;
             const bool drawReady = !held && width && height && createTarget({width, height}) &&
                 prepareEffects() && prepareScreenEffects();
             const uint64_t prepareDrawsStart = profile && drawReady ? ps2_stats::nowUs() : 0;
             const bool render = drawReady && prepareDraws();
+            const uint64_t prepareEnd = profile ? ps2_stats::nowUs() : 0;
             if (profile)
             {
-                const uint64_t done = ps2_stats::nowUs();
-                profile->prepareUs = done - prepareStart;
+                profile->prepareUs = prepareEnd - prepareStart;
                 if (drawReady)
-                    profile->prepareDrawsUs = done - prepareDrawsStart;
+                    profile->prepareDrawsUs = prepareEnd - prepareDrawsStart;
             }
             if (m_sink)
                 evictUnused();
+            const uint64_t flushStart = profile ? ps2_stats::nowUs() : 0;
             const bool uploadsReady = !m_deviceFailed && std::all_of(m_uploads.begin(), m_uploads.end(), [this](const auto &upload) {
                 return check(upload.source.storage->flush(), "flush geometry texture staging");
             });
+            const uint64_t flushEnd = profile ? ps2_stats::nowUs() : 0;
+            if (profile)
+            {
+                profile->evictUs = flushStart - prepareEnd;
+                profile->stagingFlushUs = flushEnd - flushStart;
+            }
             bool submitted = false;
             if (!m_deviceFailed && uploadsReady && (render || !m_uploads.empty()) &&
                 check(vkResetCommandPool(m_context.device, m_commandPool, 0), "reset geometry command pool"))
@@ -2411,19 +2967,41 @@ namespace native_renderer::detail
                 begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
                 if (check(vkBeginCommandBuffer(m_cmd, &begin), "start geometry commands"))
                 {
+#if defined(_WIN32)
+                    const uint64_t startCycles = profile ? profile->threadCycles() : 0;
+#endif
                     const uint64_t recordStart = profile ? ps2_stats::nowUs() : 0;
+                    if (profile)
+                        profile->recordSetupUs = recordStart - flushEnd;
+                    const bool timestamp = render && m_geometryTimestamps;
+                    if (timestamp)
+                    {
+                        vkCmdResetQueryPool(m_cmd, m_geometryTimestamps, 0, 2);
+                        vkCmdWriteTimestamp(m_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_geometryTimestamps, 0);
+                    }
                     recordUploads();
                     const bool recorded = !render || recordFrame();
-                    const uint64_t submitStart = profile ? ps2_stats::nowUs() : 0;
+                    if (timestamp && recorded)
+                        vkCmdWriteTimestamp(m_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_geometryTimestamps, 1);
+                    const uint64_t recordEnd = profile ? ps2_stats::nowUs() : 0;
+#if defined(_WIN32)
+                    if (profile)
+                        profile->recordCycles = profile->elapsedCycles(startCycles);
+                    const uint64_t submitStart = profile && profile->sampleCpuCycles ? ps2_stats::nowUs() : recordEnd;
+#else
+                    const uint64_t submitStart = recordEnd;
+#endif
                     submitted = recorded && submitCommands();
                     if (profile)
                     {
-                        profile->recordUs = submitStart - recordStart;
+                        profile->recordUs = recordEnd - recordStart;
                         if (recorded)
                             profile->submitUs = ps2_stats::nowUs() - submitStart;
                     }
                     if (submitted)
                     {
+                        if (timestamp)
+                            m_timestampFrame = m_frame;
                         m_commitHistory = render;
                         m_commitBloom = m_bloom.enabled;
                         m_commitGsBloom = m_bloomQuality.gs;
@@ -2436,7 +3014,7 @@ namespace native_renderer::detail
                                 // Presentation reads the image on the same
                                 // queue, after the geometry's transfer barrier.
                                 std::string error;
-                                if (!m_sink->present({m_target->color.image, m_target->extent, kColorFormat}, error))
+                                if (!m_sink->present({m_target->color.image, m_target->extent, kColorFormat, m_frame}, error))
                                 {
                                     std::fprintf(stderr, "[vulkan] geometry frame sink: %s\n", error.c_str());
                                     bool failed = !m_sink->flushPresentations();
@@ -2457,6 +3035,16 @@ namespace native_renderer::detail
                     }
                 }
             }
+            if (m_deferredTextureCount && !m_deviceFailed)
+            {
+                const uint64_t start = profile ? ps2_stats::nowUs() : 0;
+                releaseDeferredTextures(2);
+                if (profile)
+                {
+                    profile->releaseTexturesUs = ps2_stats::nowUs() - start;
+                    profile->pendingTextureBytes = m_deferredTextureBytes;
+                }
+            }
             if (profile)
                 profile->report(m_frame, submitted);
             // If the submission wait fails, keep command resources alive
@@ -2475,10 +3063,55 @@ namespace native_renderer::detail
             if (!cacheEvictionDue())
                 return;
             const uint64_t before = m_frame - kUnusedFrames;
-            for (auto it = m_meshes.begin(); it != m_meshes.end();)
-                it = it->second.used < before ? m_meshes.erase(it) : std::next(it);
-            for (auto it = m_textures.begin(); it != m_textures.end();)
-                it = it->second->used < before ? m_textures.erase(it) : std::next(it);
+            const auto sweep = [before](auto &cache, auto used, auto release) {
+                for (auto it = cache.begin(); it != cache.end();)
+                {
+                    if (used(it->second) < before)
+                    {
+                        release(it->second);
+                        it = cache.erase(it);
+                    }
+                    else
+                        ++it;
+                }
+            };
+            sweep(m_meshes, [](const Mesh &mesh) { return mesh.used; }, [this](const Mesh &) {
+                if (m_alphaProfile)
+                    ++m_alphaProfile->evictedMeshes;
+            });
+            sweep(m_textures, [](const auto &texture) { return texture->used; }, [this](auto &texture) {
+                if (m_deferTextureRelease)
+                    deferTextureRelease(texture);
+                if (m_alphaProfile)
+                    ++m_alphaProfile->evictedTextures;
+            });
+        }
+
+        void VulkanBackend::deferTextureRelease(std::shared_ptr<Texture> &texture)
+        {
+            const auto bytes = texture->allocationBytes();
+            if (m_deferredTextureCount == m_deferredTextures.size() || bytes > kDeferredTextureBytes - m_deferredTextureBytes)
+                return;
+            // Eligibility is checked only after retirement of the last GPU use.
+            // Keep descriptor slots available even while image destruction waits.
+            texture->releasePersistentSets();
+            const size_t tail = (m_deferredTextureHead + m_deferredTextureCount) % m_deferredTextures.size();
+            m_deferredTextures[tail] = std::move(texture);
+            ++m_deferredTextureCount;
+            m_deferredTextureBytes += bytes;
+        }
+
+        void VulkanBackend::releaseDeferredTextures(size_t limit)
+        {
+            const size_t count = std::min(limit, m_deferredTextureCount);
+            for (size_t i = 0; i < count; ++i)
+            {
+                auto &texture = m_deferredTextures[m_deferredTextureHead];
+                m_deferredTextureBytes -= texture->allocationBytes();
+                texture.reset();
+                m_deferredTextureHead = (m_deferredTextureHead + 1) % m_deferredTextures.size();
+            }
+            m_deferredTextureCount -= count;
         }
 
         void VulkanBackend::finishFrames()
@@ -2499,6 +3132,7 @@ namespace native_renderer::detail
             clearRecording();
             m_meshes.clear();
             m_textures.clear();
+            releaseDeferredTextures(m_deferredTextures.size());
             m_staticArena.reset();
             m_uploads.erase(std::remove_if(m_uploads.begin(), m_uploads.end(), [this](const auto &upload) {
                 return upload.texture != m_white;
@@ -2522,7 +3156,7 @@ namespace native_renderer::detail
             DesktopVulkanRenderWorker::Options workerOptions{
                 renderer->maxTextureDimension(),
                 [] { return tuning(); },
-                [renderer] { return renderer->cacheEvictionDue(); },
+                [renderer](uint32_t offset) { return renderer->cacheEvictionDue(offset); },
                 [](const FrameCounters &frame) {
                     auto &counters = frameCounters();
                     counters.renderUs += frame.renderUs;
@@ -2536,8 +3170,30 @@ namespace native_renderer::detail
                 [renderer] { return renderer->desktopWorkerFailed(); }
             };
 #if defined(_WIN32)
-            workerOptions.initializeThread = [] { ps2_load::setThreadSlot(ps2_load::kRender); };
+            workerOptions.initializeThread = [] {
+                ps2_load::setThreadSlot(ps2_load::kRender);
+                const char *priority = std::getenv("SOTC_VULKAN_WORKER_PRIORITY");
+                if (priority && std::strcmp(priority, "1") == 0 &&
+                    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL))
+                    std::fputs("[graphics] Vulkan worker above-normal priority enabled\n", stderr);
+            };
 #endif
+            workerOptions.uploadIndexedFrameMesh = [renderer](uint64_t id, const Vertex *vertices, uint32_t count,
+                                                              const uint32_t *indices, uint32_t indexCount) {
+                renderer->uploadFrameMesh(id, vertices, count, indices, indexCount);
+            };
+            const char *transfer = std::getenv("SOTC_VULKAN_DRAW_TRANSFER");
+            if (transfer && std::strcmp(transfer, "1") == 0)
+            {
+                workerOptions.endFrameWithDraws = [renderer](std::vector<Draw> &draws, uint32_t width, uint32_t height) {
+                    renderer->endFrameWithDraws(draws, width, height);
+                };
+                std::fputs("[graphics] Vulkan draw ownership transfer enabled\n", stderr);
+            }
+            const char *queue = std::getenv("SOTC_VULKAN_WORKER_QUEUE");
+            workerOptions.boundedQueue = queue && std::strcmp(queue, "1") == 0;
+            if (workerOptions.boundedQueue)
+                std::fputs("[graphics] Vulkan bounded render queue enabled\n", stderr);
             auto result = std::make_unique<DesktopVulkanRenderWorker>(std::move(backend), std::move(workerOptions));
             std::fputs("[graphics] Vulkan desktop render worker enabled\n", stderr);
             return result.release();

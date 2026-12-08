@@ -59,6 +59,11 @@ if(BUILD_TESTING)
     target_include_directories(sotc_vulkan_alpha_depth_ranges PRIVATE "${native}" "${runtime}/include")
     add_test(NAME vulkan_alpha_depth_ranges COMMAND sotc_vulkan_alpha_depth_ranges)
 
+    add_executable(sotc_vulkan_host_arena "${fixtures}/vulkan_host_arena.cpp")
+    target_link_libraries(sotc_vulkan_host_arena PRIVATE sotc_vulkan)
+    add_test(NAME vulkan_host_arena COMMAND sotc_vulkan_host_arena)
+    set_tests_properties(vulkan_host_arena PROPERTIES SKIP_RETURN_CODE 77)
+
     add_executable(sotc_vulkan_smoke "${fixtures}/vulkan_smoke.cpp")
     target_link_libraries(sotc_vulkan_smoke PRIVATE sotc_vulkan)
     add_test(NAME vulkan_geometry COMMAND sotc_vulkan_smoke)
@@ -70,6 +75,24 @@ if(BUILD_TESTING)
         set_tests_properties(vulkan_alpha_group_geometry PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "SOTC_VULKAN_ALPHA_GROUPS=1")
         add_test(NAME vulkan_texture_set_cache_geometry COMMAND sotc_vulkan_smoke)
         set_tests_properties(vulkan_texture_set_cache_geometry PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "SOTC_VULKAN_TEXTURE_SET_CACHE=1")
+        add_test(NAME vulkan_cached_bindings_geometry COMMAND sotc_vulkan_smoke)
+        set_tests_properties(vulkan_cached_bindings_geometry PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT
+            "SOTC_VULKAN_BIND_CACHE=1;SOTC_VULKAN_ALPHA_GROUPS=1;SOTC_VULKAN_TEXTURE_SET_CACHE=1;SOTC_VULKAN_DRAW_ORDER=1")
+        add_test(NAME vulkan_batched_upload_geometry COMMAND sotc_vulkan_smoke)
+        set_tests_properties(vulkan_batched_upload_geometry PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT
+            "SOTC_VULKAN_REUSE_PAGES=1;SOTC_VULKAN_UPLOAD_BATCH=1")
+        add_test(NAME vulkan_cached_mesh_geometry COMMAND sotc_vulkan_smoke)
+        set_tests_properties(vulkan_cached_mesh_geometry PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT
+            "SOTC_VULKAN_CACHED_MESH_MEMORY=1;SOTC_VULKAN_ALPHA_GROUPS=1;SOTC_VULKAN_DRAW_PREP_PROFILE=1")
+        add_test(NAME vulkan_vertex_page_geometry COMMAND sotc_vulkan_smoke)
+        set_tests_properties(vulkan_vertex_page_geometry PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT
+            "SOTC_VULKAN_VERTEX_PAGES=1;SOTC_VULKAN_ALPHA_GROUPS=1;SOTC_VULKAN_GEOMETRY_TIMESTAMPS=1")
+        add_test(NAME vulkan_vertex_page_cached_geometry COMMAND sotc_vulkan_smoke)
+        set_tests_properties(vulkan_vertex_page_cached_geometry PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT
+            "SOTC_VULKAN_VERTEX_PAGES=1;SOTC_VULKAN_BIND_CACHE=1;SOTC_VULKAN_ALPHA_GROUPS=1;SOTC_VULKAN_CACHED_MESH_MEMORY=1")
+        add_test(NAME vulkan_strip_alpha_geometry COMMAND sotc_vulkan_smoke)
+        set_tests_properties(vulkan_strip_alpha_geometry PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT
+            "SOTC_VULKAN_ALPHA_STRIPS=1;SOTC_VULKAN_VERTEX_PAGES=1;SOTC_VULKAN_CACHED_MESH_MEMORY=1")
     endif()
 
     add_test(NAME vulkan_legacy_bloom COMMAND sotc_vulkan_smoke)

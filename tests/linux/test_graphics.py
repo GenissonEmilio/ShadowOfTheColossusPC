@@ -129,6 +129,34 @@ class GraphicsTests(unittest.TestCase):
         self.assertNotIn("VK_LOADER_DRIVERS_SELECT", environment)
         probe.assert_called_once()
 
+    def test_explicit_vulkan_launch_uses_tuned_defaults_and_keeps_overrides(self):
+        disc = self.folder / "SCUS_974.72"
+        disc.touch()
+        self.library.state["disc"] = str(disc)
+        options = ("SOTC_VULKAN_RENDER_WORKER", "SOTC_VULKAN_ALPHA_GROUPS", "SOTC_VULKAN_TEXTURE_SET_CACHE")
+        with patch.dict(os.environ, {}, clear=True), patch("gpu.prefer_discrete_gpu"), patch("gpu.prefer_windows_gpu"), \
+             patch.object(self.library, "prepare_game", return_value=self.folder / "game"), patch("model.subprocess.Popen") as launch:
+            self.library.launch()
+            self.assertTrue(all(option not in launch.call_args.kwargs["env"] for option in options))
+            with patch.dict(os.environ, {"SOTC_GRAPHICS_API": "vulkan", options[0]: "0"}):
+                self.library.launch()
+            environment = launch.call_args.kwargs["env"]
+            self.assertEqual([environment[option] for option in options], ["0", "1", "1"])
+            self.assertEqual(environment["SOTC_SHADER"], "")
+            self.assertNotIn("SOTC_VULKAN_PACING", environment)
+            with patch.dict(os.environ, {"SOTC_GRAPHICS_API": "vulkan", "SOTC_VULKAN_ALPHA_PAIR": "0"}):
+                self.library.launch()
+            self.assertNotIn("SOTC_VULKAN_ALPHA_GROUPS", launch.call_args.kwargs["env"])
+            with patch.dict(os.environ, {"SOTC_GRAPHICS_API": "vulkan"}), patch("model.WINDOWS", True):
+                self.library.launch()
+                self.assertEqual(launch.call_args.kwargs["env"]["SOTC_VULKAN_DRAW_ORDER"], "1")
+                with patch.dict(os.environ, {"SOTC_VULKAN_DRAW_ORDER": "0"}):
+                    self.library.launch()
+                self.assertEqual(launch.call_args.kwargs["env"]["SOTC_VULKAN_DRAW_ORDER"], "0")
+            with patch.dict(os.environ, {"SOTC_GRAPHICS_API": "vulkan"}), patch("model.WINDOWS", False):
+                self.library.launch()
+            self.assertNotIn("SOTC_VULKAN_DRAW_ORDER", launch.call_args.kwargs["env"])
+
     def test_mesa_discrete_and_legacy_switcheroo_selection(self):
         environment = ["DRI_PRIME", "pci-0000_03_00_0"]
         for flags in ({"Discrete": True}, {}):

@@ -26,6 +26,7 @@ namespace native_renderer::vulkan
         VkRect2D destination{};
         // An empty destination fills the swapchain image or fits this aspect ratio.
         float aspectRatio = 0.0f;
+        uint64_t frameId = 0; // Optional producer ID for the presentation trace.
     };
 
     enum class PresentResult
@@ -43,12 +44,20 @@ namespace native_renderer::vulkan
         using Clock = std::chrono::steady_clock;
         using TimePoint = Clock::time_point;
 
+        explicit PresentPacer(bool recover = false) : recover_(recover) {}
+
         TimePoint deadline(TimePoint ready)
         {
-            if (!active_ || ready < lastReady_ || ready - lastReady_ >= framePeriod * 2)
+            if (!active_ || ready < lastReady_)
             {
                 next_ = ready + lead;
                 active_ = true;
+            }
+            else if (ready - lastReady_ >= framePeriod * 2)
+            {
+                // A stalled producer has already missed a full period. Optionally
+                // restart cadence at this image without adding the startup lead.
+                next_ = recover_ ? ready : ready + lead;
             }
             lastReady_ = ready;
             if (next_ < ready - lead)
@@ -67,6 +76,7 @@ namespace native_renderer::vulkan
         TimePoint lastReady_{};
         TimePoint next_{};
         bool active_ = false;
+        bool recover_;
     };
 
     class Presenter
@@ -109,12 +119,14 @@ namespace native_renderer::vulkan
 
     private:
         class Pacing;
+        struct PresentStages;
         struct PreparedPresent
         {
             VkSwapchainKHR swapchain;
             VkSemaphore ready;
             uint32_t index;
             bool acquiredSuboptimal;
+            PresentStages *stages;
         };
 
         struct Frame
@@ -132,8 +144,13 @@ namespace native_renderer::vulkan
 
         VkResult rebuild(VkExtent2D framebufferExtent, VkFormat sourceFormat, std::string &error);
         void destroySwapchain();
-        PresentResult presentPrepared(const PreparedPresent &frame, std::string *error);
+        struct PresentTiming;
+        PresentResult prepareAndPresent(const PresentImage &source, VkExtent2D framebufferExtent,
+                                        std::string &error, PresentStages *stages);
+        void writeStages() const;
+        PresentResult presentPrepared(const PreparedPresent &frame, std::string *error, PresentTiming *timing = nullptr);
 
+        std::vector<PresentStages> stages_;
         std::unique_ptr<Pacing> pacing_;
         const Context *context_ = nullptr;
         VkCommandPool commandPool_ = VK_NULL_HANDLE;

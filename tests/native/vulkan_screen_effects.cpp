@@ -53,10 +53,10 @@ namespace
             return backend.readFrame(rgba, w, h, &revision);
         }
 
-        void finish(Backend &backend)
+        void finish(Backend &backend, uint32_t expectedWidth = width, uint32_t expectedHeight = height)
         {
-            backend.endFrame(width, height);
-            require(read(backend) == FrameRead::Updated && w == width && h == height &&
+            backend.endFrame(expectedWidth, expectedHeight);
+            require(read(backend) == FrameRead::Updated && w == expectedWidth && h == expectedHeight &&
                     rgba.size() == size_t(w) * h * 4u, "published a complete RGBA8 frame");
         }
 
@@ -173,6 +173,24 @@ int main()
         backend->draw(GreenRight, clip, receiver);
         output.finish(*backend);
         output.expect(59, 32, green, "later depth-tested geometry covers the completed shadow");
+
+        if (!hardShadows)
+        {
+            // Each resize replaces the shadow views. Use only soft shadows so
+            // another effect cannot hide a missing fullscreen pool reset.
+            receiver.order = 2;
+            for (uint32_t i = 1; i <= 16; ++i)
+            {
+                const uint32_t resizedWidth = width + i, resizedHeight = height + i % 5;
+                backend->beginFrame();
+                backend->draw(Red, clip, receiver);
+                backend->draw(GreenRight, nearClip, volume);
+                backend->draw(flippedShadow, farClip, volume);
+                output.finish(*backend, resizedWidth, resizedHeight);
+                output.expect(16, resizedHeight / 2, red, "resized shadow preserves uncounted pixels");
+                output.expect(resizedWidth - 3, resizedHeight / 2, {128, 0, 0}, "resized shadow uses the new mask");
+            }
+        }
 
         std::puts(hardShadows ? "PASS: Vulkan hard stencil shadows" : "PASS: Vulkan soft stencil shadows");
     }
