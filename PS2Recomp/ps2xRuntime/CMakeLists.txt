@@ -539,6 +539,10 @@ if(WIN32)
         ../../tests/native/windows_state_file.cpp)
     target_include_directories(sotc-windows-state-file-test PRIVATE src/lib)
     target_link_options(sotc-windows-state-file-test PRIVATE -municode)
+    add_executable(sotc-windows-recomp-achievements-test EXCLUDE_FROM_ALL
+        src/lib/achievement_recomp.cpp
+        ../../tests/native/windows_recomp_achievements.cpp)
+    target_include_directories(sotc-windows-recomp-achievements-test PRIVATE include)
     add_executable(sotc-runtime-state-test EXCLUDE_FROM_ALL
         ../../tests/native/runtime_states.cpp
         ../ps2xTest/src/test_function_table.cpp)

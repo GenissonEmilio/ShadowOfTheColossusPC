@@ -11,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 
 #if defined(_WIN32)
@@ -48,6 +49,8 @@ namespace
     constexpr size_t maxCommandLength = 64;
     using Clock = std::chrono::steady_clock;
     constexpr auto reconnectInterval = std::chrono::seconds(1);
+    constexpr auto shutdownTimeout = std::chrono::milliseconds(250);
+    constexpr auto shutdownPollInterval = std::chrono::milliseconds(5);
     std::atomic<bool> quiet{false};
 
     bool safeName(std::string_view value)
@@ -333,6 +336,19 @@ namespace
             }
         }
 
+        void finish()
+        {
+            const auto deadline = Clock::now() + shutdownTimeout;
+            pump();
+            // A full pipe can leave a final event partly written. Give the
+            // reader a bounded chance to catch up before closing the channel.
+            while (!messages.empty() && connection.status() != Connection::Status::Closed && Clock::now() < deadline)
+            {
+                std::this_thread::sleep_for(shutdownPollInterval);
+                pump();
+            }
+        }
+
         uint64_t frame = 0;
 
     private:
@@ -426,7 +442,7 @@ void stopExternal()
         return;
     std::lock_guard lock(sessionMutex);
     if (session)
-        session->pump();
+        session->finish();
     session.reset();
     active.store(false, std::memory_order_release);
     quiet.store(false, std::memory_order_release);
