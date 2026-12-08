@@ -213,10 +213,9 @@ namespace native_renderer::detail
             }
 
             FrameCounters timing = std::exchange(m_completed, {});
-            // On frames that change the persistent cache, confirm its contents
-            // before the EE can rely on a hasMesh/hasTexture hit in a new frame.
             const bool eviction = m_options.cacheEvictionDue && m_options.cacheEvictionDue();
-            const bool waitCurrent = !tuning.renderThread || eviction || !m_recording.uploads.empty();
+            const bool waitCurrent = !tuning.renderThread || eviction;
+            const bool waitUploads = !waitCurrent && !m_recording.uploads.empty();
             cancelFrameMesh();
             std::swap(m_recording, m_queuedFrame);
             m_recording.clearTransient();
@@ -224,6 +223,7 @@ namespace native_renderer::detail
             m_queuedFrame.width = width;
             m_queuedFrame.height = height;
             m_queuedFrame.tuning = tuning;
+            m_uploadsPending = waitUploads;
             m_ready = true;
             m_work.notify_one();
             const uint64_t handoff = tuning.frameLog ? now() : 0;
@@ -237,9 +237,15 @@ namespace native_renderer::detail
                 timing.renderUs += current.renderUs;
                 timing.presentUs += current.presentUs;
             }
+            else if (waitUploads)
+            {
+                m_idle.wait(lock, [this] { return !m_uploadsPending; });
+                if (m_failed)
+                    return;
+            }
             if (tuning.frameLog && m_options.report)
             {
-                timing.waitUs = previousWait + (waitCurrent ? now() - handoff : 0u);
+                timing.waitUs = previousWait + (waitCurrent || waitUploads ? now() - handoff : 0u);
                 timing.submitUs = handoff - start - previousWait;
                 timing.renderWorker = true;
                 timing.renderThread = tuning.renderThread;
@@ -457,9 +463,6 @@ namespace native_renderer::detail
 
         void replay(Frame &frame)
         {
-            m_backend->beginFrame();
-            for (const auto &upload : frame.uploads)
-                std::visit([this](const auto &item) { apply(item); }, upload);
             for (const auto &mesh : frame.frameMeshes)
                 apply(frame, mesh);
             for (auto &palette : frame.palettes)
@@ -531,6 +534,7 @@ namespace native_renderer::detail
                 m_work.wait(lock, [this] { return m_ready || m_stopping; });
                 if (m_stopping)
                     return;
+                const bool confirmUploads = m_uploadsPending;
                 m_ready = false;
                 m_busy = true;
                 lock.unlock();
@@ -542,8 +546,24 @@ namespace native_renderer::detail
                 bool failed = false;
                 try
                 {
-                    replay(m_queuedFrame);
-                    failed = m_options.backendFailed && m_options.backendFailed();
+                    m_backend->beginFrame();
+                    for (const auto &upload : m_queuedFrame.uploads)
+                        std::visit([this](const auto &item) { apply(item); }, upload);
+                    failed = confirmUploads && m_options.backendFailed && m_options.backendFailed();
+                    if (!failed)
+                    {
+                        if (confirmUploads)
+                        {
+                            // On frames without eviction, the cache entries are
+                            // resolved before geometry and presentation.
+                            const std::lock_guard cacheLock(m_mutex);
+                            reconcileCache(false);
+                            m_uploadsPending = false;
+                            m_idle.notify_all();
+                        }
+                        replay(m_queuedFrame);
+                        failed = m_options.backendFailed && m_options.backendFailed();
+                    }
                 }
                 catch (...)
                 {
@@ -560,6 +580,7 @@ namespace native_renderer::detail
                 lock.lock();
                 m_completed = timing;
                 m_failed = failed;
+                m_uploadsPending = false;
                 m_busy = false;
                 m_idle.notify_all();
             }
@@ -580,7 +601,7 @@ namespace native_renderer::detail
         mutable std::condition_variable m_idle;
         std::condition_variable m_work;
         FrameCounters m_completed{};
-        bool m_ready = false, m_busy = false, m_stopping = false, m_failed = false;
+        bool m_ready = false, m_busy = false, m_uploadsPending = false, m_stopping = false, m_failed = false;
         std::thread m_worker;
     };
 }

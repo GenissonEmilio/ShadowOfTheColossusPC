@@ -87,6 +87,11 @@ namespace
 
         void uploadTexture(uint64_t id, uint32_t, uint32_t, const uint8_t *rgba, uint32_t levels) override
         {
+            if (failDuringUpload)
+            {
+                uploadFailed = true;
+                return;
+            }
             if (rgba && rgba[0] != 255)
             {
                 require(levels == 1 || (levels == 2 && rgba[16] == 33), "worker owns immutable mip data");
@@ -172,7 +177,7 @@ namespace
         std::promise<void> workerEntered;
         std::shared_future<void> releaseWorker;
         unsigned finishCalls = 0;
-        bool evict = false;
+        bool evict = false, failDuringUpload = false, uploadFailed = false;
 
     private:
         std::unordered_map<uint64_t, float> meshes, frameMeshes;
@@ -254,8 +259,16 @@ int main()
     worker.rewriteFramePalette(state.skinPalette, palette, 1);
     palette[0] = 50.0f;
     clip[0] = 90.0f;
-    worker.endFrame(100, 1);
-    require(entered.wait_for(5s) == std::future_status::ready, "asynchronous endFrame releases the EE");
+    worker.uploadTexture(6, 1, 1, rgba, 1);
+    rgba[0] = 255;
+    worker.uploadTexture(7, 1, 1, rgba, 1);
+    require(worker.hasTexture(7), "a recorded upload is visible in its own frame");
+    auto firstSubmitted = std::async(std::launch::async, [&] { worker.endFrame(100, 1); });
+    require(entered.wait_for(5s) == std::future_status::ready, "the worker reached presentation with uploads");
+    require(firstSubmitted.wait_for(1s) == std::future_status::ready,
+            "the EE can record while an upload frame is still being presented");
+    firstSubmitted.get();
+    require(worker.hasTexture(6) && !worker.hasTexture(7), "upload results are confirmed before the next frame");
 
     // B records while the worker is gated on A. The next handoff has to wait.
     options.skyImage = false;
@@ -333,5 +346,16 @@ int main()
     rejectedWorker.endFrame(124, 1);
     require(rejectedView->frames.size() == 1 && !rejectedWorker.captureState(current, error),
             "a terminal failure returned by the backend stops subsequent submissions");
+
+    auto lost = std::make_unique<FakeBackend>();
+    auto *lostView = lost.get();
+    lostView->failDuringUpload = true;
+    options.renderThread = true;
+    DesktopVulkanRenderWorker lostWorker(std::move(lost), {16, [&] { return options; }, {}, {}, {},
+        [&] { return lostView->uploadFailed; }});
+    lostWorker.uploadTexture(18, 1, 1, rgba, 1);
+    lostWorker.endFrame(125, 1);
+    require(!lostWorker.captureState(current, error) && lostView->frames.empty(),
+            "a terminal upload failure wakes the EE and stops before presentation");
     return 0;
 }
