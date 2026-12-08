@@ -50,6 +50,8 @@ VULKAN_EXPERIMENTS = {
                               "Avoid restarting the pacing lead after a late Vulkan frame"),
     "vulkan_alpha_strips": ("SOTC_VULKAN_ALPHA_STRIPS", "[vulkan] FB_ONLY strip boundary detection enabled",
                             "Skip redundant projections in expanded Vulkan alpha strips"),
+    "vulkan_alpha_shared_edges": ("SOTC_VULKAN_ALPHA_SHARED_EDGES", "[vulkan] FB_ONLY shared edge groups enabled",
+                                  "Group expanded alpha strip pairs with provably disjoint coverage"),
     "vulkan_draw_transfer": ("SOTC_VULKAN_DRAW_TRANSFER", "[graphics] Vulkan draw ownership transfer enabled",
                               "Transfer the completed draw list to the desktop Vulkan backend"),
     "vulkan_worker_priority": ("SOTC_VULKAN_WORKER_PRIORITY", "[graphics] Vulkan worker above-normal priority enabled",
@@ -58,6 +60,8 @@ VULKAN_EXPERIMENTS = {
                            "Measure scheduled CPU cycles in the Windows render worker"),
     "vulkan_defer_texture_release": ("SOTC_VULKAN_DEFER_TEXTURE_RELEASE", "[vulkan] bounded deferred texture release enabled",
                                     "Spread texture destruction over frames after Vulkan has retired their GPU use"),
+    "vulkan_retain_command_storage": ("SOTC_VULKAN_RETAIN_COMMAND_STORAGE", "[vulkan] non-transient geometry command pool enabled",
+                                     "Use a non-transient geometry command pool on Windows"),
 }
 
 

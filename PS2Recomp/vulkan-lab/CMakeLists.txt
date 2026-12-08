@@ -93,6 +93,14 @@ if(BUILD_TESTING)
         add_test(NAME vulkan_strip_alpha_geometry COMMAND sotc_vulkan_smoke)
         set_tests_properties(vulkan_strip_alpha_geometry PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT
             "SOTC_VULKAN_ALPHA_STRIPS=1;SOTC_VULKAN_VERTEX_PAGES=1;SOTC_VULKAN_CACHED_MESH_MEMORY=1")
+        add_test(NAME vulkan_shared_edge_alpha_geometry COMMAND sotc_vulkan_smoke)
+        set_tests_properties(vulkan_shared_edge_alpha_geometry PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT
+            "SOTC_VULKAN_ALPHA_SHARED_EDGES=1;SOTC_VULKAN_VERTEX_PAGES=1;SOTC_VULKAN_CACHED_MESH_MEMORY=1")
+        if(WIN32)
+            add_test(NAME vulkan_nontransient_command_pool COMMAND sotc_vulkan_smoke)
+            set_tests_properties(vulkan_nontransient_command_pool PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT
+                "SOTC_VULKAN_RETAIN_COMMAND_STORAGE=1")
+        endif()
     endif()
 
     add_test(NAME vulkan_legacy_bloom COMMAND sotc_vulkan_smoke)

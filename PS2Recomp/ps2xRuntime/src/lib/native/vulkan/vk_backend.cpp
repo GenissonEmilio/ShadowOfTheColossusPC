@@ -643,11 +643,13 @@ namespace native_renderer::detail
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
             bool m_cacheGeometryBindings = false;
             bool m_alphaStrips = false;
+            bool m_alphaSharedEdges = false;
             bool m_bindVertexPages = false;
             bool m_bucketDrawOrder = false;
 #else
             static constexpr bool m_bindVertexPages = false;
             static constexpr bool m_alphaStrips = false;
+            static constexpr bool m_alphaSharedEdges = false;
             static constexpr bool m_bucketDrawOrder = false;
 #endif
             FrameOutput m_output;
@@ -850,6 +852,11 @@ namespace native_renderer::detail
                 m_alphaStrips = m_groupAlphaPhases = true;
                 std::fputs("[vulkan] FB_ONLY strip boundary detection enabled\n", stderr);
             }
+            if (const char *edges = std::getenv("SOTC_VULKAN_ALPHA_SHARED_EDGES"); edges && std::strcmp(edges, "1") == 0)
+            {
+                m_alphaSharedEdges = m_alphaStrips = m_groupAlphaPhases = true;
+                std::fputs("[vulkan] FB_ONLY shared edge groups enabled\n", stderr);
+            }
             if (const char *pair = std::getenv("SOTC_VULKAN_ALPHA_PAIR"); pair && std::strcmp(pair, "1") == 0)
                 m_pairAlphaPhases = true;
             m_pairAlphaPhases = m_pairAlphaPhases || m_groupAlphaPhases;
@@ -899,6 +906,15 @@ namespace native_renderer::detail
             VkCommandPoolCreateInfo pool{};
             pool.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
             pool.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+#if defined(_WIN32)
+            if (const char *reuse = std::getenv("SOTC_VULKAN_RETAIN_COMMAND_STORAGE"); reuse && std::strcmp(reuse, "1") == 0)
+            {
+                // Keep the pool eligible for long-lived driver allocations;
+                // each reset still happens only after the submit fence.
+                pool.flags = 0;
+                std::fputs("[vulkan] non-transient geometry command pool enabled\n", stderr);
+            }
+#endif
             pool.queueFamilyIndex = m_context.graphicsQueueFamily;
             if (!check(vkCreateCommandPool(m_context.device, &pool, nullptr, &m_commandPool), "create geometry command pool"))
                 return false;
@@ -2220,10 +2236,16 @@ namespace native_renderer::detail
                     const auto *indices = mesh->indices.storage ? mesh->indices.storage->data + mesh->indices.offset : nullptr;
                     const auto extent = m_target->extent;
                     const uint64_t groupStart = prep ? ps2_stats::nowUs() : 0;
-                    prepared.alphaDrawsSaved = m_alphaStrips && !indices
-                        ? appendStripAlphaGroups(vertices, mesh->count / 3u, draw.clip, extent.width, extent.height, m_alphaGroups)
-                        : appendDisjointAlphaGroups(vertices, indices, mesh->count / 3u, draw.clip,
-                                                    extent.width, extent.height, m_alphaGroups);
+                    const uint32_t triangles = mesh->count / 3u;
+                    if (m_alphaSharedEdges && !indices)
+                        prepared.alphaDrawsSaved = appendSharedEdgeAlphaGroups(vertices, triangles, draw.clip,
+                            extent.width, extent.height, m_alphaGroups);
+                    else if (m_alphaStrips && !indices)
+                        prepared.alphaDrawsSaved = appendStripAlphaGroups(vertices, triangles, draw.clip,
+                            extent.width, extent.height, m_alphaGroups);
+                    else
+                        prepared.alphaDrawsSaved = appendDisjointAlphaGroups(vertices, indices, triangles, draw.clip,
+                            extent.width, extent.height, m_alphaGroups);
                     if (prep)
                     {
                         prep->groupUs += ps2_stats::nowUs() - groupStart;

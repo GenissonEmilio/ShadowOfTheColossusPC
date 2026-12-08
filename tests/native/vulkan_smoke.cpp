@@ -410,6 +410,72 @@ void testDisjointAlphaGroups(Backend &backend)
     clipped[6].z = 0.06f;
     verify(clipped, 1, partialPhases);
 }
+
+void testSharedEdgeAlphaGroups(Backend &backend)
+{
+    using namespace native_renderer::vulkan;
+    // A 32-pixel square centred on the target. B-C runs through sample
+    // centres along y = x - 8, with an opaque red / transparent green seam.
+    constexpr float x = 32.0f / width, y = 32.0f / height;
+    const auto vertex = [](float px, float py, float w, Pixel color) {
+        return Vertex{px * w, py * w, w, 0, 0, 1, 0, 0, color[0], color[1], color[2], color[3]};
+    };
+    DrawState opaque, mixed;
+    opaque.blend = Blend::Opaque;
+    mixed.framebufferOnlyAlphaFail = true;
+    mixed.alphaReference = 64;
+    upload(backend, phaseProbe, 1.5f, {255, 0, 255, 128});
+    for (bool folded : {false, true})
+    {
+        const std::array vertices = {
+            vertex(-x, -y, 1, {128, 0, 0, 0}), vertex(x, -y, 1, {128, 0, 0, 128}),
+            vertex(-x, y, 1, {128, 0, 0, 128}), vertex(x, -y, 1, {0, 128, 0, 0}),
+            vertex(-x, y, 1, {0, 128, 0, 0}),
+            folded ? vertex(-x, -y, 2, {0, 128, 0, 128}) : vertex(x, y, 1, {0, 128, 0, 128})};
+        std::vector<AlphaGroup> groups;
+        const auto saved = appendSharedEdgeAlphaGroups(reinterpret_cast<const uint8_t *>(vertices.data()),
+                                                       2, projection, width, height, groups);
+        require(folded ? saved == 0 && groups.empty()
+                       : saved == 1 && groups.size() == 1 && groups[0].first == 0 && groups[0].end == 2,
+                "shared-edge planner merges only the unfolded strip");
+        backend.uploadMesh(phaseOverlap, vertices.data(), 6, false);
+        backend.uploadMesh(phaseFirstTriangle, vertices.data(), 3, false);
+        backend.uploadMesh(phaseFirstTriangle + 1, vertices.data() + 3, 3, false);
+        Image unprobed;
+        for (bool probe : {false, true})
+        {
+            Image reference, grouped;
+            for (bool batch : {false, true})
+            {
+                backend.beginFrame();
+                draw(backend, farBlue, 0, opaque);
+                if (batch)
+                    draw(backend, phaseOverlap, 1, mixed);
+                else
+                {
+                    draw(backend, phaseFirstTriangle, 1, mixed);
+                    draw(backend, phaseFirstTriangle + 1, 1, mixed);
+                }
+                if (probe)
+                    draw(backend, phaseProbe, 2, opaque);
+                publish(backend, batch ? grouped : reference);
+            }
+            require(grouped.pixels == reference.pixels,
+                    "shared-edge strip matches individual triangles before and after a depth probe");
+            if (!probe)
+                unprobed = std::move(grouped);
+            else if (!folded)
+            {
+                pixel(grouped, 18, 35, magenta, "low-alpha strip fragments allow the depth probe");
+                constexpr auto sample = (25 * width + 30) * 4;
+                const auto *high = unprobed.pixels.data() + sample;
+                require(high[0] > high[2], "high-alpha sample is inside the red triangle");
+                pixel(grouped, 30, 25, {high[0], high[1], high[2], high[3]},
+                      "high-alpha strip fragments reject the depth probe");
+            }
+        }
+    }
+}
 }
 
 int main()
@@ -458,6 +524,7 @@ int main()
     testDrawPreparation(*backend, image);
     testAlphaPhasePairing(*backend);
     testDisjointAlphaGroups(*backend);
+    testSharedEdgeAlphaGroups(*backend);
 
     DrawState opaque;
     opaque.blend = Blend::Opaque;
