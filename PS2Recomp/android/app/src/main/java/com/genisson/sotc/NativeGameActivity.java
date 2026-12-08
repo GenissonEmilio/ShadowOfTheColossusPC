@@ -66,7 +66,11 @@ public final class NativeGameActivity extends NativeActivity {
     private final Runnable refreshAchievement = this::refreshAchievementToast;
 
     @Override protected void onCreate(Bundle state) {
-        String launchLanguage = getIntent().getStringExtra(LauncherLanguage.EXTRA_LANGUAGE);
+        Intent intent = getIntent();
+        String session = state == null && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+                ? intent.getStringExtra(EXTRA_RECOMP_SESSION) : null;
+        intent.removeExtra(EXTRA_RECOMP_SESSION);
+        String launchLanguage = intent.getStringExtra(LauncherLanguage.EXTRA_LANGUAGE);
         Context labels = LauncherLanguage.localized(this, launchLanguage);
         if (BuildConfig.PORTABLE && !attachRunner()) {
             // NativeActivity still needs its lifecycle. The bootstrap has no
@@ -82,14 +86,14 @@ public final class NativeGameActivity extends NativeActivity {
         displayPreferences = getSharedPreferences("sotc-display", MODE_PRIVATE);
         android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
         updateDisplayMode(metrics.widthPixels, metrics.heightPixels);
-        String disc = getIntent().getStringExtra("disc");
+        String disc = intent.getStringExtra("disc");
         if (disc != null) {
             File saves = new File(getFilesDir(), "memcards");
             saves.mkdirs();
             nativeConfigure(disc, new File(disc, DiscImageImporter.BOOT_FILE).getAbsolutePath(),
                     saves.getAbsolutePath(), new File(getFilesDir(), "last-game.log").getAbsolutePath(), 100);
         }
-        requestedRenderer = GraphicsRenderer.validated(getIntent().getIntExtra(
+        requestedRenderer = GraphicsRenderer.validated(intent.getIntExtra(
                 GraphicsRenderer.EXTRA_RENDERER, GraphicsRenderer.AUTOMATIC));
         try {
             nativeSetRendererPreference(requestedRenderer);
@@ -97,13 +101,10 @@ public final class NativeGameActivity extends NativeActivity {
         } catch (UnsatisfiedLinkError legacyRunner) {
             // The previously prepared runner uses the default OpenGL ES path.
         }
-        String session = getIntent().getStringExtra(EXTRA_RECOMP_SESSION);
-        if (session != null) {
-            try {
-                nativeSetAchievementSession(session);
-            } catch (UnsatisfiedLinkError legacyRunner) {
-                // Previously prepared runners can still play through the bootstrap.
-            }
+        try {
+            nativeSetAchievementSession(session);
+        } catch (UnsatisfiedLinkError legacyRunner) {
+            // Previously prepared runners can still play through the bootstrap.
         }
         AchievementCatalog achievements = AchievementCatalog.load(this);
         if (!achievements.badges().isEmpty()) {
@@ -225,6 +226,8 @@ public final class NativeGameActivity extends NativeActivity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        // Continuing a game keeps its existing native session.
+        intent.removeExtra(EXTRA_RECOMP_SESSION);
         setIntent(intent);
         if (menu != null) menu.setLaunchLanguage(intent.getStringExtra(LauncherLanguage.EXTRA_LANGUAGE));
     }
