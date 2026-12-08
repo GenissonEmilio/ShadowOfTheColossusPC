@@ -280,6 +280,47 @@ No teste visual em modo `compare`, foram comparados 16 pares de quadros do corre
 
 Passaram 18 testes do laboratório Vulkan no Windows, incluindo amostragem de preparo com a preferência por cache, reuso de ID com clamp, mip e opacidade distintos e precedência da malha transitória. Também passaram os quatro testes Python do benchmark. O executável de campanha reutilizou 284 objetos do jogo. A compilação a frio não foi medida nesta rodada.
 
+#### Gravação, submissão e apresentação
+
+O perfil de produção agora separa fechamento do command buffer e reset do fence, espera pelo mutex e duração da chamada `vkQueueSubmit` no host. Com `--vulkan-geometry-timestamps`, duas consultas Vulkan medem a execução dos comandos na GPU, incluindo uploads e efeitos, até a transição do alvo de geometria. Os resultados são lidos após o fence que já protege os recursos, sem solicitar espera pelas consultas.
+
+`--vulkan-present-stages` grava os tempos de fence, aquisição de imagem, gravação e submissão da cópia e chamada ao driver, identificados pelo número do quadro de geometria. Junto com `--vulkan-pacing-trace`, os horários monotônicos permitem relacionar essas etapas às apresentações aceitas no CSV do benchmark. A duração na GPU usa o relógio do dispositivo e não pode ser subtraída diretamente de um timestamp de CPU.
+
+Duas opções de teste permanecem opt-in. `--vulkan-vertex-pages` deixa malhas da mesma página compartilharem o vínculo dos vértices. O deslocamento é aplicado em `firstVertex` ou `vertexOffset`. A ordem dos desenhos e as fases de transparência continuam iguais. `--vulkan-pacing-recover` só intervém depois que dois quadros prontos chegam separados por pelo menos 33,334 ms. Despacha esse quadro assim que chega, sem reiniciar a espera de até 7 ms. A configuração inicial do temporizador e a sincronização da swapchain continuam iguais.
+
+Os perfis usam `--paced-vulkan --vulkan-cached-mesh-memory --vulkan-production-profile --vulkan-geometry-timestamps --vulkan-present-stages --vulkan-pacing-trace`. A passagem experimental acrescenta `--vulkan-vertex-pages --vulkan-pacing-recover`. Use perfis separados das passagens que decidem o ganho de FPS.
+
+| Etapa, no corredor e nas escadarias USA | Controle p95 | Controle p99 | Opções novas p95 | Opções novas p99 |
+| --- | ---: | ---: | ---: | ---: |
+| Gravação da geometria | 6,40 ms | 8,40 ms | 3,47 ms | 5,72 ms |
+| Execução da geometria na GPU | 4,00 ms | 5,30 ms | 3,15 ms | 4,32 ms |
+| Chamada de submissão da geometria no driver | 1,08 ms | 2,50 ms | 0,41 ms | 0,79 ms |
+| Espera do mutex na submissão da geometria | 0,002 ms | 0,004 ms | 0,001 ms | 0,002 ms |
+| Aquisição da imagem | 0,033 ms | 0,052 ms | 0,023 ms | 0,037 ms |
+| Submissão da cópia no driver | 0,092 ms | 0,192 ms | 0,051 ms | 0,097 ms |
+| Chamada de apresentação no driver | 0,45 ms | 1,24 ms | 0,20 ms | 0,39 ms |
+
+O cruzamento identificou 1.225 apresentações na faixa no controle e 1.259 na variante, com zero adiamentos no CSV. No maior intervalo do controle, de 64,45 ms, a gravação levou 21,13 ms, a chamada de submissão da geometria 9,13 ms, a execução na GPU 3,27 ms e a aquisição 0,031 ms. Esses números medem a duração das chamadas no host e não distinguem preempção do trabalho interno do driver. O intervalo de quadros prontos já chegou a 54,52 ms antes da apresentação.
+
+A variante evitou a mediana de 939 vínculos de vértices por quadro e 2.436 no p95. A única chegada tardia observada na faixa com a recuperação ativa teve 34,76 ms entre quadros prontos e recebeu espera programada zero. O controle rearmou 11 vezes com 7 ms de espera. Como ambos os ajustes foram ligados no mesmo ensaio e outras etapas também variaram, a diferença de p95 e p99 entre as duas passagens não isola o ganho de cada opção. No benchmark instrumentado, a taxa foi de 58,33 para 59,95 quadros novos/s, p95 de 20,71 para 17,17 ms e p99 de 32,10 para 19,05 ms.
+
+A matriz sem perfil usou Windows, RTX 2060, SCUS-97472, Original a 1× e a rota oculta dos VBlanks 4540 a 5799. VSync, FXAA, FSR, geração de quadros e limite de 30 FPS estavam desligados nas duas APIs. O Vulkan usou memória de malha cacheada, os vínculos por página, cadência em thread separada e recuperação de atrasos. O OpenGL e o Vulkan usaram o mesmo executável.
+
+| Passagem | API | Quadros novos/s | Intervalo p95 | Intervalo p99 | Intervalos acima de 50 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | Vulkan | 59,62 | 18,11 ms | 23,89 ms | 0 |
+| 2 | OpenGL | 59,79 | 16,69 ms | 17,21 ms | 0 |
+| 3 | OpenGL | 59,97 | 16,68 ms | 16,93 ms | 0 |
+| 4 | Vulkan | 57,27 | 23,33 ms | 36,61 ms | 6 |
+| Mediana | OpenGL | 59,88 | 16,69 ms | 17,07 ms | |
+| Mediana | Vulkan | 58,45 | 20,72 ms | 30,25 ms | |
+
+A verificação automática rejeitou a matriz. O Vulkan entregou 1,43 quadro novo/s a menos, com p95 4,04 ms maior e p99 13,18 ms maior. Um par BA de referência da rodada, usando a revisão anterior `e8bce36` e as opções normais do launcher, registrou 55,32 quadros novos/s com p95 de 25,64 ms e p99 de 34,32 ms no Vulkan. O OpenGL da mesma referência registrou 56,70 quadros novos/s, p95 de 20,14 ms e p99 de 36,28 ms. A variação do OpenGL entre a referência e a matriz impede usar o par isolado para atribuir toda a diferença entre builds.
+
+Em uma passagem adicional, com `--vulkan-bind-cache` somado às opções da matriz e com o perfil desligado, o Vulkan registrou 41,69 quadros novos/s, p95 de 56,79 ms e p99 de 133,95 ms. A observação não sustenta a ativação combinada e, como o ensaio teve uma passagem, não estabelece o efeito isolado do cache.
+
+O laboratório Windows passou nos 20 testes Vulkan, incluindo alinhamento de malhas rígidas e animadas, igualdade de pixels com vínculos por página, ordem das fases de transparência e retomada da cadência. Também passaram os quatro testes Python do benchmark. O modo visual `compare` analisou 11 pares de quadros do corredor, incluindo a aproximação do portão e Wander montado em Agro. O maior erro médio foi de 0,29 nível em 255 por canal RGB. No quadro com maior diferença, 0,118% dos pixels divergiram em mais de oito níveis em algum canal. O teste visual compara alvos offscreen e não mede a imagem fisicamente exibida pelo monitor. O executável de jogo foi vinculado com 284 objetos previamente compilados. A compilação a frio não foi medida.
+
 #### Caminho Android
 
 O Vulkan no Android ainda prepara e apresenta o quadro no caminho do produtor, com aquisição da swapchain e apresentação FIFO. O log anterior de Vulkan terminou antes do intervalo de VBlanks medido no OpenGL ES, então as contagens existentes não formam um par. O trabalho desta rodada preserva o caminho oficial em OpenGL ES. A comparação móvel continua dependendo de passagens com a mesma cena e de contadores separados para produção, apresentação e frames adiados.
