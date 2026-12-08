@@ -147,6 +147,15 @@ class GraphicsTests(unittest.TestCase):
             with patch.dict(os.environ, {"SOTC_GRAPHICS_API": "vulkan", "SOTC_VULKAN_ALPHA_PAIR": "0"}):
                 self.library.launch()
             self.assertNotIn("SOTC_VULKAN_ALPHA_GROUPS", launch.call_args.kwargs["env"])
+            with patch.dict(os.environ, {"SOTC_GRAPHICS_API": "vulkan"}), patch("model.WINDOWS", True):
+                self.library.launch()
+                self.assertEqual(launch.call_args.kwargs["env"]["SOTC_VULKAN_DRAW_ORDER"], "1")
+                with patch.dict(os.environ, {"SOTC_VULKAN_DRAW_ORDER": "0"}):
+                    self.library.launch()
+                self.assertEqual(launch.call_args.kwargs["env"]["SOTC_VULKAN_DRAW_ORDER"], "0")
+            with patch.dict(os.environ, {"SOTC_GRAPHICS_API": "vulkan"}), patch("model.WINDOWS", False):
+                self.library.launch()
+            self.assertNotIn("SOTC_VULKAN_DRAW_ORDER", launch.call_args.kwargs["env"])
 
     def test_mesa_discrete_and_legacy_switcheroo_selection(self):
         environment = ["DRI_PRIME", "pci-0000_03_00_0"]

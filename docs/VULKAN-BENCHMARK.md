@@ -162,3 +162,48 @@ O ensaio seguinte, com `--texture-set-cache`, reaproveita descritores entre quad
 O Vulkan ficou 0,22 quadro/s abaixo do OpenGL e os dois percentis ficaram acima da referência. Este par observa a variante com cache. A comparação isolada do custo dos descritores exige passagens adicionais no mesmo executável com o cache desligado. A cadência na tela, a campanha completa e o preparo a frio continuam pendentes.
 
 Em uma passagem de perfil separada com as mesmas opções, 1.260 quadros registraram 247 escritas de descritores persistentes, 982 escritas transitórias e mediana de 186 comandos de desenho economizados pelo agrupamento de alfa. O p95 do preparo dos desenhos foi de 5,96 ms e o da gravação dos comandos foi de 4,28 ms. A espera pela submissão anterior teve p95 de 0,03 ms. Os percentis dessas etapas foram calculados separadamente. O perfil da passagem ainda concentra o custo na preparação e na gravação dos desenhos.
+
+### Produção de quadros após a v1.2.27
+
+Windows, RTX 2060, USA SCUS-97472, Original a 1×, corredor e escadarias nos VBlanks 4540 a 5799. Os dois executáveis foram vinculados com os mesmos 284 objetos do jogo já compilados. Tanto o OpenGL quanto o Vulkan foram medidos em janela oculta. O Vulkan usou `immediate`.
+
+| Execução | Quadros novos/s | Intervalo p95 | Intervalo p99 |
+| --- | ---: | ---: | ---: |
+| v1.2.27, seleção Vulkan sem ajustes | 54,22 | 28,27 ms | 38,99 ms |
+| Referência ajustada 1 | 60,00 | 17,66 ms | 20,04 ms |
+| Candidato com três opções novas 1 | 58,16 | 21,03 ms | 32,30 ms |
+| Referência ajustada 2 | 60,00 | 17,11 ms | 18,15 ms |
+| Candidato com três opções novas 2 | 60,00 | 17,33 ms | 20,41 ms |
+| Mediana das referências ajustadas | 60,00 | 17,39 ms | 19,09 ms |
+| Mediana dos candidatos | 59,08 | 19,18 ms | 26,35 ms |
+
+A referência ajustada usa `--launcher-selection --render-worker --alpha-pair --alpha-groups --texture-set-cache --paced-vulkan`. O candidato inclui o upload direto das malhas indexadas no worker e recebe `--vulkan-bind-cache --vulkan-upload-batch --vulkan-reuse-pages`. A primeira passagem candidata perdeu 38 imagens em relação à segunda, concentradas entre os VBlanks 5020 e 5499. O efeito combinado das novas opções ficou abaixo da referência ajustada. As três opções seguem experimentais.
+
+Em outra passagem, `--vulkan-pacing-trace --alpha-profile` registrou 1.248 apresentações na cena. A demora entre as entregas de quadros prontos foi a maior parcela positiva em todos os 51 intervalos de pelo menos 20 ms. O p95 foi de 0,77 ms dentro de `vkQueuePresentKHR`, 0,61 ms do prazo até o despacho e 0,003 ms do despacho até a chamada ao driver. O p95 do preparo dos desenhos chegou a 7,39 ms e o da gravação a 4,21 ms. O reaproveitamento de bindings evitou, por quadro, medianas de 855 vínculos de pipeline, 31 de vértices, 76 de índices e 589 reenvios de descritores de textura. As medições do driver são tempo de CPU e as de apresentação terminam na aceitação pela fila. A inspeção da exibição física continua pendente.
+
+Ao escolher Vulkan no launcher, o desktop usa por padrão o worker, o agrupamento disjunto e os descritores persistentes para USA. No Windows, essa seleção também usa a nova ordenação estável por camada. As preferências explícitas de ambiente têm prioridade. O modo Automático continua com OpenGL. A cadência em thread separada, o cache de bindings, o agrupamento de barreiras e o reaproveitamento de páginas continuam disponíveis para teste explícito.
+
+No par com a configuração de lançamento anterior à nova ordenação, o Vulkan registrou 59,99 quadros novos/s, p95 de 20,90 ms e p99 de 23,72 ms. O OpenGL no mesmo executável registrou 59,98 quadros novos/s, p95 de 16,68 ms e p99 de 16,85 ms. Esse par usa as opções de lançamento do Vulkan sem cadência adicional. Uma verificação separada iniciou Vulkan em janela com a variável de shader vazia e confirmou OpenGL quando havia um shader selecionado.
+
+Em um controle no executável candidato com a cadência experimental e com as três novas opções desligadas, o Vulkan registrou 60,01 quadros novos/s, p95 de 17,24 ms e p99 de 18,55 ms. Essa passagem adicional estabelece um controle para a próxima comparação de opções individuais.
+
+#### Ordenação de desenhos por camada
+
+A opção `--vulkan-draw-order` distribui referências aos desenhos pelas camadas 0 a 63 e ordena estavelmente apenas as referências acima dessa faixa. Dessa forma, evita mover o estado completo dos desenhos. A fixture de pixels verifica a ordem de chegada dentro da camada 63 e a ordem numérica e estável acima dela.
+
+Duas passagens com `--alpha-profile` no mesmo executável mantiveram as opções da referência ajustada. A única opção adicional da segunda passagem foi `--vulkan-draw-order`.
+
+| Ordenação | Mediana da ordenação | p95 da ordenação | Mediana do preparo dos desenhos | p95 do preparo dos desenhos |
+| --- | ---: | ---: | ---: | ---: |
+| Ordenação estável original | 0,224 ms | 1,197 ms | 1,649 ms | 6,754 ms |
+| Agrupamento estável por camada | 0,020 ms | 0,112 ms | 2,485 ms | 5,535 ms |
+
+O p95 da etapa de ordenação caiu 90,6%. O p95 do preparo de desenhos caiu de 6,75 para 5,54 ms nessa passagem. As duas passagens com perfil registraram 59,66 e 59,34 quadros novos/s, respectivamente. A redução medida no custo de ordenar, por si só, não estabelece ganho de FPS.
+
+No par sem perfil, com a ordem das passagens invertida, o agrupamento registrou 59,95 quadros novos/s, p95 de 17,73 ms e p99 de 21,90 ms. A ordenação original registrou 58,53 quadros novos/s, p95 de 19,61 ms e p99 de 28,46 ms. Foram três intervalos acima de 50 ms com a ordenação original e zero com o agrupamento. Ambas as passagens usaram a mesma cadência experimental.
+
+No par seguinte, também sem perfil e com as opções do launcher Windows, desligamos a cadência adicional e voltamos a executar a ordenação original primeiro. A taxa foi de 54,69 para 58,03 quadros novos/s, o p95 de 27,73 para 24,83 ms e o p99 de 36,84 para 31,92 ms. Os resultados de FPS variaram entre as passagens. A redução de custo da ordenação e as melhorias nos dois pares sustentam a ativação no launcher Windows quando o usuário escolhe Vulkan. No Linux, a opção continua experimental.
+
+#### Caminho Android
+
+O Vulkan no Android ainda prepara e apresenta o quadro no caminho do produtor, com aquisição da swapchain e apresentação FIFO. O log anterior de Vulkan terminou antes do intervalo de VBlanks medido no OpenGL ES, então as contagens existentes não formam um par. O trabalho desta rodada preserva o caminho oficial em OpenGL ES. A comparação móvel continua dependendo de passagens com a mesma cena e de contadores separados para produção, apresentação e frames adiados.
