@@ -17,6 +17,9 @@
 #endif
 #if defined(PS2X_HAVE_VULKAN) && (defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__)))
 #include "vk_desktop_render_worker.h"
+#if defined(_WIN32)
+#include "runtime/ps2_thread_load.h"
+#endif
 #define SOTC_DESKTOP_VULKAN_WORKER
 #endif
 
@@ -119,13 +122,42 @@ namespace native_renderer::detail
             uint32_t count;
         };
 
+        struct PersistentTextureSets
+        {
+            explicit PersistentTextureSets(const Context &context) : context(context) {}
+            ~PersistentTextureSets()
+            {
+                if (pool)
+                    vkDestroyDescriptorPool(context.device, pool, nullptr);
+            }
+
+            static constexpr uint32_t capacity = 4096;
+            const Context &context;
+            VkDescriptorPool pool = VK_NULL_HANDLE;
+            std::array<VkDescriptorSet, capacity> available{};
+            uint32_t freeCount = capacity, freshCount = capacity;
+        };
+
         struct Texture : Image
         {
             using Image::Image;
+            ~Texture()
+            {
+                if (!persistentSets)
+                    return;
+                // Replacements used by a pending submission stay alive until
+                // retireGeometry(). The slot can then be rewritten on reuse.
+                for (uint32_t clamp = 0; clamp < sets.size(); ++clamp)
+                    if (persistentMask & (1u << clamp))
+                        persistentSets->available[persistentSets->freeCount++] = sets[clamp];
+            }
+
             std::array<VkDescriptorSet, 4> sets{};
             TextureAlphaRanges alpha;
             uint64_t descriptorFrame = 0;
             uint64_t used = 0;
+            PersistentTextureSets *persistentSets = nullptr;
+            uint8_t persistentMask = 0;
         };
 
         struct TextureUpload
@@ -217,6 +249,7 @@ namespace native_renderer::detail
             uint64_t time = 0, vblank = 0, submission = 0;
             uint64_t fenceUs = 0, prepareUs = 0, prepareDrawsUs = 0, recordUs = 0, submitUs = 0;
             uint64_t alphaDrawsSaved = 0;
+            uint64_t textureSetHits = 0, textureSetWrites = 0, textureSetRecycled = 0, transientTextureSetWrites = 0;
 
             void begin()
             {
@@ -226,6 +259,7 @@ namespace native_renderer::detail
                 vblank = ps2_stats::vblanks.load(std::memory_order_relaxed);
                 submission = ps2_stats::vif1Chains.load(std::memory_order_relaxed);
                 fenceUs = prepareUs = prepareDrawsUs = recordUs = submitUs = alphaDrawsSaved = 0;
+                textureSetHits = textureSetWrites = textureSetRecycled = transientTextureSetWrites = 0;
             }
 
             void report(uint64_t frame, bool submitted)
@@ -271,7 +305,8 @@ namespace native_renderer::detail
                 std::fprintf(stderr,
                     "[vulkan-alpha] frame=%llu vblank=%llu vif1=%llu time_us=%llu submitted=%u "
                     "fence_us=%llu prepare_us=%llu prepare_draws_us=%llu record_us=%llu submit_us=%llu estimate_us=%llu "
-                    "alpha_draws_saved=%llu "
+                    "alpha_draws_saved=%llu texture_set_hits=%llu texture_set_writes=%llu "
+                    "texture_set_recycled=%llu transient_texture_set_writes=%llu "
                     "rigid=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu skinned=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
                     static_cast<unsigned long long>(frame), static_cast<unsigned long long>(vblank),
                     static_cast<unsigned long long>(submission), static_cast<unsigned long long>(time), unsigned(submitted),
@@ -279,6 +314,8 @@ namespace native_renderer::detail
                     static_cast<unsigned long long>(prepareDrawsUs), static_cast<unsigned long long>(recordUs),
                     static_cast<unsigned long long>(submitUs), static_cast<unsigned long long>(ps2_stats::nowUs() - start),
                     static_cast<unsigned long long>(alphaDrawsSaved),
+                    static_cast<unsigned long long>(textureSetHits), static_cast<unsigned long long>(textureSetWrites),
+                    static_cast<unsigned long long>(textureSetRecycled), static_cast<unsigned long long>(transientTextureSetWrites),
                     rigid.mixedDraws, rigid.mixedTriangles, rigid.replayedDraws, rigid.depthOnlyCalls,
                     rigid.passRuns, rigid.failRuns, rigid.remainingMixed, rigid.colorCalls,
                     skinned.mixedDraws, skinned.mixedTriangles, skinned.replayedDraws, skinned.depthOnlyCalls,
@@ -398,7 +435,9 @@ namespace native_renderer::detail
             void useDepthForSampling(bool sampling);
             bool ensureUniformStorage(size_t slots);
             bool uploadSkinPalettes();
+            VkResult createTexturePool(uint32_t capacity, VkDescriptorPool &pool);
             bool ensureTexturePool(size_t sets);
+            bool initializePersistentTextureSets();
             bool queueTexture(std::shared_ptr<Texture> texture, VkExtent2D extent, const uint8_t *pixels, uint32_t levels);
             void recordUploads();
             bool submitCommands();
@@ -409,6 +448,7 @@ namespace native_renderer::detail
             bool prepareDraws();
             bool textureSet(Texture &texture, uint32_t clamp, VkDescriptorSet &set);
             bool writeTextureSet(VkImageView view, uint32_t clamp, VkDescriptorSet &set);
+            void updateTextureSet(VkImageView view, uint32_t clamp, VkDescriptorSet set);
             void writeUniform(const Draw &draw, uint32_t offset, uint32_t textureMode, uint32_t alphaMode, uint32_t paletteOffset);
             bool recordFrame();
             void drawPrepared(const PreparedDraw &draw, bool useBackground);
@@ -440,6 +480,7 @@ namespace native_renderer::detail
             VkDescriptorPool m_uniformPool = VK_NULL_HANDLE, m_texturePool = VK_NULL_HANDLE;
             std::array<VkDescriptorSet, 2> m_uniformSets{};
             uint32_t m_textureSetCapacity = 0;
+            uint64_t m_transientTextureFrame = 0;
             VkDeviceSize m_uniformStride = 0;
             std::unique_ptr<HostBuffer> m_uniforms;
             std::unique_ptr<HostBuffer> m_skinPaletteBuffer;
@@ -451,6 +492,8 @@ namespace native_renderer::detail
             HostArena m_frameArena{m_context, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT};
             HostArena m_uploadArena{m_context, VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
             std::unordered_map<uint64_t, Mesh> m_meshes, m_frameMeshes;
+            // Declared before all texture owners so their slots can be returned during teardown.
+            std::unique_ptr<PersistentTextureSets> m_persistentTextureSets;
             std::unordered_map<uint64_t, std::shared_ptr<Texture>> m_textures;
             std::shared_ptr<Texture> m_white;
             std::vector<TextureUpload> m_uploads;
@@ -613,6 +656,12 @@ namespace native_renderer::detail
             if (m_sink && !m_sink->initialize(m_context, error))
                 return false;
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+            if (const char *cache = std::getenv("SOTC_VULKAN_TEXTURE_SET_CACHE");
+                cache && std::strcmp(cache, "1") == 0 && !initializePersistentTextureSets())
+            {
+                error = m_error;
+                return false;
+            }
             if (const char *group = std::getenv("SOTC_VULKAN_ALPHA_GROUPS"); group && std::strcmp(group, "1") == 0)
             {
                 m_groupAlphaPhases = true;
@@ -1240,24 +1289,59 @@ namespace native_renderer::detail
             return check(m_skinPaletteBuffer->flush(), "flush geometry skin palettes");
         }
 
-        bool VulkanBackend::ensureTexturePool(size_t sets)
+        VkResult VulkanBackend::createTexturePool(uint32_t capacity, VkDescriptorPool &pool)
         {
-            if (m_texturePool && m_textureSetCapacity >= sets)
-                return check(vkResetDescriptorPool(m_context.device, m_texturePool, 0), "reset geometry texture descriptors");
-            const uint32_t capacity = static_cast<uint32_t>(std::max<size_t>(sets, 64));
             const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, capacity};
             VkDescriptorPoolCreateInfo info{};
             info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
             info.maxSets = capacity;
             info.poolSizeCount = 1;
             info.pPoolSizes = &poolSize;
+            return vkCreateDescriptorPool(m_context.device, &info, nullptr, &pool);
+        }
+
+        bool VulkanBackend::ensureTexturePool(size_t sets)
+        {
+            if (m_texturePool && m_textureSetCapacity >= sets)
+                return check(vkResetDescriptorPool(m_context.device, m_texturePool, 0), "reset geometry texture descriptors");
+            const uint32_t capacity = static_cast<uint32_t>(std::max<size_t>(sets, 64));
             VkDescriptorPool next = VK_NULL_HANDLE;
-            if (!check(vkCreateDescriptorPool(m_context.device, &info, nullptr, &next), "create geometry texture descriptors"))
+            if (!check(createTexturePool(capacity, next), "create geometry texture descriptors"))
                 return false;
             if (m_texturePool)
                 vkDestroyDescriptorPool(m_context.device, m_texturePool, nullptr);
             m_texturePool = next;
             m_textureSetCapacity = capacity;
+            return true;
+        }
+
+        bool VulkanBackend::initializePersistentTextureSets()
+        {
+            auto cache = std::make_unique<PersistentTextureSets>(m_context);
+            constexpr auto capacity = PersistentTextureSets::capacity;
+            VkDescriptorPool pool = VK_NULL_HANDLE;
+            auto result = createTexturePool(capacity, pool);
+            if (result == VK_SUCCESS)
+            {
+                cache->pool = pool;
+                std::array<VkDescriptorSetLayout, capacity> layouts;
+                layouts.fill(m_setLayouts[0]);
+                VkDescriptorSetAllocateInfo allocation{};
+                allocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+                allocation.descriptorPool = cache->pool;
+                allocation.descriptorSetCount = capacity;
+                allocation.pSetLayouts = layouts.data();
+                result = vkAllocateDescriptorSets(m_context.device, &allocation, cache->available.data());
+            }
+            if (result == VK_ERROR_DEVICE_LOST)
+                return check(result, "create persistent texture descriptors");
+            if (result != VK_SUCCESS)
+            {
+                std::fprintf(stderr, "[vulkan] persistent texture descriptors unavailable (VkResult %d)\n", int(result));
+                return true;
+            }
+            m_persistentTextureSets = std::move(cache);
+            std::fputs("[vulkan] persistent texture descriptors enabled\n", stderr);
             return true;
         }
 
@@ -1494,20 +1578,60 @@ namespace native_renderer::detail
 
         bool VulkanBackend::textureSet(Texture &texture, uint32_t clamp, VkDescriptorSet &set)
         {
+            const auto bit = static_cast<uint8_t>(1u << clamp);
+            auto &cached = texture.sets[clamp];
+            if (texture.persistentMask & bit)
+            {
+                if (m_alphaProfile)
+                    ++m_alphaProfile->textureSetHits;
+                set = cached;
+                return true;
+            }
             if (texture.descriptorFrame != m_frame)
             {
                 texture.descriptorFrame = m_frame;
-                texture.sets.fill(VK_NULL_HANDLE);
+                if (!texture.persistentMask)
+                    texture.sets.fill(VK_NULL_HANDLE);
+                else
+                    for (uint32_t i = 0; i < texture.sets.size(); ++i)
+                        if (!(texture.persistentMask & (1u << i)))
+                            texture.sets[i] = VK_NULL_HANDLE;
             }
-            auto &cached = texture.sets[clamp];
-            if (!cached && !writeTextureSet(texture.view, clamp, cached))
-                return false;
+            if (!cached)
+            {
+                auto *cache = m_persistentTextureSets.get();
+                if (cache && cache->freeCount)
+                {
+                    const bool recycled = cache->freeCount > cache->freshCount;
+                    cached = cache->available[--cache->freeCount];
+                    if (!recycled)
+                        --cache->freshCount;
+                    updateTextureSet(texture.view, clamp, cached);
+                    texture.persistentSets = cache;
+                    texture.persistentMask |= bit;
+                    if (m_alphaProfile)
+                    {
+                        ++m_alphaProfile->textureSetWrites;
+                        m_alphaProfile->textureSetRecycled += recycled;
+                    }
+                }
+                else if (!writeTextureSet(texture.view, clamp, cached))
+                    return false;
+            }
             set = cached;
             return true;
         }
 
         bool VulkanBackend::writeTextureSet(VkImageView view, uint32_t clamp, VkDescriptorSet &set)
         {
+            if (m_persistentTextureSets && (!m_texturePool || m_transientTextureFrame != m_frame))
+            {
+                // Effects and cache overflow still use a per-frame pool, initialized
+                // only if we actually encounter a transient descriptor this frame.
+                if (!ensureTexturePool(m_draws.size()))
+                    return false;
+                m_transientTextureFrame = m_frame;
+            }
             VkDescriptorSetAllocateInfo allocation{};
             allocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
             allocation.descriptorPool = m_texturePool;
@@ -1515,6 +1639,14 @@ namespace native_renderer::detail
             allocation.pSetLayouts = &m_setLayouts[0];
             if (!check(vkAllocateDescriptorSets(m_context.device, &allocation, &set), "allocate geometry texture descriptor"))
                 return false;
+            updateTextureSet(view, clamp, set);
+            if (m_alphaProfile)
+                ++m_alphaProfile->transientTextureSetWrites;
+            return true;
+        }
+
+        void VulkanBackend::updateTextureSet(VkImageView view, uint32_t clamp, VkDescriptorSet set)
+        {
             const VkDescriptorImageInfo info{m_samplers[clamp], view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             VkWriteDescriptorSet write{};
             write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -1523,7 +1655,6 @@ namespace native_renderer::detail
             write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             write.pImageInfo = &info;
             vkUpdateDescriptorSets(m_context.device, 1, &write, 0, nullptr);
-            return true;
         }
 
         void VulkanBackend::writeUniform(const Draw &draw, uint32_t offset, uint32_t textureMode, uint32_t alphaMode, uint32_t paletteOffset)
@@ -1577,7 +1708,8 @@ namespace native_renderer::detail
         {
             if (m_draws.empty())
                 return true;
-            if (!ensureUniformStorage(m_draws.size()) || !ensureTexturePool(m_draws.size()) || !uploadSkinPalettes())
+            if (!ensureUniformStorage(m_draws.size()) ||
+                (!m_persistentTextureSets && !ensureTexturePool(m_draws.size())) || !uploadSkinPalettes())
                 return false;
             std::stable_sort(m_draws.begin(), m_draws.end(), [](const Draw &left, const Draw &right) { return left.state.order < right.state.order; });
             m_prepared.reserve(m_draws.size());
@@ -2403,6 +2535,9 @@ namespace native_renderer::detail
                 [renderer] { renderer->failDesktopWorker(); },
                 [renderer] { return renderer->desktopWorkerFailed(); }
             };
+#if defined(_WIN32)
+            workerOptions.initializeThread = [] { ps2_load::setThreadSlot(ps2_load::kRender); };
+#endif
             auto result = std::make_unique<DesktopVulkanRenderWorker>(std::move(backend), std::move(workerOptions));
             std::fputs("[graphics] Vulkan desktop render worker enabled\n", stderr);
             return result.release();

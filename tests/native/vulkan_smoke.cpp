@@ -387,6 +387,16 @@ int main()
     upload(*backend, halfAlphaRed, 1, {128, 128, 128, 64});
     upload(*backend, transparentRed, 1, {255, 0, 0, 0});
     upload(*backend, farBlendBackground, 4, {128, 0, 255, 128});
+    DrawState mirrorSource, mirrorSample;
+    mirrorSource.blend = mirrorSample.blend = Blend::Opaque;
+    mirrorSource.reflectionSource = true;
+    mirrorSample.reflectionSample = true;
+    backend->beginFrame();
+    draw(*backend, nearRed, 0, mirrorSource);
+    draw(*backend, textured, 1, mirrorSample);
+    publish(*backend, image);
+    pixel(image, 31, 23, red, "the first frame can bind the transient reflection descriptor");
+
     testSkinning(*backend, image);
     testAlphaPhasePairing(*backend);
     testDisjointAlphaGroups(*backend);
@@ -410,6 +420,9 @@ int main()
     backend->uploadTexture(lateTexture, 1, 1, greenTexel, 1);
     require(backend->hasTexture(lateTexture), "model texture becomes available");
     drawWithLateTexture(green);
+    constexpr uint8_t replacementTexel[] = {255, 0, 255, 128};
+    backend->uploadTexture(lateTexture, 1, 1, replacementTexel, 1);
+    drawWithLateTexture(magenta);
     backend->uploadTexture(lateTexture, 0, 1, greenTexel, 1);
     require(!backend->hasTexture(lateTexture), "failed texture replacement removes the texture");
     drawWithLateTexture(vertexGray);

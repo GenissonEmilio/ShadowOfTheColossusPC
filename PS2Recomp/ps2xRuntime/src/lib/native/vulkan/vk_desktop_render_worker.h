@@ -31,6 +31,7 @@ namespace native_renderer::detail
             std::function<void(const FrameCounters &)> report;
             std::function<void()> failed;
             std::function<bool()> backendFailed = {};
+            void (*initializeThread)() = nullptr;
         };
 
         DesktopVulkanRenderWorker(std::unique_ptr<Backend> backend, Options options)
@@ -528,6 +529,8 @@ namespace native_renderer::detail
 
         void run()
         {
+            if (m_options.initializeThread)
+                m_options.initializeThread();
             std::unique_lock lock(m_mutex);
             for (;;)
             {

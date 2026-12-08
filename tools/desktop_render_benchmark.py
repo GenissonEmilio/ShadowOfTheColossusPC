@@ -162,6 +162,7 @@ def summarize_run(run, route, renderer, gpu, campaign):
         "vulkan_alpha_pair": "[vulkan] FB_ONLY alpha phase pairing enabled" in log,
         "vulkan_alpha_groups": "[vulkan] FB_ONLY disjoint alpha groups enabled" in log,
         "vulkan_present_pacing": "[graphics] Vulkan paced presentation enabled" in log,
+        "vulkan_texture_set_cache": "[vulkan] persistent texture descriptors enabled" in log,
         "regions": regions,
     }
 
@@ -235,6 +236,8 @@ def run_game(directory, args, route, renderer, campaign, settings):
         env["SOTC_VULKAN_ALPHA_GROUPS"] = "1"
     if renderer == "vulkan" and args.paced_vulkan:
         env["SOTC_VULKAN_PACING"] = "1"
+    if renderer == "vulkan" and args.texture_set_cache:
+        env["SOTC_VULKAN_TEXTURE_SET_CACHE"] = "1"
     if args.profile:
         env.update(SOTC_FRAME_LOG="1", SOTC_FRAME_LOG_ALL="1")
     if args.cpu_skinning:
@@ -256,6 +259,8 @@ def run_game(directory, args, route, renderer, campaign, settings):
     if renderer == "vulkan" and args.paced_vulkan:
         require(result["vulkan_present_pacing"] and result["vulkan_present_modes"] == ["immediate"],
                 f"Vulkan immediate-mode pacing did not activate in {directory}")
+    if renderer == "vulkan" and args.texture_set_cache:
+        require(result["vulkan_texture_set_cache"], f"Vulkan persistent texture descriptors did not activate in {directory}")
     if renderer == "vulkan" and args.render_worker:
         require("[graphics] Vulkan desktop render worker enabled" in
                 (directory / "last-game.log").read_text(encoding="utf-8", errors="replace"),
@@ -282,6 +287,7 @@ def main():
     parser.add_argument("--alpha-pair", action="store_true", help="Use experimental pairing of Vulkan alpha-depth draws")
     parser.add_argument("--alpha-groups", action="store_true", help="Group disjoint rigid triangles in Vulkan alpha-depth draws")
     parser.add_argument("--paced-vulkan", action="store_true", help="Use the experimental Vulkan presentation thread in immediate mode")
+    parser.add_argument("--texture-set-cache", action="store_true", help="Reuse Vulkan texture descriptors between frames")
     parser.add_argument("--require-vulkan-gain", action="store_true", help="Fail unless Vulkan improves FPS and maintains p95/p99 for every measured scene")
     parser.add_argument("--cooldown", type=float, default=15, help="Seconds between runs")
     parser.add_argument("--timeout", type=float, default=380, help="Seconds allowed per run")
@@ -331,6 +337,7 @@ def main():
             "alpha_pair": args.alpha_pair,
             "alpha_groups": args.alpha_groups,
             "paced_vulkan": args.paced_vulkan,
+            "texture_set_cache": args.texture_set_cache,
             "require_vulkan_gain": args.require_vulkan_gain,
         }
         write_json(args.out / "inputs.json", metadata)

@@ -138,3 +138,27 @@ Em seguida, o agrupamento de alfa passou a reunir triângulos rígidos com cober
 | Agrupamento disjunto, espera em thread separada | 59,90 | 17,54 ms | 21,58 ms |
 
 Cada opção teve uma passagem preliminar. O laboratório Windows passou nos 13 testes, incluindo comparação exata de pixels para grupos de alfa, a cadência do temporizador e a conclusão de apresentações pendentes no teste de swapchain. Para repetir o caminho experimental, acrescente `--alpha-groups --paced-vulkan` ao comando da matriz BAAB acima. Ambas as opções são opt-in. A espera exige modo `immediate` no benchmark. A verificação exige ganho de FPS e ausência de aumento nos dois percentis.
+
+Na matriz BAAB com agrupamento disjunto e apresentação em thread separada, o ganho do ensaio preliminar ficou abaixo da referência OpenGL.
+
+| Passagem | API | Quadros novos/s | Intervalo p95 | Intervalo p99 |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Vulkan | 54,96 | 27,11 ms | 41,28 ms |
+| 2 | OpenGL | 58,46 | 16,79 ms | 33,73 ms |
+| 3 | OpenGL | 59,52 | 16,69 ms | 18,28 ms |
+| 4 | Vulkan | 55,54 | 26,75 ms | 45,49 ms |
+| Mediana | OpenGL | 58,99 | 16,74 ms | 26,00 ms |
+| Mediana | Vulkan | 55,25 | 26,93 ms | 43,39 ms |
+
+O Vulkan ficou 6,35% abaixo do OpenGL em quadros novos, com p95 10,19 ms maior e p99 17,39 ms maior. O resultado repetido mantém a PR em rascunho. A diferença entre o ensaio preliminar e as duas repetições mostra que a redução do atraso na apresentação não resolveu os picos de produção do quadro.
+
+O ensaio seguinte, com `--texture-set-cache`, reaproveita descritores entre quadros por textura e modo de endereçamento. O pool persistente tem 4.096 slots. Efeitos e excedentes continuam no pool transitório. O worker Vulkan também passou a registrar seu uso de CPU no mesmo campo `render` do OpenGL. O laboratório Windows passou nos 14 testes, incluindo substituição de textura e criação de descritor transitório no primeiro quadro.
+
+| Último par BA no mesmo executável | Quadros novos/s | Intervalo p95 | Intervalo p99 | Maior intervalo |
+| --- | ---: | ---: | ---: | ---: |
+| OpenGL | 59,67 | 16,69 ms | 17,38 ms | 37,25 ms |
+| Vulkan com cache e cadência em thread separada | 59,45 | 18,55 ms | 24,35 ms | 77,08 ms |
+
+O Vulkan ficou 0,22 quadro/s abaixo do OpenGL e os dois percentis ficaram acima da referência. Este par observa a variante com cache. A comparação isolada do custo dos descritores exige passagens adicionais no mesmo executável com o cache desligado. A cadência na tela, a campanha completa e o preparo a frio continuam pendentes.
+
+Em uma passagem de perfil separada com as mesmas opções, 1.260 quadros registraram 247 escritas de descritores persistentes, 982 escritas transitórias e mediana de 186 comandos de desenho economizados pelo agrupamento de alfa. O p95 do preparo dos desenhos foi de 5,96 ms e o da gravação dos comandos foi de 4,28 ms. A espera pela submissão anterior teve p95 de 0,03 ms. Os percentis dessas etapas foram calculados separadamente. O perfil da passagem ainda concentra o custo na preparação e na gravação dos desenhos.

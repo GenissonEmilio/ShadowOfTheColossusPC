@@ -68,6 +68,8 @@ if(BUILD_TESTING)
         set_tests_properties(vulkan_alpha_pair_geometry PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "SOTC_VULKAN_ALPHA_PAIR=1")
         add_test(NAME vulkan_alpha_group_geometry COMMAND sotc_vulkan_smoke)
         set_tests_properties(vulkan_alpha_group_geometry PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "SOTC_VULKAN_ALPHA_GROUPS=1")
+        add_test(NAME vulkan_texture_set_cache_geometry COMMAND sotc_vulkan_smoke)
+        set_tests_properties(vulkan_texture_set_cache_geometry PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "SOTC_VULKAN_TEXTURE_SET_CACHE=1")
     endif()
 
     add_test(NAME vulkan_legacy_bloom COMMAND sotc_vulkan_smoke)
