@@ -19,8 +19,20 @@ ROOT=Path(__file__).resolve().parents[2]
 BUILD=ROOT / 'build/cmake'
 OUT=ROOT / 'artifacts/compiler'
 OUT.mkdir(parents=True,exist_ok=True)
-for name in ('libstdc++.so.6','libgcc_s.so.1'):
-    (OUT / 'lib' / name).unlink(missing_ok=True)
+RUNTIME_LIBS = OUT / 'lib'
+LINK_SYSTEM_LIBS = OUT / 'toolchain/sysroot/usr/lib/x86_64-linux-gnu'
+
+def host_graphics_lib(name):
+    # Native GL and Vulkan load the host driver into this process. Mixing the
+    # host Mesa/X11 stack with Ubuntu's XCB can hide the driver's WSI extensions.
+    return name.startswith(('libX11.', 'libX11-xcb.', 'libXau.', 'libXdmcp.',
+                            'libXext.', 'libXfixes.', 'libXrender.', 'libxcb.',
+                            'libxcb-', 'libdrm.', 'libdrm_', 'libGL.', 'libGLX.',
+                            'libGLdispatch.', 'libEGL.', 'libgbm.', 'libwayland-'))
+
+for file in RUNTIME_LIBS.glob('*.so*'):
+    if file.name in ('libstdc++.so.6', 'libgcc_s.so.1') or host_graphics_lib(file.name):
+        file.unlink()
 
 def copy(src,dst):
     src,dst=Path(src),Path(dst)
@@ -35,6 +47,9 @@ def deps(binary,directory,skip_system=True):
         if not match: continue
         src=Path(match[1])
         if src.name in ('libc.so.6','libm.so.6','libpthread.so.0','libdl.so.2','librt.so.1','libresolv.so.2') or (skip_system and src.name in ('libstdc++.so.6','libgcc_s.so.1')):
+            continue
+        if directory == RUNTIME_LIBS and host_graphics_lib(src.name):
+            copy(src, LINK_SYSTEM_LIBS / src.name)
             continue
         copy(src,directory / src.name)
 
@@ -96,15 +111,17 @@ for pattern in ('libps2_runtime.a','libps2_iop.a','libraylib.a'):
     if len(found)!=1: raise ValueError((pattern,found))
     copy(found[0],OUT / 'lib' / pattern)
     link_inputs.append('lib/'+pattern)
-for name in ('libavcodec.so.60','libavformat.so.60','libavutil.so.58','libswresample.so.4','libswscale.so.7','libX11.so.6'):
+for name in ('libavcodec.so.60','libavformat.so.60','libavutil.so.58','libswresample.so.4','libswscale.so.7'):
     source=Path('/usr/lib/x86_64-linux-gnu') / name
     copy(source,OUT / 'lib' / name);deps(source,OUT / 'lib')
     link_inputs.append('lib/'+name)
-# GL is resolved against the user's GPU driver when the game runs. This copy
-# is only a linker input; it is outside the runtime's library search path.
-copy('/usr/lib/x86_64-linux-gnu/libGL.so.1',OUT / 'toolchain/sysroot/usr/lib/x86_64-linux-gnu/libGL.so')
-deps('/usr/lib/x86_64-linux-gnu/libGL.so.1',OUT / 'toolchain/sysroot/usr/lib/x86_64-linux-gnu')
-link_inputs.append('toolchain/sysroot/usr/lib/x86_64-linux-gnu/libGL.so')
+# Link with the build distribution's libraries while loading the user's
+# graphics libraries at runtime. The sysroot stays out of LD_LIBRARY_PATH.
+for name, link_name in (('libX11.so.6', 'libX11.so.6'), ('libGL.so.1', 'libGL.so')):
+    source = Path('/usr/lib/x86_64-linux-gnu') / name
+    copy(source, LINK_SYSTEM_LIBS / link_name)
+    deps(source, LINK_SYSTEM_LIBS)
+    link_inputs.append((LINK_SYSTEM_LIBS / link_name).relative_to(OUT).as_posix())
 
 tc=OUT / 'toolchain'
 # Link-time inputs for FFmpeg's C++ dependencies; never in the game's runtime path.

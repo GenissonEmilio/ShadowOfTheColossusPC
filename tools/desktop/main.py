@@ -162,6 +162,8 @@ class Launcher:
         self.update_timer = None
         self.menu_open = False
         self.menu_restore_focus = None
+        self.menu_page = None
+        self.menu_page_direct = False
         self.more_open = False
         self.more_restore_focus = None
         provider = Gtk.CssProvider(); provider.load_from_path(str(assets_directory() / "style.css"))
@@ -222,14 +224,16 @@ class Launcher:
         self.stack.set_hhomogeneous(False)
         self.stack.set_vhomogeneous(False)
         body.pack_start(self.stack, True, True, 0)
-        self.stack.add_named(Gtk.Box(), "home")
-        self.stack.add_named(self.graphics_page(), "graphics")
-        self.stack.add_named(self.textures_page(), "textures")
-        self.stack.add_named(self.controls(), "controls")
         self.achievements = AchievementsPage(self.library, self.preferences["language"])
-        self.stack.add_named(self.achievements, "achievements")
-        self.stack.add_named(self.settings_page(), "settings")
-        self.stack.add_named(style(self.about(), "about-page"), "about")
+        pages = {
+            "home": Gtk.Box(), "graphics": self.graphics_page(), "textures": self.textures_page(),
+            "controls": self.controls(), "achievements": self.achievements,
+            "settings": self.settings_page(), "about": style(self.about(), "about-page"),
+        }
+        for name, page in pages.items():
+            holder = box()
+            holder.pack_start(page, True, True, 0)
+            self.stack.add_named(holder, name)
         root.pack_start(stage, True, True, 0)
         root.pack_end(self.build_footer(), False, False, 0)
         root.pack_end(self.build_status_strip(), False, False, 0)
@@ -238,7 +242,7 @@ class Launcher:
         self.connect_feedback(self.shell)
         self.window.connect("set-focus", self.focus_feedback)
         self.window.show_all()
-        self.navigate("home" if args.page == "more" else args.page)
+        self.navigate("home")
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.set_presentation(self.presentation_fullscreen)
         self.progress.hide()
@@ -251,6 +255,8 @@ class Launcher:
         self.focus_gamepad_page()
         if args.page == "more":
             self.set_more_options_open(True)
+        elif args.page != "home":
+            self.open_rail_page(self.nav.get(args.page), args.page)
         target = Gtk.TargetEntry.new("text/uri-list",0,0)
         self.drop.drag_dest_set(Gtk.DestDefaults.ALL,[target],Gdk.DragAction.COPY)
         self.drop.connect("drag-data-received", self.dropped)
@@ -306,8 +312,26 @@ class Launcher:
     def presentation_key(self, _window, event):
         self.last_input_style = "keyboard"
         if self.more_open and event.keyval in (Gdk.KEY_Escape, Gdk.KEY_F1):
-            self.set_more_options_open(False)
+            if event.keyval != Gdk.KEY_Escape or not self.more_options.close_saves():
+                self.set_more_options_open(False)
             return True
+        focus = controller_focus.focus_widget(self.window)
+        combo_open = isinstance(focus, Gtk.ComboBox) and focus.get_property("popup-shown")
+        if self.menu_page is not None and not combo_open:
+            if event.keyval == Gdk.KEY_Escape:
+                self.close_menu_page()
+                return True
+            if event.keyval in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab):
+                controls = list(controller_focus.focusables(self.menu_popup))
+                if controls:
+                    backwards = (event.keyval == Gdk.KEY_ISO_Left_Tab
+                                 or event.state & Gdk.ModifierType.SHIFT_MASK)
+                    if focus in controls:
+                        index = (controls.index(focus) + (-1 if backwards else 1)) % len(controls)
+                    else:
+                        index = -1 if backwards else 0
+                    controller_focus.grab(controls[index])
+                return True
         if event.keyval == Gdk.KEY_F11:
             self.toggle_presentation()
             return True
@@ -316,11 +340,10 @@ class Launcher:
             return True
         if not self.gamepad_available():
             return False
-        focus = controller_focus.focus_widget(self.window)
         if isinstance(focus, (Gtk.Entry, Gtk.TextView)):
             return False
         # Let an open native dropdown consume its own navigation keys.
-        if isinstance(focus, Gtk.ComboBox) and focus.get_property("popup-shown"):
+        if combo_open:
             return False
         action = {Gdk.KEY_Up: "up", Gdk.KEY_Down: "down",
                   Gdk.KEY_Left: "left", Gdk.KEY_Right: "right",
@@ -358,8 +381,9 @@ class Launcher:
             self.menu_buttons[name] = button
         saves = style(FocusButton(label=tr("Meus saves")), "menu-item")
         saves.get_child().set_xalign(0)
-        saves.connect("clicked", self.menu_saves)
+        saves.connect("clicked", lambda *_: self.menu_navigate("saves"))
         self.menu_panel.pack_start(saves, False, False, 0)
+        self.menu_buttons["saves"] = saves
         self.menu_panel.pack_start(Gtk.Box(), True, True, 0)
         close = style(FocusButton(label=tr("Fechar menu")), "secondary")
         close.connect("clicked", self.toggle_menu)
@@ -372,6 +396,39 @@ class Launcher:
             revealer.get_child().show_all()
             revealer.connect("notify::child-revealed", self.hide_closed_menu_layer)
             self.shell.add_overlay(revealer)
+
+        self.menu_popup = Gtk.Overlay()
+        self.menu_popup.set_no_show_all(True)
+        shade = style(Gtk.EventBox(), "menu-shade")
+        shade.connect("button-press-event", self.dismiss_menu)
+        self.menu_popup.add(shade)
+        panel = style(Gtk.EventBox(), "more-options-popup")
+        panel.set_halign(Gtk.Align.CENTER)
+        panel.set_valign(Gtk.Align.CENTER)
+        content = box(spacing=12)
+        heading = box(Gtk.Orientation.HORIZONTAL, spacing=16, classes=("more-options-heading",))
+        self.menu_page_title = label("", "section-title")
+        self.menu_page_back = style(FocusButton(label=tr("Voltar")), "secondary")
+        self.menu_page_back.connect("clicked", lambda *_: self.close_menu_page())
+        heading.pack_start(self.menu_page_back, False, False, 0)
+        heading.pack_start(self.menu_page_title, True, True, 0)
+        content.pack_start(heading, False, False, 0)
+        self.menu_page_scroll = Gtk.ScrolledWindow()
+        self.menu_page_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        self.menu_page_scroll.set_min_content_width(620)
+        self.menu_page_scroll.set_max_content_width(720)
+        self.menu_page_scroll.set_max_content_height(465)
+        self.menu_page_scroll.set_propagate_natural_width(True)
+        self.menu_page_scroll.set_propagate_natural_height(True)
+        self.menu_page_scroll.set_overlay_scrolling(False)
+        self.menu_page_body = box(margin=18)
+        self.menu_page_scroll.add(self.menu_page_body)
+        content.pack_start(self.menu_page_scroll, True, True, 0)
+        panel.add(content)
+        self.menu_popup.add_overlay(panel)
+        shade.show()
+        panel.show_all()
+        self.shell.add_overlay(self.menu_popup)
 
     def hide_closed_menu_layer(self, revealer, *_):
         # A collapsed revealer can retain an input window even when its
@@ -387,6 +444,8 @@ class Launcher:
             return
         if opened:
             self.menu_restore_focus = self.window.get_focus()
+        else:
+            self.close_menu_page(restore_focus=False)
         self.menu_open = opened
         self.content_root.set_sensitive(not opened)
         for revealer in (self.menu_overlay, self.menu_revealer):
@@ -406,13 +465,69 @@ class Launcher:
         return True
 
     def menu_navigate(self, page):
-        self.set_menu_open(False)
-        self.navigate(page)
-        self.focus_gamepad_page()
+        if page == "home":
+            self.set_menu_open(False)
+            self.navigate(page)
+            self.focus_gamepad_page()
+            return
+        if page == "graphics":
+            self.refresh_graphics()
+        if page == "achievements":
+            self.achievements.refresh()
+        holder = self.stack.get_child_by_name(page)
+        if holder is not None:
+            widget, = holder.get_children()
+            holder.remove(widget)
+        else:
+            widget = self.build_saves_panel(self.window, margin=0)
+            self.connect_feedback(widget)
+            widget.show_all()
+        self.menu_page = page, widget, holder
+        self.menu_page_title.set_visible(page == "saves")
+        self.menu_page_title.set_text(self.menu_buttons[page].get_label())
+        # Reset the inherited insensitive state from the dimmed main content
+        # when moving the existing controls into this interactive popup.
+        self.menu_page_body.set_sensitive(False)
+        self.menu_page_body.pack_start(widget, True, True, 0)
+        self.menu_page_body.set_sensitive(True)
+        self.menu_revealer.set_sensitive(False)
+        self.menu_popup.show()
+        adjustment = self.menu_page_scroll.get_vadjustment()
+        adjustment.set_value(adjustment.get_lower())
+        self.window.set_focus_visible(True)
+        controller_focus.grab(self.menu_page_back)
+        self.feedback.play("confirm")
 
-    def menu_saves(self, *_):
-        self.set_menu_open(False)
-        self.open_saves()
+    def open_rail_page(self, button, page):
+        if page == "home":
+            self.navigate(page)
+            return
+        self.menu_restore_focus = button if button is not None and button.get_mapped() else self.menu_button
+        self.menu_open = True
+        self.menu_page_direct = True
+        self.content_root.set_sensitive(False)
+        self.menu_navigate(page)
+
+    def close_menu_page(self, *, restore_focus=True):
+        if self.menu_page is None:
+            return False
+        if restore_focus and self.menu_page_direct:
+            self.set_menu_open(False)
+            return True
+        page, widget, holder = self.menu_page
+        self.menu_page = None
+        self.menu_page_direct = False
+        self.menu_popup.hide()
+        self.menu_page_body.remove(widget)
+        if holder is not None:
+            holder.pack_start(widget, True, True, 0)
+        else:
+            widget.destroy()
+        self.menu_revealer.set_sensitive(True)
+        if restore_focus:
+            controller_focus.grab(self.menu_buttons[page])
+            self.feedback.play("back")
+        return True
 
     def toggle_presentation(self, *_):
         enabled = not self.presentation_fullscreen
@@ -508,7 +623,8 @@ class Launcher:
         focus = controller_focus.focus_widget(target)
         if is_main and self.more_open:
             if action in ("back", "menu"):
-                self.set_more_options_open(False)
+                if action != "back" or not self.more_options.close_saves():
+                    self.set_more_options_open(False)
             elif focus is not None and focus.is_ancestor(self.more_options.page):
                 if action == "confirm":
                     self.confirm_gamepad_focus(target, focus)
@@ -520,11 +636,15 @@ class Launcher:
             return
         if is_main and self.menu_open:
             if action == "back":
-                self.set_menu_open(False)
-            elif action == "confirm" and focus is not None:
-                self.confirm_gamepad_focus(target, focus)
-            elif action in ("up", "down", "left", "right"):
-                controller_focus.move(target, focus, action, scope=self.menu_panel)
+                if not self.close_menu_page():
+                    self.set_menu_open(False)
+            else:
+                scope = self.menu_popup if self.menu_page is not None else self.menu_panel
+                if focus is not None and focus.is_ancestor(scope):
+                    if action == "confirm":
+                        self.confirm_gamepad_focus(target, focus)
+                    elif action in ("up", "down", "left", "right"):
+                        controller_focus.move(target, focus, action, scope=scope)
             return
         if is_main and action in ("previous", "next"):
             pages = list(self.nav)
@@ -704,7 +824,7 @@ class Launcher:
         rail.pack_start(self.play_button, False, False, 0)
         self.nav = {}
         for key, title, icon in PAGES:
-            button = self.rail_action(title, icon, lambda _, name=key: self.navigate(name))
+            button = self.rail_action(title, icon, lambda item, name=key: self.open_rail_page(item, name))
             rail.pack_start(button, False, False, 0)
             self.nav[key] = button
         self.check_button = self.rail_action("Verificar agora", "↻", self.check_updates)
@@ -828,6 +948,7 @@ class Launcher:
     def hide_closed_more_options(self, popup, *_):
         if not self.more_open and not popup.get_child_revealed():
             popup.hide()
+            self.more_options.close_saves(restore_focus=False)
 
     def set_more_options_open(self, opened):
         if opened == self.more_open:
@@ -838,6 +959,7 @@ class Launcher:
         self.more_open = opened
         self.content_root.set_sensitive(not opened)
         if opened:
+            self.more_options.close_saves(restore_focus=False)
             self.more_options.refresh()
             self.more_popup.set_sensitive(True)
             self.more_popup.show()
@@ -967,7 +1089,7 @@ class Launcher:
             self.graphics_api.append(mode, name)
         self.graphics_api.connect("changed", self.save_renderer, "graphics_api", GRAPHICS_APIS)
         api_row.pack_start(self.graphics_api, False, False, 0)
-        api_row.pack_start(label(tr("Automático usa OpenGL. A API é aplicada ao iniciar o jogo."),
+        api_row.pack_start(label(tr("Automático usa OpenGL. Vulkan requer a edição USA em janela e um driver compatível. Se Vulkan não puder iniciar, o jogo usa OpenGL."),
                                  "muted", wrap=True), False, False, 0)
         panel.pack_start(api_row, False, False, 0)
         self.pal_renderer_row = box(spacing=6)
@@ -1555,7 +1677,8 @@ class Launcher:
             (context.add_class if key == name else context.remove_class)("active")
 
     def refresh_achievements(self, *_):
-        if self.stack.get_visible_child_name() == "achievements":
+        if (self.stack.get_visible_child_name() == "achievements"
+                or self.menu_page is not None and self.menu_page[0] == "achievements"):
             self.achievements.refresh()
         return False
 
@@ -1829,14 +1952,10 @@ class Launcher:
         self.connect_dialog_feedback(dialog)
         dialog.format_secondary_text(text); dialog.run(); dialog.destroy()
 
-    def open_saves(self,*_):
+    def build_saves_panel(self, parent, *, margin=24):
         from saves import SaveCards
         cards = SaveCards(self.library)
-        dialog = Gtk.Dialog(title=tr("Meus saves"), transient_for=self.window, modal=True)
-        dialog.set_default_size(620, 260)
-        dialog.add_button(tr("Fechar"), Gtk.ResponseType.CLOSE)
-        dialog.set_default_response(Gtk.ResponseType.CLOSE)
-        panel = box(spacing=16, margin=24)
+        panel = box(spacing=16, margin=margin)
         panel.pack_start(label(tr("Leve sua aventura para outro PC"), "section-title"), False, False, 0)
         panel.pack_start(label(tr("Importe seu cartão ou exporte uma cópia para usar em outro computador.\n"
                                "Depois, escolha Carregar jogo no menu do próprio jogo."), "muted", wrap=True), False, False, 0)
@@ -1877,7 +1996,7 @@ class Launcher:
                     status.set_text(tr("Feche o jogo antes de importar ou exportar o cartão."))
                     return
                 chooser = Gtk.FileChooserDialog(title=tr("Importar cartão PS2") if importing else tr("Exportar cartão PS2"),
-                    transient_for=dialog, action=Gtk.FileChooserAction.OPEN if importing else Gtk.FileChooserAction.SAVE)
+                    transient_for=parent, action=Gtk.FileChooserAction.OPEN if importing else Gtk.FileChooserAction.SAVE)
                 chooser.add_buttons(tr("Cancelar"), Gtk.ResponseType.CANCEL, tr("Importar") if importing else tr("Exportar"), Gtk.ResponseType.OK)
                 chooser.set_default_response(Gtk.ResponseType.OK)
                 if importing:
@@ -1904,7 +2023,14 @@ class Launcher:
         panel.pack_start(row, False, False, 0)
         if self.busy or self.process is not None:
             panel.pack_start(label(tr("Feche o jogo para importar ou exportar com segurança."), "muted", wrap=True), False, False, 0)
-        dialog.get_content_area().pack_start(panel, True, True, 0)
+        return panel
+
+    def open_saves(self, *_):
+        dialog = Gtk.Dialog(title=tr("Meus saves"), transient_for=self.window, modal=True)
+        dialog.set_default_size(620, 260)
+        dialog.add_button(tr("Fechar"), Gtk.ResponseType.CLOSE)
+        dialog.set_default_response(Gtk.ResponseType.CLOSE)
+        dialog.get_content_area().pack_start(self.build_saves_panel(dialog), True, True, 0)
         self.connect_dialog_feedback(dialog)
         dialog.show_all(); dialog.run(); dialog.destroy()
 

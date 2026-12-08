@@ -337,6 +337,59 @@ namespace {
               "PAL retains its existing EQUAL handling");
         sotc_native::g_palNativeCompare=false;
     }
+    void verifyClothMaterial() {
+        using namespace sotc_native;
+        constexpr uint32_t cloth = 0xe000u, buffer = 0xf000u;
+        setup(false, false, false, false);
+        g_meshDisp = originalModel;
+        g_meshSetSurface = originalModel;
+        g_meshMaterial = {};
+        put(cloth + 8u, uint8_t{'#'});
+        put(cloth + 0x20u, buffer);
+        put(cloth + 0x28u, 2u);
+        put(cloth + 0x2cu, 2u);
+        put(buffer + 0x24u, 0x50u << 15u); // GIFtag TME and ABE
+        put(buffer + 0x40u, identity);
+        put(textureHeaders + 0x300u, 0x80332211u);
+
+        R5900Context select{};
+        select.pc = kMeshSetSurface;
+        SET_GPR_U32(&select, 4, header);
+        SET_GPR_U32(&select, 5, 0u);
+        SET_GPR_U32(&select, 31, kMeshSetSurfaceReturn);
+
+        R5900Context display{};
+        display.pc = kMeshDisp;
+        SET_GPR_U32(&display, 4, cloth);
+        SET_GPR_U32(&display, 31, kClothMeshReturn);
+        const uint64_t selectedTexture = texture(textureHeaders);
+        const uint64_t unrelatedTexture = texture(textureHeaders + 0x200u);
+        check(selectedTexture && unrelatedTexture && selectedTexture != unrelatedTexture,
+              "cloth texture and last requested texture differ");
+
+        // A cached modelSetSurface returns without submitting texTransRequest.
+        g_requested = textureHeaders + 0x200u;
+        meshSetSurfaceHook(ram.data(), &select, nullptr);
+        meshDispHook(ram.data(), &display, nullptr);
+        check(draws.size() == 1 && draws.back().state.texture == selectedTexture &&
+              draws.back().state.alphaReference == 37u && draws.back().state.clamp == 3u &&
+              draws.back().state.blend == native_renderer::Blend::Additive && draws.back().state.fogged,
+              "USA cloth uses the cached surface's texture and state");
+
+        draws.clear();
+        put(buffer + 0x24u, 0u); // An untextured, opaque cloth packet.
+        meshSetSurfaceHook(ram.data(), &select, nullptr);
+        meshDispHook(ram.data(), &display, nullptr);
+        check(draws.size() == 1 && draws.back().state.texture == 0u &&
+              draws.back().state.blend == native_renderer::Blend::Opaque,
+              "USA untextured cloth ignores the last requested texture");
+
+        draws.clear();
+        SET_GPR_U32(&display, 31, 0x0138310cu); // USA death tendril mesh.
+        meshDispHook(ram.data(), &display, nullptr);
+        check(draws.size() == 1 && draws.back().state.texture == unrelatedTexture,
+              "other USA mesh callers still use the requested texture");
+    }
 }
 
 extern "C" bool __wrap__ZN2GS10skipRasterEv(){return true;}
@@ -392,6 +445,7 @@ int main(){
     verifyModelDetail(2, 3, {{0, true}, {2}, {3}}, 0u, 2, "finest selects a drawable intermediate level when the highest detail is hidden");
     verifyModelDetail(2, 3, {{0, true}, {0}, {3}}, 0u, 0, "a hidden surface does not disqualify other packets at the same level");
     verifyAlphaMetadata();
-    std::printf("%s: %u checks; %u failures (synthetic skinned/rigid materials, no GPU)\n",failures?"FAIL":"PASS",checks,failures);
+    verifyClothMaterial();
+    std::printf("%s: %u checks; %u failures (synthetic skinned, rigid and cloth materials, no GPU)\n",failures?"FAIL":"PASS",checks,failures);
     return failures?1:0;
 }

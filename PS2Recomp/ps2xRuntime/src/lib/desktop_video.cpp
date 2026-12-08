@@ -40,6 +40,9 @@ namespace
     Vector2 windowPosition{};
     int windowResolution = 0;
     int restoreFrames = 0;
+#if defined(_WIN32)
+    bool windowWasMaximized = false;
+#endif
     int frameLimit = 0;
     int refreshRate = 60;
     double nextRefreshCheck = 0.0;
@@ -220,6 +223,15 @@ namespace
         EndShaderMode();
     }
 
+    bool fullscreenActive()
+    {
+#if defined(_WIN32)
+        return IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE);
+#else
+        return IsWindowFullscreen();
+#endif
+    }
+
 }
 
 Rectangle destination(int width, int height, int sourceWidth, int sourceHeight, int mode)
@@ -263,7 +275,10 @@ void setWindowResolution(int resolution)
     const auto size = kWindowResolutions[resolution];
     windowWidth = size.width;
     windowHeight = size.height;
-    if (!IsWindowFullscreen())
+#if defined(_WIN32)
+    windowWasMaximized = false;
+#endif
+    if (!fullscreenActive())
     {
         const double start = GetTime();
         if (IsWindowMaximized()) RestoreWindow();
@@ -279,14 +294,25 @@ void setFullscreen(bool enabled)
     (void)enabled; // NativeGameActivity controls immersive mode.
     return;
 #endif
-    if (enabled == IsWindowFullscreen()) return;
+    if (enabled == fullscreenActive()) return;
     nextRefreshCheck = 0.0;
     const double start = GetTime();
     if (enabled)
     {
         restoreFrames = 0;
+#if defined(_WIN32)
+        windowWasMaximized = IsWindowMaximized();
+        if (windowWasMaximized) RestoreWindow();
+#endif
         windowWidth = GetScreenWidth(); windowHeight = GetScreenHeight();
         windowPosition = GetWindowPosition();
+#if defined(_WIN32)
+        // Avoid the exclusive monitor mode used when the fullscreen stall
+        // was reported. Keep normal Alt+Tab stacking in borderless mode.
+        ToggleBorderlessWindowed();
+        ClearWindowState(FLAG_WINDOW_TOPMOST);
+        if (!fullscreenActive() && windowWasMaximized) MaximizeWindow();
+#else
         const int monitor = GetCurrentMonitor();
         const int nativeWidth = GetMonitorWidth(monitor), nativeHeight = GetMonitorHeight(monitor);
         // ToggleFullscreen alone retains the old 1024x720 video mode.
@@ -294,18 +320,27 @@ void setFullscreen(bool enabled)
         // accidentally select its neighbour after the size changes.
         ToggleFullscreen();
         SetWindowSize(nativeWidth, nativeHeight);
+#endif
     }
     else
     {
+#if defined(_WIN32)
+        ToggleBorderlessWindowed();
+#else
         ToggleFullscreen();
+#endif
         SetWindowSize(windowWidth, windowHeight);
         SetWindowPosition(static_cast<int>(windowPosition.x), static_cast<int>(windowPosition.y));
+#if defined(_WIN32)
+        if (windowWasMaximized) MaximizeWindow();
+#else
         // X11 window managers may apply their decorations after this resize.
         // Reapply the content size once those asynchronous events have arrived.
         restoreFrames = 3;
+#endif
     }
     TraceLog(LOG_INFO, "VIDEO: fullscreen %s (window %dx%d, render %dx%d, %.2f ms)",
-             enabled ? "enabled" : "disabled", GetScreenWidth(), GetScreenHeight(),
+             fullscreenActive() ? "enabled" : "disabled", GetScreenWidth(), GetScreenHeight(),
              GetRenderWidth(), GetRenderHeight(), (GetTime() - start) * 1000.0);
 }
 

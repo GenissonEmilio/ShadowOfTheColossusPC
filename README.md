@@ -132,7 +132,8 @@ reuse the existing build.
 The packages include `recomplauncher.json` so RecompLauncher can set up the
 port from a SCUS-97472 or SCES-53326 ISO. RecompLauncher runs preparation
 in the background. Its settings cover aspect ratio, full screen, window size,
-VSync, FSR 1, FPS display, volume, the F1 settings language, and the USA campaign language.
+the graphics API, VSync, FSR 1, FPS display, volume, the F1 settings language,
+and the USA campaign language.
 
 By default, both launchers use the same data directory, memory cards, settings,
 and recompilation cache. RecompLauncher explicitly selects its profile for
@@ -149,6 +150,16 @@ The common requirements are an x64 CPU with SSE4.1, a GPU with OpenGL 3.3,
 (Ubuntu 24.04+, Fedora 40+). The portable Windows package requires Windows 10
 version 1903 or later, or Windows 11. A modern CPU and 16 GB of RAM are
 recommended for recompilation.
+
+On Linux and Windows, **Graphics API → Automatic** uses OpenGL. To try
+experimental Vulkan with the USA edition (SCUS-97472), select **Vulkan** in the
+standalone launcher’s **Graphics** tab or in RecompLauncher’s **Graphics API**
+setting, choose windowed mode, and launch the game again. Vulkan requires the
+native renderer and a compatible Vulkan loader and GPU driver. For direct
+Vulkan output, turn off frame generation, FSR 1, FXAA, the 30 FPS presentation
+limit, integer scaling, and custom GLSL shaders. Fullscreen, PAL, incompatible
+display settings, or a failed Vulkan startup use OpenGL. Check the active API
+and the startup fallback reason in the `[graphics]` lines of `last-game.log`.
 
 The game prefers the discrete GPU on hybrid systems. On Linux, the launcher
 uses `switcheroo-control` to select the driver when it starts the game. On
