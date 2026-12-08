@@ -89,3 +89,5 @@ No mesmo corredor USA, fizemos dois pares BA adicionais com janela oculta e conf
 | Thread experimental Vulkan | OpenGL | 56,01 | 33,32 ms | 35,14 ms |
 
 O par mais recente ficou 24,5% abaixo do OpenGL em novos quadros por segundo. O OpenGL variou entre as passagens e cada número vem de uma execução, o que impede atribuir a diferença entre pares exclusivamente à thread. As taxas de submissão e apresentação do Vulkan ficaram praticamente iguais dentro do trecho. A investigação do gargalo se concentra na produção de quadros. O caminho Vulkan continua experimental e fora dos builds públicos. Estão pendentes a validação visual em campanha, o PAL, as sobreposições no jogo e a medição de preparação a frio.
+
+Em passagens de diagnóstico separadas do mesmo binário, com a thread experimental e `--profile`, o skinning por CPU registrou 53,58 FPS, p95 de 29,65 ms e p99 de 52,60 ms. Com a GPU, foram 53,84 FPS, p95 de 31,05 ms e p99 de 46,96 ms. A GPU reduziu o volume mediano de malhas no corredor de 682 para 97 KB por quadro. A cadência variou entre as passagens, e a diferença de FPS de 0,49% não justifica trocar a configuração padrão por placa.

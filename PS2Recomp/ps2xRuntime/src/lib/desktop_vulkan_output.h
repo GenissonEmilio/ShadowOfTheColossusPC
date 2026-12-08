@@ -155,6 +155,9 @@ namespace native_renderer::vulkan
                 const bool logTiming = snapshot ? snapshot->frameLog : tuning().frameLog;
                 const uint64_t start = logTiming ? nowUs() : 0;
                 PresentImage source{frame.image, frame.format, frame.extent};
+                // Geometry published the image for transfer on this same queue.
+                source.stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+                source.access = VK_ACCESS_TRANSFER_READ_BIT;
                 source.aspectRatio = state_.aspectRatio.load(std::memory_order_relaxed);
                 const bool vsync = state_.vsync.load(std::memory_order_relaxed);
                 presenter_.setVsync(vsync);

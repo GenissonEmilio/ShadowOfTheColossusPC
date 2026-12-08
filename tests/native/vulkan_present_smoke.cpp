@@ -39,8 +39,14 @@ public:
     bool present(const vulkan::GeometryFrame &frame, std::string &error) override
     {
         presenter_.setVsync(state_.vsync);
-        const auto result = presenter_.present({frame.image, frame.format, frame.extent},
-                                               surface_.framebufferExtent(), error);
+        vulkan::PresentImage image{frame.image, frame.format, frame.extent};
+        if (!state_.vsync)
+        {
+            // The backend already did the transfer-source barrier before handing off the image.
+            image.stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+            image.access = VK_ACCESS_TRANSFER_READ_BIT;
+        }
+        const auto result = presenter_.present(image, surface_.framebufferExtent(), error);
         if (result == vulkan::PresentResult::Presented)
         {
             ++state_.presented;

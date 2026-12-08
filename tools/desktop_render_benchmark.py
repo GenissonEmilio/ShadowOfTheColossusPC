@@ -224,6 +224,8 @@ def run_game(directory, args, route, renderer, campaign, settings):
         env["SOTC_VULKAN_DIAGNOSTIC"] = "direct"
     if renderer == "vulkan" and args.render_worker:
         env["SOTC_VULKAN_RENDER_WORKER"] = "1"
+    if renderer == "vulkan" and args.alpha_profile:
+        env["SOTC_VULKAN_ALPHA_PROFILE"] = "1"
     if args.profile:
         env.update(SOTC_FRAME_LOG="1", SOTC_FRAME_LOG_ALL="1")
     if args.cpu_skinning:
@@ -260,6 +262,7 @@ def main():
     parser.add_argument("--cpu-skinning", action="store_true", help="Keep animated vertex transforms on the CPU for diagnosis")
     parser.add_argument("--launcher-selection", action="store_true", help="Request Vulkan through the normal launcher selection without a diagnostic override")
     parser.add_argument("--render-worker", action="store_true", help="Enable the experimental Vulkan desktop worker")
+    parser.add_argument("--alpha-profile", action="store_true", help="Log Vulkan alpha-depth submission and fence diagnostics")
     parser.add_argument("--require-vulkan-gain", action="store_true", help="Fail unless Vulkan improves FPS and maintains p95/p99 for every measured scene")
     parser.add_argument("--cooldown", type=float, default=15, help="Seconds between runs")
     parser.add_argument("--timeout", type=float, default=380, help="Seconds allowed per run")
@@ -267,7 +270,7 @@ def main():
     try:
         require(re.fullmatch(r"[AB]+", args.sequence), "--sequence accepts only A and B")
         if args.require_vulkan_gain:
-            require(args.sequence.count("A") >= 2 and args.sequence.count("B") >= 2 and not args.profile,
+            require(args.sequence.count("A") >= 2 and args.sequence.count("B") >= 2 and not (args.profile or args.alpha_profile),
                     "The Vulkan gain check requires two runs per renderer without profiling")
         require(args.gpu.strip(), "--gpu must name the intended adapter")
         require(math.isfinite(args.timeout) and args.timeout > 0 and math.isfinite(args.cooldown) and
@@ -303,6 +306,7 @@ def main():
             "profile": args.profile, "cpu_skinning": args.cpu_skinning,
             "launcher_selection": args.launcher_selection,
             "render_worker": args.render_worker,
+            "alpha_profile": args.alpha_profile,
             "require_vulkan_gain": args.require_vulkan_gain,
         }
         write_json(args.out / "inputs.json", metadata)

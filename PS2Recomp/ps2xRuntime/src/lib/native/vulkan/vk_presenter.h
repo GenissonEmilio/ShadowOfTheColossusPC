@@ -51,6 +51,8 @@ namespace native_renderer::vulkan
         // color image with TRANSFER_SRC usage. Mip and array layer zero are used.
         // Its prior and next uses must be covered by stage and access, and its
         // work must be ordered on the graphics queue. Its layout is restored.
+        // A source already synchronized for transfer reads may specify transfer
+        // stage/read access and TRANSFER_SRC layout to skip redundant barriers.
         // Keep it alive until the submitted copy finishes (e.g. waitIdle()).
         PresentResult present(const PresentImage &source, VkExtent2D framebufferExtent, std::string &error);
         VkResult waitIdle() const;

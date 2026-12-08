@@ -166,10 +166,15 @@ namespace native_renderer::vulkan
         void recordTransfer(VkCommandBuffer commands, const PresentImage &source, VkImage target,
                             VkExtent2D targetExtent, const VkRect2D &destination, bool copy, VkFilter filter)
         {
-            const auto sourceToTransfer = imageBarrier(source.image, source.layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                                       source.access, VK_ACCESS_TRANSFER_READ_BIT);
-            vkCmdPipelineBarrier(commands, source.stage, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
-                                 0, nullptr, 0, nullptr, 1, &sourceToTransfer);
+            const bool transferReady = source.layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL &&
+                source.stage == VK_PIPELINE_STAGE_TRANSFER_BIT && source.access == VK_ACCESS_TRANSFER_READ_BIT;
+            if (!transferReady)
+            {
+                const auto sourceToTransfer = imageBarrier(source.image, source.layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                                           source.access, VK_ACCESS_TRANSFER_READ_BIT);
+                vkCmdPipelineBarrier(commands, source.stage, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                                     0, nullptr, 0, nullptr, 1, &sourceToTransfer);
+            }
 
             // The acquire semaphore is waited at TRANSFER, including this transition.
             const auto targetToTransfer = imageBarrier(target, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -213,10 +218,13 @@ namespace native_renderer::vulkan
                                target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region, filter);
             }
 
-            const auto restoreSource = imageBarrier(source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, source.layout,
-                                                    VK_ACCESS_TRANSFER_READ_BIT, source.access);
-            vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, source.stage, 0,
-                                 0, nullptr, 0, nullptr, 1, &restoreSource);
+            if (!transferReady)
+            {
+                const auto restoreSource = imageBarrier(source.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, source.layout,
+                                                        VK_ACCESS_TRANSFER_READ_BIT, source.access);
+                vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, source.stage, 0,
+                                     0, nullptr, 0, nullptr, 1, &restoreSource);
+            }
 
             const auto targetToPresent = imageBarrier(target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                                                       VK_ACCESS_TRANSFER_WRITE_BIT, 0);

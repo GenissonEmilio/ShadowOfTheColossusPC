@@ -9,6 +9,7 @@
 #include "shaders/native_geometry_layout.h"
 #include "shaders/native_geometry_spv.h"
 #include "shaders/native_shadow_spv.h"
+#include "runtime/ps2_stats.h"
 
 #if defined(PS2X_HAVE_VULKAN)
 #include "runtime/native_tuning.h"
@@ -191,6 +192,95 @@ namespace native_renderer::detail
             float shadowStrength = 0.0f;
         };
 
+        struct AlphaProbe
+        {
+            const Mesh *mesh;
+            AlphaRange texels;
+            float opacity;
+            uint8_t reference;
+        };
+
+        struct AlphaCounters
+        {
+            unsigned long long mixedDraws = 0, mixedTriangles = 0;
+            unsigned long long replayedDraws = 0, depthOnlyCalls = 0;
+            unsigned long long passRuns = 0, failRuns = 0, remainingMixed = 0;
+        };
+
+        struct AlphaProfile
+        {
+            std::vector<AlphaProbe> probes;
+            std::array<AlphaCounters, 2> counters{};
+            uint64_t time = 0, vblank = 0, submission = 0;
+            uint64_t fenceUs = 0, prepareUs = 0, prepareDrawsUs = 0, recordUs = 0, submitUs = 0;
+
+            void begin()
+            {
+                probes.clear();
+                counters = {};
+                time = ps2_stats::nowUs();
+                vblank = ps2_stats::vblanks.load(std::memory_order_relaxed);
+                submission = ps2_stats::vif1Chains.load(std::memory_order_relaxed);
+                fenceUs = prepareUs = prepareDrawsUs = recordUs = submitUs = 0;
+            }
+
+            void report(uint64_t frame, bool submitted)
+            {
+                // Estimate runs after recording and submission so scanning the
+                // CPU-side mesh bytes does not inflate either measured stage.
+                const uint64_t start = ps2_stats::nowUs();
+                for (const auto &probe : probes)
+                {
+                    const auto &mesh = *probe.mesh;
+                    auto &counts = counters[mesh.skinned];
+                    ++counts.mixedDraws;
+                    counts.mixedTriangles += mesh.count / 3u;
+                    const auto *vertices = mesh.vertices.storage->data + mesh.vertices.offset;
+                    const auto *indices = mesh.indices.storage ? mesh.indices.storage->data + mesh.indices.offset : nullptr;
+                    const size_t stride = mesh.skinned ? sizeof(SkinVertex) : sizeof(Vertex);
+                    auto previous = FramebufferAlphaTest::Mixed;
+                    for (uint32_t first = 0; first < mesh.count; first += 3)
+                    {
+                        AlphaRange range;
+                        for (uint32_t i = first; i < first + 3; ++i)
+                        {
+                            uint32_t index = i;
+                            if (indices)
+                                std::memcpy(&index, indices + size_t(i) * sizeof(index), sizeof(index));
+                            range.include(vertices[size_t(index) * stride + offsetof(Vertex, a)]);
+                        }
+                        const auto kind = classifyFramebufferAlpha(range, probe.texels, probe.opacity, probe.reference);
+                        if (kind == FramebufferAlphaTest::Mixed)
+                            ++counts.remainingMixed;
+                        else if (kind != previous)
+                        {
+                            if (kind == FramebufferAlphaTest::AllPass)
+                                ++counts.passRuns;
+                            else
+                                ++counts.failRuns;
+                        }
+                        previous = kind;
+                    }
+                }
+                const auto &rigid = counters[0];
+                const auto &skinned = counters[1];
+                std::fprintf(stderr,
+                    "[vulkan-alpha] frame=%llu vblank=%llu vif1=%llu time_us=%llu submitted=%u "
+                    "fence_us=%llu prepare_us=%llu prepare_draws_us=%llu record_us=%llu submit_us=%llu estimate_us=%llu "
+                    "rigid=%llu,%llu,%llu,%llu,%llu,%llu,%llu skinned=%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
+                    static_cast<unsigned long long>(frame), static_cast<unsigned long long>(vblank),
+                    static_cast<unsigned long long>(submission), static_cast<unsigned long long>(time), unsigned(submitted),
+                    static_cast<unsigned long long>(fenceUs), static_cast<unsigned long long>(prepareUs),
+                    static_cast<unsigned long long>(prepareDrawsUs), static_cast<unsigned long long>(recordUs),
+                    static_cast<unsigned long long>(submitUs), static_cast<unsigned long long>(ps2_stats::nowUs() - start),
+                    rigid.mixedDraws, rigid.mixedTriangles, rigid.replayedDraws, rigid.depthOnlyCalls,
+                    rigid.passRuns, rigid.failRuns, rigid.remainingMixed,
+                    skinned.mixedDraws, skinned.mixedTriangles, skinned.replayedDraws, skinned.depthOnlyCalls,
+                    skinned.passRuns, skinned.failRuns, skinned.remainingMixed);
+                probes.clear();
+            }
+        };
+
         enum class Diagnostic : uint32_t
         {
             Shadows,
@@ -306,7 +396,7 @@ namespace native_renderer::detail
             bool queueTexture(std::shared_ptr<Texture> texture, VkExtent2D extent, const uint8_t *pixels, uint32_t levels);
             void recordUploads();
             bool submitCommands();
-            bool retireGeometry();
+            bool retireGeometry(uint64_t *fenceUs = nullptr);
             bool makeMesh(Mesh &mesh, HostArena &arena, const void *vertices, uint32_t count,
                           const uint32_t *indices, uint32_t indexCount, size_t stride = sizeof(Vertex));
             bool skipEffectDraw(const DrawState &state);
@@ -373,6 +463,7 @@ namespace native_renderer::detail
             std::array<std::unique_ptr<FullscreenTarget>, 4> m_glowSmall;
             std::vector<Draw> m_draws;
             std::vector<PreparedDraw> m_prepared;
+            std::unique_ptr<AlphaProfile> m_alphaProfile;
             FrameOutput m_output;
             std::vector<uint8_t> m_readbackScratch;
             Fog m_fog{};
@@ -513,6 +604,14 @@ namespace native_renderer::detail
 
             if (m_sink && !m_sink->initialize(m_context, error))
                 return false;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+            if (const char *profile = std::getenv("SOTC_VULKAN_ALPHA_PROFILE"); profile && std::strcmp(profile, "1") == 0)
+            {
+                m_alphaProfile = std::make_unique<AlphaProfile>();
+                std::fputs("[vulkan-alpha] counters=logical_mixed_draws,logical_mixed_triangles,recorded_draw_instances,"
+                           "recorded_depth_only_calls,predicted_pass_runs,predicted_fail_runs,predicted_mixed_triangles\n", stderr);
+            }
+#endif
             std::fprintf(stderr, "[vulkan] geometry prototype on %s (%s)\n", m_context.deviceDescription().c_str(),
                          m_sink ? "GPU frame sink" : "offscreen diagnostic readback");
             return true;
@@ -1577,6 +1676,8 @@ namespace native_renderer::detail
                 {
                     const bool overwritesColor = blend == Blend::Opaque || (blend == Blend::Normal && state.alphaReference >= 128);
                     alphaDepth = overwritesColor && mesh->count > 3 ? AlphaDepth::Prepass : AlphaDepth::PerPrimitive;
+                    if (m_alphaProfile && alphaDepth == AlphaDepth::PerPrimitive)
+                        m_alphaProfile->probes.push_back({mesh, texels, state.opacity, state.alphaReference});
                 }
                 const Depth depth = writeDepth && alphaTest == FramebufferAlphaTest::AllPass
                     ? Depth::Write : (testDepth ? Depth::Test : Depth::None);
@@ -1631,6 +1732,12 @@ namespace native_renderer::detail
             // attachment, and only alpha-test passes to the depth attachment.
             // Keep both phases together for each primitive. A depth write in
             // one triangle can reject a later overlapping triangle.
+            if (m_alphaProfile)
+            {
+                auto &counts = m_alphaProfile->counters[mesh.skinned];
+                ++counts.replayedDraws;
+                counts.depthOnlyCalls += mesh.count / 3u;
+            }
             for (uint32_t first = 0; first < mesh.count; first += 3)
             {
                 phase(draw.pipeline, draw.uniformOffset, first, 3);
@@ -2022,13 +2129,17 @@ namespace native_renderer::detail
             return true;
         }
 
-        bool VulkanBackend::retireGeometry()
+        bool VulkanBackend::retireGeometry(uint64_t *fenceUs)
         {
             if (m_deviceFailed)
                 return false;
             if (!m_geometryInFlight)
                 return true;
-            if (!check(vkWaitForFences(m_context.device, 1, &m_finished, VK_TRUE, UINT64_MAX), "wait for geometry work"))
+            const uint64_t start = fenceUs ? ps2_stats::nowUs() : 0;
+            const VkResult result = vkWaitForFences(m_context.device, 1, &m_finished, VK_TRUE, UINT64_MAX);
+            if (fenceUs)
+                *fenceUs = ps2_stats::nowUs() - start;
+            if (!check(result, "wait for geometry work"))
             {
                 deviceFailed();
                 return false;
@@ -2079,20 +2190,38 @@ namespace native_renderer::detail
 
         void VulkanBackend::endFrame(uint32_t width, uint32_t height)
         {
-            if (!retireGeometry())
+            auto *profile = m_alphaProfile.get();
+            if (profile)
+                profile->begin();
+            if (!retireGeometry(profile ? &profile->fenceUs : nullptr))
+            {
+                if (profile)
+                    profile->report(m_frame, false);
                 return;
+            }
             // Only retire shared command, descriptor and effect resources when
             // the next submission needs them. Upload preparation above can run
             // during the preceding submission.
             const bool held = std::exchange(m_hold, false) || m_skipNext;
             m_skipNext = false;
-            const bool render = !held && width && height && createTarget({width, height}) &&
-                prepareEffects() && prepareScreenEffects() && prepareDraws();
+            const uint64_t prepareStart = profile ? ps2_stats::nowUs() : 0;
+            const bool drawReady = !held && width && height && createTarget({width, height}) &&
+                prepareEffects() && prepareScreenEffects();
+            const uint64_t prepareDrawsStart = profile && drawReady ? ps2_stats::nowUs() : 0;
+            const bool render = drawReady && prepareDraws();
+            if (profile)
+            {
+                const uint64_t done = ps2_stats::nowUs();
+                profile->prepareUs = done - prepareStart;
+                if (drawReady)
+                    profile->prepareDrawsUs = done - prepareDrawsStart;
+            }
             if (m_sink)
                 evictUnused();
             const bool uploadsReady = !m_deviceFailed && std::all_of(m_uploads.begin(), m_uploads.end(), [this](const auto &upload) {
                 return check(upload.source.storage->flush(), "flush geometry texture staging");
             });
+            bool submitted = false;
             if (!m_deviceFailed && uploadsReady && (render || !m_uploads.empty()) &&
                 check(vkResetCommandPool(m_context.device, m_commandPool, 0), "reset geometry command pool"))
             {
@@ -2101,8 +2230,18 @@ namespace native_renderer::detail
                 begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
                 if (check(vkBeginCommandBuffer(m_cmd, &begin), "start geometry commands"))
                 {
+                    const uint64_t recordStart = profile ? ps2_stats::nowUs() : 0;
                     recordUploads();
-                    if ((!render || recordFrame()) && submitCommands())
+                    const bool recorded = !render || recordFrame();
+                    const uint64_t submitStart = profile ? ps2_stats::nowUs() : 0;
+                    submitted = recorded && submitCommands();
+                    if (profile)
+                    {
+                        profile->recordUs = submitStart - recordStart;
+                        if (recorded)
+                            profile->submitUs = ps2_stats::nowUs() - submitStart;
+                    }
+                    if (submitted)
                     {
                         m_commitHistory = render;
                         m_commitBloom = m_bloom.enabled;
@@ -2135,6 +2274,8 @@ namespace native_renderer::detail
                     }
                 }
             }
+            if (profile)
+                profile->report(m_frame, submitted);
             // If the submission wait fails, keep command resources alive
             // until teardown attempts to idle the device.
             if (!m_deviceFailed)
