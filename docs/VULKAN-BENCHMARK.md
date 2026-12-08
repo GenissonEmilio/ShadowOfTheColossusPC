@@ -93,3 +93,18 @@ O par mais recente ficou 24,5% abaixo do OpenGL em novos quadros por segundo. O 
 Em passagens de diagnóstico separadas do mesmo binário, com a thread experimental e `--profile`, o skinning por CPU registrou 53,58 FPS, p95 de 29,65 ms e p99 de 52,60 ms. Com a GPU, foram 53,84 FPS, p95 de 31,05 ms e p99 de 46,96 ms. A GPU reduziu o volume mediano de malhas no corredor de 682 para 97 KB por quadro. A cadência variou entre as passagens, e a diferença de FPS de 0,49% não justifica trocar a configuração padrão por placa.
 
 O perfil `--alpha-profile` contou aproximadamente 8.849 comandos de desenho `FB_ONLY` por quadro apresentado no corredor. A etapa que grava os comandos teve mediana de 9,09 ms e p95 de 18,63 ms. A espera pela submissão de geometria anterior ficou em 0,27 ms no p95. Classificar as faixas de alfa por triângulo eliminaria cerca de 2% daqueles comandos nessa rota. O agrupamento das fases de cor e profundidade usado pelo OpenGL é o caminho avaliado para reduzir os comandos restantes.
+
+### Agrupamento de alfa e profundidade
+
+O modo experimental `--alpha-pair` intercala os passes de triângulos consecutivos. Um desenho misto com N triângulos passa de 2N para N + 1 comandos, preservando a ordem de profundidade e mistura. Os testes de imagem com malhas rígidas e animadas verificaram igualdade de pixels com os desenhos individuais, inclusive em sobreposição, profundidade igual e corte no plano próximo.
+
+| Ordem | API | Quadros novos/s | Intervalo p95 | Intervalo p99 |
+| --- | --- | ---: | ---: | ---: |
+| Vulkan → OpenGL | Vulkan com agrupamento | 57,71 | 25,11 ms | 30,34 ms |
+| Vulkan → OpenGL | OpenGL | 57,58 | 18,30 ms | 33,79 ms |
+| OpenGL → Vulkan | OpenGL | 59,76 | 16,69 ms | 17,47 ms |
+| OpenGL → Vulkan | Vulkan com agrupamento | 59,59 | 21,14 ms | 24,26 ms |
+| Mediana das duas passagens | OpenGL | 58,67 | 17,50 ms | 25,63 ms |
+| Mediana das duas passagens | Vulkan com agrupamento | 58,65 | 23,12 ms | 27,30 ms |
+
+Os dois pares usaram o mesmo executável, disco, cartão e configuração, sem perfil. A thread experimental e o agrupamento ficaram ativos nas rodadas Vulkan. A mediana de FPS ficou praticamente empatada. No Vulkan, o p95 ficou 5,63 ms acima do OpenGL e o p99 ficou 1,68 ms acima. A verificação de ganho rejeitou a matriz. Para repetir, use `--launcher-selection --render-worker --alpha-pair --sequence BAAB --require-vulkan-gain` com a rota do corredor.
