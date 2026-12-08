@@ -205,6 +205,7 @@ namespace native_renderer::detail
             uint32_t maxTextureDimension() const { return m_context.properties.limits.maxImageDimension2D; }
             bool canUseDesktopWorker() const { return m_sink != nullptr; }
             void failDesktopWorker() { deviceFailed(); }
+            bool desktopWorkerFailed() const { return m_deviceFailed; }
 #endif
             bool cacheEvictionDue() const { return m_frame >= kUnusedFrames && m_frame % 256 == 0; }
             ~VulkanBackend() override;
@@ -2116,7 +2117,13 @@ namespace native_renderer::detail
                                 // queue, after the geometry's transfer barrier.
                                 std::string error;
                                 if (!m_sink->present({m_target->color.image, m_target->extent, kColorFormat}, error))
+                                {
                                     std::fprintf(stderr, "[vulkan] geometry frame sink: %s\n", error.c_str());
+#if defined(SOTC_DESKTOP_VULKAN_WORKER)
+                                    if (DesktopVulkanRenderWorker::frameTuning())
+                                        deviceFailed();
+#endif
+                                }
                             }
                         }
                         else if (retireGeometry())
@@ -2197,7 +2204,8 @@ namespace native_renderer::detail
                     counters.renderWorker = frame.renderWorker;
                     counters.renderThread = frame.renderThread;
                 },
-                [renderer] { renderer->failDesktopWorker(); }
+                [renderer] { renderer->failDesktopWorker(); },
+                [renderer] { return renderer->desktopWorkerFailed(); }
             };
             auto result = std::make_unique<DesktopVulkanRenderWorker>(std::move(backend), std::move(workerOptions));
             std::fputs("[graphics] Vulkan desktop render worker enabled\n", stderr);

@@ -30,6 +30,7 @@ namespace native_renderer::detail
             std::function<bool()> cacheEvictionDue;
             std::function<void(const FrameCounters &)> report;
             std::function<void()> failed;
+            std::function<bool()> backendFailed = {};
         };
 
         DesktopVulkanRenderWorker(std::unique_ptr<Backend> backend, Options options)
@@ -542,6 +543,7 @@ namespace native_renderer::detail
                 try
                 {
                     replay(m_queuedFrame);
+                    failed = m_options.backendFailed && m_options.backendFailed();
                 }
                 catch (...)
                 {

@@ -37,7 +37,9 @@ namespace native_renderer::vulkan
             auto module = LoadLibraryExW(kLoaderName, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
 #if defined(SOTC_VULKAN_TEST_LOCAL_LOADER)
             if (!module)
-                module = LoadLibraryExW(kLoaderName, nullptr, LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
+                // The lab's app-local loader still imports Windows system DLLs.
+                module = LoadLibraryExW(kLoaderName, nullptr,
+                                        LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
 #endif
             return module;
         }

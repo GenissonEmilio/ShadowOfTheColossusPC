@@ -78,6 +78,19 @@ class DesktopRendererBenchmarkTest(unittest.TestCase):
         matrix = benchmark.matrix_metrics([opengl, vulkan], route)["motion"]
         self.assertEqual(matrix["vulkan_minus_opengl"]["real_fps"], 0)
 
+    def test_gain_check_requires_matched_scenes_and_frame_pacing(self):
+        with self.assertRaisesRegex(ValueError, "No matched native"):
+            benchmark.verify_vulkan_gain({"corridor": {}})
+        deltas = {"real_fps": 2, "real_gap_p95_ms": 0, "real_gap_p99_ms": -1}
+        matrix = {"corridor": {"vulkan_minus_opengl": deltas}}
+        benchmark.verify_vulkan_gain(matrix)
+        deltas["real_gap_p99_ms"] = 1
+        with self.assertRaisesRegex(ValueError, "regressed p95 or p99"):
+            benchmark.verify_vulkan_gain(matrix)
+        deltas["real_fps"] = -1
+        with self.assertRaisesRegex(ValueError, "did not improve"):
+            benchmark.verify_vulkan_gain(matrix)
+
 
 if __name__ == "__main__":
     unittest.main()

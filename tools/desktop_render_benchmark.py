@@ -190,6 +190,15 @@ def matrix_metrics(results, route):
     return matrix
 
 
+def verify_vulkan_gain(matrix):
+    for scene, measurement in matrix.items():
+        deltas = measurement.get("vulkan_minus_opengl")
+        require(deltas is not None, f"No matched native OpenGL and Vulkan samples for {scene}")
+        require(deltas["real_fps"] > 0, f"Vulkan did not improve new-frame FPS in {scene}")
+        require(deltas["real_gap_p95_ms"] <= 0 and deltas["real_gap_p99_ms"] <= 0,
+                f"Vulkan regressed p95 or p99 frame pacing in {scene}")
+
+
 def run_game(directory, args, route, renderer, campaign, settings):
     directory.mkdir()
     memcards = directory / "memcards"
@@ -251,11 +260,15 @@ def main():
     parser.add_argument("--cpu-skinning", action="store_true", help="Keep animated vertex transforms on the CPU for diagnosis")
     parser.add_argument("--launcher-selection", action="store_true", help="Request Vulkan through the normal launcher selection without a diagnostic override")
     parser.add_argument("--render-worker", action="store_true", help="Enable the experimental Vulkan desktop worker")
+    parser.add_argument("--require-vulkan-gain", action="store_true", help="Fail unless Vulkan improves FPS and maintains p95/p99 for every measured scene")
     parser.add_argument("--cooldown", type=float, default=15, help="Seconds between runs")
     parser.add_argument("--timeout", type=float, default=380, help="Seconds allowed per run")
     args = parser.parse_args()
     try:
         require(re.fullmatch(r"[AB]+", args.sequence), "--sequence accepts only A and B")
+        if args.require_vulkan_gain:
+            require(args.sequence.count("A") >= 2 and args.sequence.count("B") >= 2 and not args.profile,
+                    "The Vulkan gain check requires two runs per renderer without profiling")
         require(args.gpu.strip(), "--gpu must name the intended adapter")
         require(math.isfinite(args.timeout) and args.timeout > 0 and math.isfinite(args.cooldown) and
                 args.cooldown >= 0, "Invalid cooldown or timeout")
@@ -290,6 +303,7 @@ def main():
             "profile": args.profile, "cpu_skinning": args.cpu_skinning,
             "launcher_selection": args.launcher_selection,
             "render_worker": args.render_worker,
+            "require_vulkan_gain": args.require_vulkan_gain,
         }
         write_json(args.out / "inputs.json", metadata)
         if args.warmup:
@@ -306,6 +320,8 @@ def main():
         matrix = matrix_metrics(results, route)
         write_json(args.out / "summary.json", {"inputs": metadata, "runs": results, "scenes": matrix})
         print(json.dumps(matrix, indent=2))
+        if args.require_vulkan_gain:
+            verify_vulkan_gain(matrix)
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"Benchmark failed: {error}\n")
 

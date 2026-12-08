@@ -32,6 +32,8 @@ Use `--profile` em uma passagem separada para registrar os tempos de trabalho po
 
 Em um build desktop compilado com `PS2X_ENABLE_VULKAN=ON`, `--launcher-selection` usa a seleção que o launcher envia ao jogo. A inicialização pelo launcher volta ao OpenGL quando o driver ou o loader está indisponível, ou quando a edição ou as opções de apresentação ainda precisam de validação no Vulkan. A opção Automático usa OpenGL.
 
+`--render-worker` ativa a thread experimental do Vulkan. `--require-vulkan-gain` exige duas passagens por API, como em `--sequence ABBA`, e gera um erro depois de registrar o relatório se algum trecho comparável perder FPS ou apresentar p95/p99 maiores. O modo de perfil fica em uma rodada separada.
+
 Confira a equivalência visual em uma execução separada, com as mesmas cenas e configurações. Os diagnósticos do Vulkan identificam efeitos ainda incompletos. O caminho direto do protótipo se limita à cena nativa USA. A rota PAL em compatibilidade GS permite coletar a referência OpenGL separadamente com `--sequence A`, usando um arquivo de rota PAL e o boot `SCES_533.26`.
 
 ## Medições de 7 de dezembro de 2026
@@ -74,3 +76,16 @@ O primeiro build do dia tinha a correção de textura ausente, agrupamento dos p
 | OpenGL | 58,47 | 17,21 ms | 33,34 ms |
 
 O Vulkan ficou 20,5% abaixo do OpenGL nesta passagem. Em outra execução do mesmo binário, com perfil por quadro, o Vulkan marcou 54,96 quadros novos/s e p95 de 27,15 ms. A variação entre passagens exige mais repetições para isolar o custo de cada mudança. Os logs registraram picos de 95% de um núcleo na thread do jogo. Na abertura, alguns quadros gastaram 25 a 34 ms em renderização e menos de 1 ms na chamada de apresentação. A compilação a frio e a campanha PAL continuam fora da cobertura deste teste.
+
+### Windows com sombras, skinning e seleção pelo launcher
+
+No mesmo corredor USA, fizemos dois pares BA adicionais com janela oculta e configuração Original a 1×. O Vulkan confirmou `immediate` e registrou apresentações aceitas pela swapchain. Os builds incluem os volumes de sombra e skinning em GPU para Vulkan no desktop. A thread de renderização ficou desligada na primeira dupla e ligada na segunda.
+
+| Par | API | Quadros novos/s | Intervalo p95 | Intervalo p99 |
+| --- | --- | ---: | ---: | ---: |
+| Renderização Vulkan na thread do jogo | Vulkan | 31,62 | 59,35 ms | 73,92 ms |
+| Renderização Vulkan na thread do jogo | OpenGL | 46,65 | 41,78 ms | 71,49 ms |
+| Thread experimental Vulkan | Vulkan | 42,28 | 47,33 ms | 69,24 ms |
+| Thread experimental Vulkan | OpenGL | 56,01 | 33,32 ms | 35,14 ms |
+
+O par mais recente ficou 24,5% abaixo do OpenGL em novos quadros por segundo. O OpenGL variou entre as passagens e cada número vem de uma execução, o que impede atribuir a diferença entre pares exclusivamente à thread. As taxas de submissão e apresentação do Vulkan ficaram praticamente iguais dentro do trecho. A investigação do gargalo se concentra na produção de quadros. O caminho Vulkan continua experimental e fora dos builds públicos. Estão pendentes a validação visual em campanha, o PAL, as sobreposições no jogo e a medição de preparação a frio.

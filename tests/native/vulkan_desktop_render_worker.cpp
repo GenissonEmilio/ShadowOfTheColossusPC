@@ -323,5 +323,15 @@ int main()
     releasePending.set_value();
     require(shutdown.wait_for(5s) == std::future_status::ready, "shutdown completes after the frame is released");
     shutdown.get();
+
+    auto rejected = std::make_unique<FakeBackend>();
+    auto *rejectedView = rejected.get();
+    options.renderThread = false;
+    DesktopVulkanRenderWorker rejectedWorker(std::move(rejected), {16, [&] { return options; }, {}, {}, {},
+        [&] { return !rejectedView->frames.empty(); }});
+    rejectedWorker.endFrame(123, 1);
+    rejectedWorker.endFrame(124, 1);
+    require(rejectedView->frames.size() == 1 && !rejectedWorker.captureState(current, error),
+            "a terminal failure returned by the backend stops subsequent submissions");
     return 0;
 }
