@@ -42,10 +42,9 @@ public final class ControlsInstrumentation extends Instrumentation {
                 "sotc-touch-controls-instrumentation", Context.MODE_PRIVATE);
         try {
             check(preferences.edit().clear().commit(), "could not initialize test preferences");
-            Intent intent = new Intent(getTargetContext(), MainActivity.class);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Intent intent = AchievementInstrumentation.launcherIntent(getTargetContext());
             activity = startActivitySync(intent);
-            Activity launched = activity;
+            MainActivity launched = (MainActivity) activity;
             onMain(() -> {
                 launched.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 launched.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);

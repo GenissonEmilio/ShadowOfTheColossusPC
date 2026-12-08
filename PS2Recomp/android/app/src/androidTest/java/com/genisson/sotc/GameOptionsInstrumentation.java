@@ -3,6 +3,7 @@ package com.genisson.sotc;
 import static com.genisson.sotc.GameOptions.Option.*;
 
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 import java.util.Arrays;
 
@@ -15,6 +16,14 @@ final class GameOptionsInstrumentation {
         SharedPreferences test = context.getSharedPreferences("sotc-game-options-instrumentation", Context.MODE_PRIVATE);
         try {
             check(test.edit().clear().commit(), "could not initialize graphics test preferences");
+            Context isolated = new ContextWrapper(context) {
+                @Override public SharedPreferences getSharedPreferences(String name, int mode) { return test; }
+            };
+            check(GraphicsRenderer.requested(isolated) == GraphicsRenderer.AUTOMATIC, "initial renderer is not Automatic");
+            GraphicsRenderer.request(isolated, GraphicsRenderer.VULKAN);
+            check(GraphicsRenderer.requested(isolated) == GraphicsRenderer.VULKAN, "Vulkan request did not persist");
+            check(GraphicsRenderer.validated(33) == GraphicsRenderer.AUTOMATIC, "invalid renderer was not sanitized");
+
             test.edit().putFloat(RENDER_SCALE.name(), 3f).putFloat(ANTI_ALIASING.name(), 1f)
                     .putFloat(FRAME_GENERATION.name(), 1f).apply();
             float[] legacy = GameOptions.readPreferences(test);

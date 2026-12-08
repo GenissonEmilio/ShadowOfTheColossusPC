@@ -482,15 +482,16 @@ class PreferencesTests(unittest.TestCase):
             self.assertFalse(defaults["launcher_fullscreen"])
             self.assertTrue(defaults["ui_sounds"])
             self.assertEqual(defaults["button_prompts"], "auto")
+            self.assertEqual(defaults["graphics_api"], "auto")
             self.assertEqual(defaults["pal_renderer"], "auto")
             self.assertFalse(defaults["infinite_health"])
             self.assertFalse(defaults["infinite_grip"])
             atomic_json(folder / language.PREFERENCES, {"language": "es", "button_prompts": "xbox",
-                                                         "pal_renderer": "native",
+                                                         "graphics_api": "opengl", "pal_renderer": "native",
                                                          "launcher_fullscreen": True, "ui_sounds": False})
             selected = language.preferences(folder)
         self.assertEqual(selected, {"language": "es", "campaign_languages": {}, "button_prompts": "xbox",
-                                        "pal_renderer": "native",
+                                        "graphics_api": "opengl", "pal_renderer": "native",
                                         "launcher_fullscreen": True, "ui_sounds": False,
                                         "infinite_health": False, "infinite_grip": False})
 
@@ -514,8 +515,10 @@ class PreferencesTests(unittest.TestCase):
                 self.assertEqual(env["SOTC_INFINITE_HEALTH"], "1")
                 self.assertEqual(env["SOTC_INFINITE_GRIP"], "0")
             atomic_json(library.directory / language.PREFERENCES,
-                        {"button_prompts": "bad", "infinite_health": "true", "infinite_grip": 1})
+                        {"button_prompts": "bad", "graphics_api": ["vulkan"],
+                         "infinite_health": "true", "infinite_grip": 1})
             self.assertEqual(language.preferences(library.directory)["button_prompts"], "auto")
+            self.assertEqual(language.preferences(library.directory)["graphics_api"], "auto")
             with patch.dict(os.environ, {"SOTC_INFINITE_HEALTH": "1", "SOTC_INFINITE_GRIP": "1"}):
                 env = library.game_environment()
             self.assertEqual((env["SOTC_INFINITE_HEALTH"], env["SOTC_INFINITE_GRIP"]), ("0", "0"))

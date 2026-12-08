@@ -22,8 +22,7 @@ from campaign_locale import PATCH_SHA256, PATCH_SIZE
 REPO_PATH = f"/repos/{REPOSITORY}"
 METADATA_PATH = f"{NAME}/release.json"
 PROFILE_PATH = f"{NAME}/recomplauncher.json"
-PATCH_PATHS = {"windows": f"{NAME}/desktop/assets/campaign/pt-BR.xdelta",
-               "linux": f"{NAME}/_internal/assets/campaign/pt-BR.xdelta"}
+ASSET_PATHS = {"windows": f"{NAME}/desktop/assets", "linux": f"{NAME}/_internal/assets"}
 PLATFORMS = {"windows": "windows-x86_64.zip", "linux": "linux-x86_64.tar.gz"}
 MAX_RELEASE_METADATA = 4096
 MAX_PROFILE_SIZE = 64 * 1024
@@ -183,7 +182,12 @@ def package_paths(root):
     packages = []
     sidecars = []
     metadata = []
-    expected_profile = json.loads((Path(__file__).resolve().parents[3] / "recomplauncher.json").read_bytes())
+    source = Path(__file__).resolve().parents[3]
+    expected_profile = json.loads((source / "recomplauncher.json").read_bytes())
+    achievements = source / "game/achievements"
+    catalog = (achievements / "catalog.tsv").read_text(encoding="utf-8").encode("utf-8")
+    achievement_assets = {file.name: file.read_bytes() for file in achievements.glob("*.png")}
+    achievement_assets["catalog.tsv"] = catalog
     linux_formats = (PLATFORMS["linux"], "linux-x86_64.AppImage")
     for platform, formats in (("windows", (PLATFORMS["windows"],)), ("linux", linux_formats)):
         expected = {f"{NAME}-{VERSION}-{suffix}{checksum}"
@@ -199,11 +203,23 @@ def package_paths(root):
         for file, max_size in ((package, MAX_DOWNLOAD), (sidecar, 1024)):
             if file.is_symlink() or not file.is_file() or not 0 < file.stat().st_size <= max_size:
                 raise StageError(f"Invalid file in the {platform} build artifact: {file.name}")
-        patch_path = PATCH_PATHS[platform]
+        patch_path = f"{ASSET_PATHS[platform]}/campaign/pt-BR.xdelta"
+        asset_prefix = f"{ASSET_PATHS[platform]}/achievements/"
+        packaged_achievements = {asset_prefix + name: data for name, data in achievement_assets.items()}
+        catalog_path = asset_prefix + "catalog.tsv"
         limits = {METADATA_PATH: MAX_RELEASE_METADATA, PROFILE_PATH: MAX_PROFILE_SIZE, patch_path: PATCH_SIZE}
-        files = read_files(package, limits)
-        if files.keys() != limits.keys():
+        achievement_limits = {name: len(data) for name, data in packaged_achievements.items()}
+        # A Windows checkout can use CRLF in the TSV while the staging checkout uses LF.
+        achievement_limits[catalog_path] += catalog.count(b"\n")
+        files = read_files(package, limits | achievement_limits)
+        if not limits.keys() <= files.keys():
             raise StageError(f"Missing release metadata, RecompLauncher profile or Brazilian Portuguese patch in {package.name}")
+        for name, expected in packaged_achievements.items():
+            data = files.get(name, b"")
+            if name == catalog_path:
+                data = data.replace(b"\r\n", b"\n")
+            if data != expected:
+                raise StageError(f"Missing or modified achievement asset {name} in {package.name}")
         if json.loads(files[PROFILE_PATH]) != expected_profile:
             raise StageError(f"The packaged RecompLauncher profile differs from the release commit in {package.name}")
         patch = files[patch_path]

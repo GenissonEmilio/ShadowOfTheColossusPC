@@ -62,7 +62,21 @@
     <string name="launcher_graphics_default">Padrão</string>
     <string name="launcher_graphics_off">Desligado</string>
     <string name="launcher_graphics_on">Ligado</string>
-    <string name="game_renderer_gles_status">Renderizador · OpenGL ES</string>
+    <string name="launcher_renderer_next_start">A escolha do renderizador vale na próxima vez que você iniciar o jogo.</string>
+    <string name="launcher_renderer_vulkan_experimental">Vulkan é experimental. Esta compilação usa OpenGL ES durante o jogo.</string>
+    <string name="launcher_renderer_vulkan_unavailable">Este aparelho não anuncia suporte a Vulkan. O jogo usará OpenGL ES na próxima partida.</string>
+    <string name="game_renderer">Renderizador</string>
+    <string name="game_renderer_auto">Automático</string>
+    <string name="game_renderer_gles" translatable="false">OpenGL ES</string>
+    <string name="game_renderer_vulkan" translatable="false">Vulkan</string>
+    <string name="game_renderer_vulkan_experimental">Vulkan experimental</string>
+    <string name="game_renderer_active">Renderizador em uso · %1$s</string>
+    <string name="game_renderer_vulkan_fallback">Vulkan indisponível. O jogo está usando OpenGL ES.</string>
+    <string-array name="game_renderers">
+        <item>@string/game_renderer_auto</item>
+        <item>@string/game_renderer_gles</item>
+        <item>@string/game_renderer_vulkan_experimental</item>
+    </string-array>
     <string name="game_cap30">Limitar a 30 FPS</string>
     <string name="game_show_fps">Mostrar FPS</string>
     <string name="game_volume">Volume</string>

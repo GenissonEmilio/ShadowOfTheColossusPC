@@ -31,6 +31,7 @@ ANDROID_LIBS = (
     "libandroid.so", "libc.so", "libc++.a", "libdl.so", "liblog.so", "libm.so", "libEGL.so",
     "libGLESv2.so", "libGLESv3.so", "libOpenSLES.so", "libz.so",
 )
+VULKAN_LIB = "libvulkan.so"
 TOOLS = ("build_elf.py", "elfmini.py", "funcmap_elf.py", "gen_config.py", "modimage.py",
          "reconstruct_xff.py", "xff.py", "stub_deny.txt")
 RECOMPILER_NOTICES = {
@@ -184,7 +185,7 @@ def stage(args):
                 zip_file(zipper, header, Path("include") / header.relative_to(kernel_headers))
         zip_tree(zipper, sysroot / "usr/include", Path("sysroot/usr/include"))
         zip_tree(zipper, resource / "include", Path("resource/include"))
-        for name in (*ANDROID_LIBS, "crtbegin_so.o", "crtend_so.o"):
+        for name in (*ANDROID_LIBS, VULKAN_LIB, "crtbegin_so.o", "crtend_so.o"):
             zip_file(zipper, abi_libs / "28" / name, Path(f"sysroot/usr/lib/aarch64-linux-android/28/{name}"))
         for name in ("libc++_static.a", "libc++abi.a"):
             zip_file(zipper, abi_libs / name, Path(f"sysroot/usr/lib/aarch64-linux-android/{name}"))

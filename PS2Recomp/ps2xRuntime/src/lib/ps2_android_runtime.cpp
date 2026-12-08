@@ -10,6 +10,10 @@
 #include "runtime/state_manager.h"
 #include "ps2_runtime.h"
 
+#if defined(PS2X_HAVE_VULKAN)
+#include "android_vulkan_output.h"
+#endif
+
 #include <EGL/egl.h>
 #include <android/log.h>
 #include <jni.h>
@@ -33,6 +37,11 @@ namespace
     std::atomic<float> activeAspect{0.0f};
     std::atomic<float> refreshRate{60.0f};
 
+    // Keep the JNI values aligned with GraphicsRenderer in the Android app.
+    enum Renderer : int { RendererAuto = 0, RendererGles = 1, RendererVulkan = 2 };
+    std::atomic<int> requestedRenderer{RendererAuto};
+    std::atomic<int> activeRenderer{RendererAuto};
+
     // Keep this order aligned with GameOptions.Option in the Android UI.
     enum Option
     {
@@ -52,6 +61,7 @@ namespace
     constexpr int kFrameGenerationSupported = 1 << 1;
     constexpr int kUpscaleFsrSupported = 1 << 2;
     constexpr int kSaveStatesSupported = 1 << 3;
+    constexpr int kVsyncSupported = 1 << 4;
 
     constexpr native_renderer::Preset kPresets[] = {
         native_renderer::kPresetLow, native_renderer::kPresetMedium, native_renderer::kPresetBalanced,
@@ -146,6 +156,81 @@ namespace
     EGLDisplay workerDisplay = EGL_NO_DISPLAY;
     EGLSurface workerSurface = EGL_NO_SURFACE;
     EGLContext workerContext = EGL_NO_CONTEXT;
+
+#if defined(PS2X_HAVE_VULKAN)
+    ps2x::android::AndroidVulkanOutput *vulkanOutput = nullptr; // Owned by the adopted Vulkan backend.
+    std::shared_ptr<ps2x::android::AndroidVulkanOutput::Status> vulkanStatus;
+    bool vulkanFallbackMovie = false;
+
+    bool rendererFlag(const char *name)
+    {
+        const char *value = std::getenv(name);
+        return value && std::strcmp(value, "1") == 0;
+    }
+
+    void handleVulkanLifecycle(SotcAndroidPresentationEvent event, ANativeWindow *window)
+    {
+        switch (event)
+        {
+        case SOTC_ANDROID_WINDOW_AVAILABLE:
+        case SOTC_ANDROID_WINDOW_REMOVED:
+            vulkanOutput->setWindow(window);
+            break;
+        case SOTC_ANDROID_ACTIVITY_RESUMED:
+        case SOTC_ANDROID_ACTIVITY_PAUSED:
+            vulkanOutput->setResumed(event == SOTC_ANDROID_ACTIVITY_RESUMED);
+            break;
+        case SOTC_ANDROID_EVENTS_POLLED:
+        {
+            vulkanOutput->redrawFallback();
+            const auto status = std::atomic_load_explicit(&vulkanStatus, std::memory_order_acquire);
+            if (status->failed.load(std::memory_order_acquire))
+            {
+                __android_log_print(ANDROID_LOG_ERROR, "ps2x", "Ending the Vulkan diagnostic after an unrecoverable graphics error");
+                sotcAndroidRequestClose();
+            }
+            break;
+        }
+        }
+    }
+
+    bool initializeVulkanOutput(std::string &error)
+    {
+        using namespace native_renderer;
+        using namespace native_renderer::vulkan;
+        ANativeWindow *window = sotcAndroidNativeWindow();
+        if (!window || !sotcAndroidDetachEglWindow())
+        {
+            error = "Could not reserve the Android window for Vulkan";
+            return false;
+        }
+
+        ContextOptions options;
+        options.instanceExtensions.push_back(AndroidSurface::instanceExtension());
+        options.createSurface = [window](VkInstance instance, VkSurfaceKHR *surface)
+        {
+            return AndroidSurface::create(instance, window, surface);
+        };
+        auto status = std::make_shared<ps2x::android::AndroidVulkanOutput::Status>();
+        auto sink = std::make_unique<ps2x::android::AndroidVulkanOutput>(window, sotcAndroidActivityResumed(), status);
+        auto *output = sink.get();
+        std::unique_ptr<detail::Backend> backend(detail::createVulkanBackend(options, std::move(sink), error));
+        if (!backend)
+            return false;
+        if (!detail::adoptVulkanBackend(std::move(backend),
+                [status] { return !status->failed.load(std::memory_order_acquire); },
+                [status] { return status->frameReady.load(std::memory_order_acquire); }))
+        {
+            error = "The native renderer was already initialized";
+            return false;
+        }
+
+        vulkanOutput = output;
+        std::atomic_store_explicit(&vulkanStatus, std::move(status), std::memory_order_release);
+        sotcAndroidSetPresentationCallback(handleVulkanLifecycle);
+        return true;
+    }
+#endif
 
     std::string javaString(JNIEnv *env, jstring value)
     {
@@ -250,7 +335,7 @@ namespace ps2x::android
 #ifdef PS2X_DESKTOP_VIDEO
         presentationOptions.store((fxaa ? kFxaaSupported : 0) |
                                   (frameGeneration ? kFrameGenerationSupported : 0) |
-                                  (fsr ? kUpscaleFsrSupported : 0));
+                                  (fsr ? kUpscaleFsrSupported : 0) | kVsyncSupported);
 #endif
     }
 
@@ -316,6 +401,24 @@ namespace ps2x::android
 
     bool initializeRenderer()
     {
+#if defined(PS2X_HAVE_VULKAN)
+        if (rendererFlag("SOTC_ANDROID_VULKAN_DIRECT"))
+        {
+            std::string error;
+            if (initializeVulkanOutput(error))
+            {
+                activeRenderer.store(RendererVulkan, std::memory_order_relaxed);
+                __android_log_print(ANDROID_LOG_INFO, "ps2x", "Vulkan direct game presentation diagnostic selected");
+                return true;
+            }
+            __android_log_print(ANDROID_LOG_WARN, "ps2x", "Vulkan setup failed: %s", error.c_str());
+            if (!sotcAndroidRestoreEglWindow())
+            {
+                __android_log_print(ANDROID_LOG_ERROR, "ps2x", "Could not restore the GLES window after Vulkan setup failed");
+                return false;
+            }
+        }
+#endif
         // raylib owns this display and has already initialized EGL. The native
         // renderer keeps its context current on its own worker thread.
         workerDisplay = eglGetCurrentDisplay();
@@ -358,13 +461,65 @@ namespace ps2x::android
             if (!eglMakeCurrent(workerDisplay, workerSurface, workerSurface, workerContext))
                 __android_log_print(ANDROID_LOG_ERROR, "ps2x", "Could not bind renderer EGL context (0x%x)", eglGetError());
         }, sharedPresentation);
+#if defined(PS2X_HAVE_VULKAN)
+        using Mode = native_renderer::VulkanDiagnosticMode;
+        auto diagnostic = Mode::Disabled;
+        if (rendererFlag("SOTC_ANDROID_VULKAN_COMPARE"))
+            diagnostic = Mode::Compare;
+        else if (rendererFlag("SOTC_ANDROID_VULKAN_READBACK"))
+            diagnostic = Mode::Readback;
+        native_renderer::setVulkanDiagnosticMode(diagnostic);
+#endif
+        activeRenderer.store(RendererGles, std::memory_order_relaxed);
+        if (requestedRenderer.load(std::memory_order_relaxed) == RendererVulkan)
+            __android_log_print(ANDROID_LOG_WARN, "ps2x", "Vulkan game presentation is unavailable in this build; using OpenGL ES");
         __android_log_print(ANDROID_LOG_INFO, "ps2x", "Native GLES presentation: %s",
                             sharedPresentation ? "shared textures" : "CPU fallback");
         return true;
     }
 
+#if defined(PS2X_HAVE_VULKAN)
+    bool directVulkanPresentation()
+    {
+        return vulkanOutput != nullptr;
+    }
+
+    bool directVulkanFrameVisible()
+    {
+        const auto status = std::atomic_load_explicit(&vulkanStatus, std::memory_order_acquire);
+        return status && status->frameReady.load(std::memory_order_acquire) &&
+            !status->failed.load(std::memory_order_acquire);
+    }
+
+    void setVulkanFallback(bool active, bool movie)
+    {
+        vulkanFallbackMovie = movie;
+        vulkanOutput->setFallbackActive(active);
+    }
+
+    bool presentVulkanFallbackFrame(std::span<const uint8_t> rgba, uint32_t width, uint32_t height)
+    {
+        if (!vulkanOutput)
+            return false;
+        float aspect = kOriginalAspect;
+        if (!vulkanFallbackMovie)
+            if (const float widescreen = activeWidescreenAspect(); widescreen > 0.0f)
+                aspect = widescreen;
+        if (hostmenu::settings().screenMode.load(std::memory_order_relaxed) == hostmenu::kScreenStretch)
+            aspect = 0.0f;
+        return vulkanOutput->presentFallback(rgba, {width, height}, aspect);
+    }
+#endif
+
     void shutdownRenderer()
     {
+        activeRenderer.store(RendererAuto, std::memory_order_relaxed);
+#if defined(PS2X_HAVE_VULKAN)
+        sotcAndroidSetPresentationCallback(nullptr);
+        vulkanOutput = nullptr;
+        std::atomic_store_explicit(&vulkanStatus,
+            std::shared_ptr<AndroidVulkanOutput::Status>{}, std::memory_order_release);
+#endif
         native_renderer::shutdownGl();
         if (workerContext != EGL_NO_CONTEXT)
             eglDestroyContext(workerDisplay, workerContext);
@@ -374,6 +529,19 @@ namespace ps2x::android
         workerSurface = EGL_NO_SURFACE;
         workerContext = EGL_NO_CONTEXT;
     }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_genisson_sotc_NativeGameActivity_nativeSetRendererPreference(JNIEnv *, jclass, jint renderer)
+{
+    requestedRenderer.store(renderer == RendererGles || renderer == RendererVulkan ? renderer : RendererAuto,
+                            std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_genisson_sotc_NativeGameActivity_nativeRendererBackend(JNIEnv *, jclass)
+{
+    return activeRenderer.load(std::memory_order_relaxed);
 }
 
 extern "C" JNIEXPORT void JNICALL

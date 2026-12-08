@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from graphics import Graphics
+from graphics import VULKAN_FALLBACK, Graphics
 from language import activate, preferences, translate as tr
 from model import Library
 from pipeline import CompilationError, WINDOWS
@@ -49,6 +49,8 @@ def run(arguments):
 
         process = library.launch(attached=True)
         status = process.wait()
+        if graphics.last_game_api().fallback:
+            print(tr(VULKAN_FALLBACK), file=sys.stderr, flush=True)
         if WINDOWS:
             return ctypes.c_int32(status).value
         return status if status >= 0 else 128 - status

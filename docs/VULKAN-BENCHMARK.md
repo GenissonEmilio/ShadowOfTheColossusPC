@@ -1,0 +1,164 @@
+# Comparação OpenGL e Vulkan no PC
+
+O benchmark alterna a API gráfica no mesmo executável recompilado para Windows ou Linux. Cada rodada usa uma cópia do mesmo cartão de memória, um diretório de estados novo e a mesma configuração gráfica. A rota USA começa em Novo Jogo e usa o relógio vertical do convidado para reproduzir as entradas da abertura, do corredor e do Santuário. O movimento no Santuário usa o analógico esquerdo com duração de 360 VBlanks, após um marcador de estado do jogo.
+
+No checkout, use Python 3.11 ou posterior, um executável GAMECORE relinkado com o runtime deste checkout e um disco USA já importado. Execute em um diretório de saída novo, fora do repositório.
+
+```powershell
+python tools/desktop_render_benchmark.py `
+  --game D:/qa/usa/game.exe `
+  --boot D:/qa/usa/disc/SCUS_974.72 `
+  --memcard D:/qa/blank/Mcd001.ps2 `
+  --toolchain-bin D:/qa/package/compiler/toolchain/bin `
+  --route tools/benchmarks/usa-vulkan.json `
+  --scene shrine-idle --scene shrine-walking `
+  --gpu 'RTX 2060' --sequence ABBA --warmup `
+  --out D:/qa/results/usa-vulkan-1x
+```
+
+`A` seleciona OpenGL e `B` seleciona Vulkan direto. `--gpu` deve identificar o mesmo adaptador nos dois logs. A saída guarda o hash do executável, do boot importado e do cartão, a configuração solicitada e os eventos da rota. Use `--sequence AA` para observar a variação inicial do OpenGL. Remova `--scene` para medir todas as cenas definidas na rota.
+
+| Campo | O que mede |
+| --- | --- |
+| `game_submissions_fps` | Cadeias VIF1 submetidas pelo jogo por segundo. |
+| `presented_fps` | Trocas contabilizadas pelo OpenGL ou apresentações aceitas pela swapchain Vulkan. |
+| `real_fps` | Novas imagens do jogo apresentadas por segundo. |
+| `generated_fps`, `repeated_fps` | Imagens interpoladas e trocas que mantiveram a mesma imagem. A configuração desliga interpolação. |
+| `real_gap_p95_ms`, `real_gap_p99_ms` | Percentis por execução dos intervalos completos entre imagens novas na cena. `summary.json` registra a mediana dos percentis de cada API. |
+
+A coleta usa janela oculta. O OpenGL segue a cadência do host com VSync desligado. O Vulkan registra a aceitação da apresentação na fila, antes da leitura física da tela. O modo inicial era FIFO. Com a seleção de VSync, o runtime tenta `immediate`, `mailbox` e `fifo`, nessa ordem, quando o VSync está desligado. O log registra o modo aceito pelo driver. Um compositor pode deixar de aceitar a swapchain oculta. O script exige apresentações na cena e valida a API ativa, a GPU e o término normal. Ele rejeita uma sessão que voltou ao GS após falha do Vulkan. O relatório calcula a diferença entre APIs apenas quando ambas entregam cenas nativas e o intervalo de VBlanks corresponde. Os logs e `presentation.csv` ficam junto do resultado de cada execução.
+
+Use `--profile` em uma passagem separada para registrar os tempos de trabalho por quadro. `--cpu-skinning` mantém o cálculo das poses na CPU para ajudar a identificar o custo dessa etapa. O relatório guarda as opções usadas.
+
+Em um build desktop compilado com `PS2X_ENABLE_VULKAN=ON`, `--launcher-selection` usa a seleção que o launcher envia ao jogo. A inicialização pelo launcher volta ao OpenGL quando o driver ou o loader está indisponível, ou quando a edição ou as opções de apresentação ainda precisam de validação no Vulkan. A opção Automático usa OpenGL.
+
+`--render-worker` ativa a thread experimental do Vulkan. `--require-vulkan-gain` exige duas passagens por API, como em `--sequence ABBA`, e gera um erro depois de registrar o relatório se algum trecho comparável perder FPS ou apresentar p95/p99 maiores. O modo de perfil fica em uma rodada separada.
+
+Confira a equivalência visual em uma execução separada, com as mesmas cenas e configurações. Os diagnósticos do Vulkan identificam efeitos ainda incompletos. O caminho direto do protótipo se limita à cena nativa USA. A rota PAL em compatibilidade GS permite coletar a referência OpenGL separadamente com `--sequence A`, usando um arquivo de rota PAL e o boot `SCES_533.26`.
+
+## Medições de 7 de dezembro de 2026
+
+### Windows
+
+RTX 2060, USA SCUS-97472, [corredor e escadarias](../tools/benchmarks/usa-vulkan-corridor.json), VBlanks 4540 a 5799, resolução interna 1× e predefinição Original. Desligamos FXAA, FSR, geração de quadros e limite de 30 FPS. Cada par usa o mesmo executável, o mesmo trecho e um cartão de memória idêntico. Foi uma passagem por renderizador em cada par, sem aquecimento.
+
+| Build e ordem do par | Renderizador | Quadros novos/s | Intervalo p95 | Intervalo p99 |
+| --- | --- | ---: | ---: | ---: |
+| Inicial, OpenGL → Vulkan | OpenGL | 55,35 | 33,33 ms | 37,58 ms |
+| Inicial, OpenGL → Vulkan | Vulkan direto | 42,44 | 37,09 ms | 48,40 ms |
+| Com espera da GPU adiada, Vulkan → OpenGL | Vulkan direto | 55,54 | 26,64 ms | 32,81 ms |
+| Com espera da GPU adiada, Vulkan → OpenGL | OpenGL | 59,65 | 16,69 ms | 17,55 ms |
+
+O Vulkan ficou **6,9% abaixo** do OpenGL em quadros novos no par mais recente. A melhora observada de 42,44 para 55,54 FPS entre builds inclui mudança de código, ordem das passagens e variação da referência OpenGL. O p95 do Vulkan ainda ficou 9,95 ms acima da referência mais recente. A swapchain Vulkan usou FIFO e registrou apresentações aceitas pela fila. A leitura física da tela e a equivalência visual da campanha ainda estão pendentes. O log do último build indicou volumes de sombra ignorados.
+
+Para repetir o trecho medido, use `--route tools/benchmarks/usa-vulkan-corridor.json --sequence BA --timeout 330` no comando acima, sem os argumentos `--scene`. A rota completa permanece disponível para as outras cenas.
+
+### Android
+
+No Adreno 810, o diagnóstico inicial com OpenGL ES registrou **59,2 quadros novos/s** em uma janela de cinco segundos da abertura. Na região anterior ao corredor, quatro janelas completas de cinco segundos deram mediana de **41,55 quadros novos/s**, p95 de **39,95 ms** e p99 de **61,72 ms**. Os percentis são medianas dos percentis de cada janela.
+
+A passagem inicial com Vulkan direto registrou aproximadamente **6 a 7 apresentações aceitas/s** e foi interrompida antes de alcançar a região medida com GLES. O contador Vulkan mede aceitação na fila. Falta uma comparação móvel na mesma cena e uma nova execução com a versão que adia a espera da GPU e apresenta os quadros de vídeo pela swapchain.
+
+### Cobertura
+
+- Windows, RTX 2060 e Intel UHD 630. Seis casos do laboratório Vulkan por GPU, cobrindo classificação de alfa e profundidade, geometria, bloom legado, histórico, efeitos de tela e swapchain com redimensionamento.
+- Android ARM64. Compilação do runtime com Vulkan e vinculação com os objetos de jogo usados na QA local. Uma versão anterior do laboratório passou no Adreno 810 em geometria, efeitos de tela e histórico. A execução em aparelho dos últimos ajustes de apresentação e dos testes instrumentados do pacote final continua pendente.
+- Conquistas Android. Catálogo de 17 emblemas, persistência e notificação localizada em português, inglês, espanhol e japonês. A instrumentação do catálogo e da notificação usa eventos de teste, e a validação com uma conquista obtida na campanha continua pendente.
+- Ativação pública do Vulkan depende de desempenho, fidelidade visual, fluxos de vídeo e testes mais amplos de campanha em USA e PAL.
+
+## Medição intermediária de 8 de dezembro de 2026
+
+O primeiro build do dia tinha a correção de textura ausente, agrupamento dos passes de alfa em malhas compatíveis e o modo de apresentação configurável. As sombras por volume e o skinning Vulkan ainda estavam em implementação. Repetimos a mesma rota USA e configurações 1× no Windows com RTX 2060, na ordem Vulkan e depois OpenGL. Reutilizamos 284 objetos do GAMECORE compilados anteriormente para vincular o runtime de teste.
+
+| Renderizador | Quadros novos/s | Intervalo p95 | Intervalo p99 |
+| --- | ---: | ---: | ---: |
+| Vulkan direto, `immediate` | 46,51 | 39,70 ms | 58,20 ms |
+| OpenGL | 58,47 | 17,21 ms | 33,34 ms |
+
+O Vulkan ficou 20,5% abaixo do OpenGL nesta passagem. Em outra execução do mesmo binário, com perfil por quadro, o Vulkan marcou 54,96 quadros novos/s e p95 de 27,15 ms. A variação entre passagens exige mais repetições para isolar o custo de cada mudança. Os logs registraram picos de 95% de um núcleo na thread do jogo. Na abertura, alguns quadros gastaram 25 a 34 ms em renderização e menos de 1 ms na chamada de apresentação. A compilação a frio e a campanha PAL continuam fora da cobertura deste teste.
+
+### Windows com sombras, skinning e seleção pelo launcher
+
+No mesmo corredor USA, fizemos dois pares BA adicionais com janela oculta e configuração Original a 1×. O Vulkan confirmou `immediate` e registrou apresentações aceitas pela swapchain. Os builds incluem os volumes de sombra e skinning em GPU para Vulkan no desktop. A thread de renderização ficou desligada na primeira dupla e ligada na segunda.
+
+| Par | API | Quadros novos/s | Intervalo p95 | Intervalo p99 |
+| --- | --- | ---: | ---: | ---: |
+| Renderização Vulkan na thread do jogo | Vulkan | 31,62 | 59,35 ms | 73,92 ms |
+| Renderização Vulkan na thread do jogo | OpenGL | 46,65 | 41,78 ms | 71,49 ms |
+| Thread experimental Vulkan | Vulkan | 42,28 | 47,33 ms | 69,24 ms |
+| Thread experimental Vulkan | OpenGL | 56,01 | 33,32 ms | 35,14 ms |
+
+O par mais recente ficou 24,5% abaixo do OpenGL em novos quadros por segundo. O OpenGL variou entre as passagens e cada número vem de uma execução, o que impede atribuir a diferença entre pares exclusivamente à thread. As taxas de submissão e apresentação do Vulkan ficaram praticamente iguais dentro do trecho. A investigação do gargalo se concentra na produção de quadros. O caminho Vulkan continua experimental e fora dos builds públicos. Estão pendentes a validação visual em campanha, o PAL, as sobreposições no jogo e a medição de preparação a frio.
+
+Em passagens de diagnóstico separadas do mesmo binário, com a thread experimental e `--profile`, o skinning por CPU registrou 53,58 FPS, p95 de 29,65 ms e p99 de 52,60 ms. Com a GPU, foram 53,84 FPS, p95 de 31,05 ms e p99 de 46,96 ms. A GPU reduziu o volume mediano de malhas no corredor de 682 para 97 KB por quadro. A cadência variou entre as passagens, e a diferença de FPS de 0,49% não justifica trocar a configuração padrão por placa.
+
+O perfil `--alpha-profile` contou aproximadamente 8.849 comandos de desenho `FB_ONLY` por quadro apresentado no corredor. A etapa que grava os comandos teve mediana de 9,09 ms e p95 de 18,63 ms. A espera pela submissão de geometria anterior ficou em 0,27 ms no p95. Classificar as faixas de alfa por triângulo eliminaria cerca de 2% daqueles comandos nessa rota. O agrupamento das fases de cor e profundidade usado pelo OpenGL é o caminho avaliado para reduzir os comandos restantes.
+
+### Agrupamento de alfa e profundidade
+
+O modo experimental `--alpha-pair` intercala os passes de triângulos consecutivos. Um desenho misto com N triângulos passa de 2N para N + 1 comandos, preservando a ordem de profundidade e mistura. Os testes de imagem com malhas rígidas e animadas verificaram igualdade de pixels com os desenhos individuais, inclusive em sobreposição, profundidade igual e corte no plano próximo.
+
+| Ordem | API | Quadros novos/s | Intervalo p95 | Intervalo p99 |
+| --- | --- | ---: | ---: | ---: |
+| Vulkan → OpenGL | Vulkan com agrupamento | 57,71 | 25,11 ms | 30,34 ms |
+| Vulkan → OpenGL | OpenGL | 57,58 | 18,30 ms | 33,79 ms |
+| OpenGL → Vulkan | OpenGL | 59,76 | 16,69 ms | 17,47 ms |
+| OpenGL → Vulkan | Vulkan com agrupamento | 59,59 | 21,14 ms | 24,26 ms |
+| Mediana das duas passagens | OpenGL | 58,67 | 17,50 ms | 25,63 ms |
+| Mediana das duas passagens | Vulkan com agrupamento | 58,65 | 23,12 ms | 27,30 ms |
+
+Os dois pares usaram o mesmo executável, disco, cartão e configuração, sem perfil. A thread experimental e o agrupamento ficaram ativos nas rodadas Vulkan. A mediana de FPS ficou praticamente empatada. No Vulkan, o p95 ficou 5,63 ms acima do OpenGL e o p99 ficou 1,68 ms acima. A verificação de ganho rejeitou a matriz. Para repetir, use `--launcher-selection --render-worker --alpha-pair --sequence BAAB --require-vulkan-gain` com a rota do corredor.
+
+### Investigação da cadência no Windows USA
+
+Cruzamos os intervalos pelo VBlank de chegada e mantivemos as amostras em que os contadores de apresentação, submissão e VBlank avançaram exatamente uma unidade nas duas APIs. Nos pares AB e BA, o p95 do Vulkan foi de 20,78 e 22,38 ms, frente a 16,69 e 16,91 ms no OpenGL. A diferença apareceu nos 21 blocos de 60 VBlanks de cada par. Como o OpenGL registra após a troca do host e o Vulkan registra o retorno de `vkQueuePresentKHR`, esses números medem a cadência do aplicativo.
+
+O worker passou a confirmar uploads persistentes antes de desenhar o quadro quando o cache não precisa expulsar recursos. A geometria Vulkan passou a compartilhar os uniformes entre os passes de cor e profundidade, com seleção do passe por constante de especialização. A fixture de geometria cobre duas instâncias da mesma malha com transformações e limites de alfa diferentes.
+
+Em um ensaio descartado, o worker esperava até 7 ms antes de chamar `vkQueuePresentKHR`. A próxima entrega do jogo depende da conclusão do worker. A espera reduziu as submissões do jogo e as apresentações para 38,45/s, com p95 de 52,41 ms e p99 de 67,83 ms. Um controle separado com o mesmo binário e a espera desligada marcou 59,95/s, p95 de 21,12 ms e p99 de 23,95 ms. As duas passagens isolam a opção dentro do mesmo build, mas continuam sujeitas à variação entre execuções.
+
+No build com uniformes compartilhados e confirmação antecipada dos uploads, repetimos a matriz BAAB em janela oculta, com as mesmas configurações e o mesmo trecho USA.
+
+| Passagem | API | Quadros novos/s | Intervalo p95 | Intervalo p99 |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Vulkan | 53,18 | 31,35 ms | 43,00 ms |
+| 2 | OpenGL | 59,92 | 16,69 ms | 16,94 ms |
+| 3 | OpenGL | 59,82 | 16,69 ms | 16,89 ms |
+| 4 | Vulkan | 57,68 | 24,91 ms | 32,95 ms |
+| Mediana | OpenGL | 59,87 | 16,69 ms | 16,91 ms |
+| Mediana | Vulkan | 55,43 | 28,13 ms | 37,97 ms |
+
+A matriz falhou na verificação de FPS e cadência. O laboratório Vulkan do Windows passou nos dez testes, incluindo comparação de pixels nos casos de alfa e profundidade, composição de sombras e redimensionamento da swapchain. O executável de campanha foi vinculado com 284 objetos já compilados. A medição a frio continua pendente.
+
+Em seguida, o agrupamento de alfa passou a reunir triângulos rígidos com cobertura comprovadamente disjunta. O caminho pareado preserva o tratamento de triângulos sobrepostos e próximos do corte. A espera de até 7 ms passou a ocorrer numa thread de apresentação. O worker entrega a imagem já adquirida, e o contador avança após o retorno bem-sucedido de `vkQueuePresentKHR`. Se a fila ainda contém uma imagem quando chega a próxima, o worker envia a anterior imediatamente. A troca de VSync, a troca de swapchain e as operações de estado drenam a apresentação pendente.
+
+| Ensaio Vulkan no mesmo executável | Quadros novos/s | Intervalo p95 | Intervalo p99 |
+| --- | ---: | ---: | ---: |
+| Agrupamento disjunto, apresentação imediata | 59,57 | 21,31 ms | 25,51 ms |
+| Agrupamento disjunto, espera em thread separada | 59,90 | 17,54 ms | 21,58 ms |
+
+Cada opção teve uma passagem preliminar. O laboratório Windows passou nos 13 testes, incluindo comparação exata de pixels para grupos de alfa, a cadência do temporizador e a conclusão de apresentações pendentes no teste de swapchain. Para repetir o caminho experimental, acrescente `--alpha-groups --paced-vulkan` ao comando da matriz BAAB acima. Ambas as opções são opt-in. A espera exige modo `immediate` no benchmark. A verificação exige ganho de FPS e ausência de aumento nos dois percentis.
+
+Na matriz BAAB com agrupamento disjunto e apresentação em thread separada, o ganho do ensaio preliminar ficou abaixo da referência OpenGL.
+
+| Passagem | API | Quadros novos/s | Intervalo p95 | Intervalo p99 |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Vulkan | 54,96 | 27,11 ms | 41,28 ms |
+| 2 | OpenGL | 58,46 | 16,79 ms | 33,73 ms |
+| 3 | OpenGL | 59,52 | 16,69 ms | 18,28 ms |
+| 4 | Vulkan | 55,54 | 26,75 ms | 45,49 ms |
+| Mediana | OpenGL | 58,99 | 16,74 ms | 26,00 ms |
+| Mediana | Vulkan | 55,25 | 26,93 ms | 43,39 ms |
+
+O Vulkan ficou 6,35% abaixo do OpenGL em quadros novos, com p95 10,19 ms maior e p99 17,39 ms maior. O resultado repetido mantém a PR em rascunho. A diferença entre o ensaio preliminar e as duas repetições mostra que a redução do atraso na apresentação não resolveu os picos de produção do quadro.
+
+O ensaio seguinte, com `--texture-set-cache`, reaproveita descritores entre quadros por textura e modo de endereçamento. O pool persistente tem 4.096 slots. Efeitos e excedentes continuam no pool transitório. O worker Vulkan também passou a registrar seu uso de CPU no mesmo campo `render` do OpenGL. O laboratório Windows passou nos 14 testes, incluindo substituição de textura e criação de descritor transitório no primeiro quadro.
+
+| Último par BA no mesmo executável | Quadros novos/s | Intervalo p95 | Intervalo p99 | Maior intervalo |
+| --- | ---: | ---: | ---: | ---: |
+| OpenGL | 59,67 | 16,69 ms | 17,38 ms | 37,25 ms |
+| Vulkan com cache e cadência em thread separada | 59,45 | 18,55 ms | 24,35 ms | 77,08 ms |
+
+O Vulkan ficou 0,22 quadro/s abaixo do OpenGL e os dois percentis ficaram acima da referência. Este par observa a variante com cache. A comparação isolada do custo dos descritores exige passagens adicionais no mesmo executável com o cache desligado. A cadência na tela, a campanha completa e o preparo a frio continuam pendentes.
+
+Em uma passagem de perfil separada com as mesmas opções, 1.260 quadros registraram 247 escritas de descritores persistentes, 982 escritas transitórias e mediana de 186 comandos de desenho economizados pelo agrupamento de alfa. O p95 do preparo dos desenhos foi de 5,96 ms e o da gravação dos comandos foi de 4,28 ms. A espera pela submissão anterior teve p95 de 0,03 ms. Os percentis dessas etapas foram calculados separadamente. O perfil da passagem ainda concentra o custo na preparação e na gravação dos desenhos.

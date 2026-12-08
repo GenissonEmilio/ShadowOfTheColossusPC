@@ -12,12 +12,12 @@ import sys
 import tempfile
 from achievement_data import PROGRESS_FILE
 from import_disc import PROFILES, import_disc, validate_disc
-from language import PREFERENCES, preferences, translate as tr
+from language import GRAPHICS_APIS, PREFERENCES, preferences, translate as tr
 from compile_inputs import file_sha256
 from pipeline import (BOOT, CompilationError, PAL_BOOT, Pipeline, PROCESS_FLAGS, WINDOWS,
                       build_directory, compatible_build_ids, compiler_tool, executable_name, read_completion_stamp)
 
-VERSION = "1.2.26"
+VERSION = "1.2.27"
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 APPLICATION_ID = "io.github.GenissonEmilio.ShadowOfTheColossusPC"
 PORTABLE_MARKER_NAME = "portable.ini"
@@ -480,6 +480,8 @@ class Library:
         graphics.save_display(*graphics.display())
         environment = self.game_environment(test)
         selected_preferences = preferences(self.directory)
+        if environment.get("SOTC_GRAPHICS_API") not in GRAPHICS_APIS:
+            environment["SOTC_GRAPHICS_API"] = selected_preferences["graphics_api"]
         if boot.name == PAL_BOOT:
             # Benchmark modes are selected directly on the runtime. Both normal
             # PAL modes boot with GS and the original IOP services.
@@ -524,7 +526,7 @@ class Library:
             print(f"[launcher] version={VERSION} disc={SERIAL_BY_BOOT[boot.name]} "
                   f"prompts={environment['SOTC_BUTTON_PROMPTS']} f1Language={graphics.menu_language()} "
                   f"campaignLanguage={campaign_language} launcherLanguage={selected_preferences['language']} "
-                  f"campaignChoice={campaign_choice}",
+                  f"campaignChoice={campaign_choice} graphicsApiRequested={environment['SOTC_GRAPHICS_API']}",
                   file=output, flush=True)
             if boot.name == PAL_BOOT:
                 print(f"[launcher] pal_renderer={pal_renderer}", file=output, flush=True)

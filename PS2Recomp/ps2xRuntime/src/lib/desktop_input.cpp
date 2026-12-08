@@ -29,6 +29,10 @@ uint64_t PromptProfile::variant() const
 
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
 #include "raylib.h"
+#if defined(PS2X_HAVE_VULKAN)
+#define GLFW_INCLUDE_NONE
+#include <GLFW/glfw3.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -64,6 +68,9 @@ namespace {
     bool mouseCamera = true, invertX = false, invertY = false;
     float sensitivity = 1.0f;
     bool captured = false, waitingRelease = true;
+#if defined(PS2X_HAVE_VULKAN)
+    GLFWwindow *capturedWindow = nullptr;
+#endif
     std::mutex mutex;
     State snapshot;
     PromptProfile promptSnapshot;
@@ -128,19 +135,44 @@ void gamepadActivity(PromptStyle style)
     pendingPadStyle = style;
 }
 
+#if defined(PS2X_HAVE_VULKAN)
+void pollVulkan(bool menuBlocked, GLFWwindow *presentationWindow)
+#else
 void poll(bool menuBlocked)
+#endif
 {
     const bool reset = resetPending.exchange(false);
     const bool padActivity = pendingPad;
     pendingPad = false;
     if (reset) waitingRelease = true;
-    const bool active = IsWindowFocused() && !menuBlocked && !reset;
+#if defined(PS2X_HAVE_VULKAN)
+    const bool focused = presentationWindow ? glfwGetWindowAttrib(presentationWindow, GLFW_FOCUSED) : IsWindowFocused();
+#else
+    const bool focused = IsWindowFocused();
+#endif
+    const bool active = focused && !menuBlocked && !reset;
     const bool wantCapture = active && mouseCamera;
+#if defined(PS2X_HAVE_VULKAN)
+    const bool changed = captured != wantCapture || (captured && capturedWindow != presentationWindow);
+    if (changed) {
+        if (captured) {
+            if (capturedWindow) glfwSetInputMode(capturedWindow, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+            else EnableCursor();
+        }
+        if (wantCapture) {
+            if (presentationWindow) glfwSetInputMode(presentationWindow, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+            else DisableCursor();
+        }
+        captured = wantCapture;
+        capturedWindow = wantCapture ? presentationWindow : nullptr;
+    }
+#else
     const bool changed = captured != wantCapture;
     if (changed) {
         if (wantCapture) DisableCursor(); else EnableCursor();
         captured = wantCapture;
     }
+#endif
     State next;
     bool desktopActivity = false;
     if (!active) waitingRelease = true;
@@ -187,6 +219,13 @@ void poll(bool menuBlocked)
         promptSnapshot.style = lastStyle;
     }
 }
+
+#if defined(PS2X_HAVE_VULKAN)
+void poll(bool menuBlocked)
+{
+    pollVulkan(menuBlocked, nullptr);
+}
+#endif
 
 void resetAfterStateLoad()
 {

@@ -3,6 +3,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#if defined(PS2X_HAVE_VULKAN)
+#include <span>
+#endif
 #include <string>
 #include <vector>
 
@@ -42,4 +45,10 @@ namespace ps2x::android
     const std::vector<uint8_t> &runnerBuildId();
     bool initializeRenderer();
     void shutdownRenderer();
+#if defined(PS2X_HAVE_VULKAN)
+    bool directVulkanPresentation();
+    bool directVulkanFrameVisible();
+    void setVulkanFallback(bool active, bool movie);
+    bool presentVulkanFallbackFrame(std::span<const uint8_t> rgba, uint32_t width, uint32_t height);
+#endif
 }

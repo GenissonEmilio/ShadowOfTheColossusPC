@@ -151,7 +151,7 @@ final class GameMenu {
                 buildControls();
                 break;
             case QUALITY: {
-                note(R.string.game_renderer_gles_status);
+                showRenderer();
                 float[] values = rendererValues();
                 if (values != null) buildQuality(values);
                 break;
@@ -185,6 +185,18 @@ final class GameMenu {
             note(options.supported() ? R.string.game_starting_options : R.string.game_legacy_options);
         }
         return values;
+    }
+
+    private void showRenderer() {
+        int active = activity.activeRenderer();
+        if (active == GraphicsRenderer.AUTOMATIC) return;
+        TextView current = new TextView(activity);
+        current.setText(text(R.string.game_renderer_active,
+                text(active == GraphicsRenderer.VULKAN ? R.string.game_renderer_vulkan : R.string.game_renderer_gles)));
+        content.addView(current);
+        if (activity.requestedRenderer() == GraphicsRenderer.VULKAN && active == GraphicsRenderer.OPENGL_ES) {
+            note(R.string.game_renderer_vulkan_fallback);
+        }
     }
 
     private void buildQuality(float[] values) {

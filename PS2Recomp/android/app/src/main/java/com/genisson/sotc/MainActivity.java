@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.BadParcelableException;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.StatFs;
@@ -27,10 +28,14 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.IntConsumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class MainActivity extends Activity {
     private static final int IMPORT_DISC = 100;
     private static final int IMPORT_PLAYER = 101;
+    private static final int RECOMP_CHANNEL_MAX_LENGTH = "tcp:65535:".length() + 32;
+    private static final Pattern RECOMP_CHANNEL = Pattern.compile("tcp:([1-9][0-9]{0,4}):[0-9a-f]{32}");
     private static final String BOOT_SHA256 = BuildConfig.PORTABLE ? PlayerPackage.BOOT_SHA256 : BuildConfig.BOOT_SHA256;
     private static final ThreadPoolExecutor DISK_WORKER = new ThreadPoolExecutor(
             1, 1, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
@@ -53,6 +58,7 @@ public final class MainActivity extends Activity {
     private LauncherScreen launcher;
     private boolean importing;
     private boolean launching;
+    private String pendingAchievementSession;
     private boolean resumed;
     private boolean lastGameRunning;
     private final Runnable refreshGameExit = new Runnable() {
@@ -79,6 +85,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        receiveLaunchIntent(getIntent(), state == null);
         preferences = getSharedPreferences("game", MODE_PRIVATE);
         discs = new DiscRepository(getFilesDir(), getCacheDir());
         player = new PlayerPackage(getFilesDir());
@@ -113,7 +120,28 @@ public final class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        receiveLaunchIntent(intent, true);
+    }
+
+    private void receiveLaunchIntent(Intent intent, boolean freshLaunch) {
+        pendingAchievementSession = freshLaunch ? achievementSessionFrom(intent) : null;
+        // Keep the credential in memory only, outside the Activity's retained Intent.
+        intent.replaceExtras((Bundle) null);
         setIntent(intent);
+    }
+
+    private static String achievementSessionFrom(Intent intent) {
+        if (!Intent.ACTION_MAIN.equals(intent.getAction())
+                || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null;
+        try {
+            if (!"1".equals(intent.getStringExtra("RECOMPLAUNCHER"))) return null;
+            String session = intent.getStringExtra(NativeGameActivity.EXTRA_RECOMP_SESSION);
+            if (session == null || session.length() > RECOMP_CHANNEL_MAX_LENGTH) return null;
+            Matcher match = RECOMP_CHANNEL.matcher(session);
+            return match.matches() && Integer.parseInt(match.group(1)) <= 65535 ? session : null;
+        } catch (BadParcelableException invalidExtras) {
+            return null;
+        }
     }
 
     private void chooseLanguage() {
@@ -212,15 +240,7 @@ public final class MainActivity extends Activity {
         launching = true;
         launcher.playButton.setEnabled(false);
         try {
-            Intent intent = new Intent(this, NativeGameActivity.class);
-            intent.putExtra("disc", verifiedDisc.directory().getAbsolutePath());
-            if (!gameRunning()) {
-                String session = getIntent().getStringExtra(NativeGameActivity.EXTRA_RECOMP_SESSION);
-                if (session != null) intent.putExtra(NativeGameActivity.EXTRA_RECOMP_SESSION, session);
-            }
-            intent.putExtra(LauncherLanguage.EXTRA_LANGUAGE, LauncherLanguage.current(this));
-            startActivity(intent);
-            getIntent().removeExtra(NativeGameActivity.EXTRA_RECOMP_SESSION);
+            startActivity(createGameIntent(verifiedDisc.directory(), gameRunning()));
         } catch (LinkageError | RuntimeException error) {
             launching = false;
             refresh();
@@ -228,6 +248,18 @@ public final class MainActivity extends Activity {
             new AlertDialog.Builder(this).setTitle(localized.getText(R.string.game_start_failed))
                     .setPositiveButton(localized.getText(R.string.game_close), null).show();
         }
+    }
+
+    Intent createGameIntent(File directory, boolean continuing) {
+        Intent intent = new Intent(this, NativeGameActivity.class);
+        intent.putExtra("disc", directory.getAbsolutePath());
+        intent.putExtra(GraphicsRenderer.EXTRA_RENDERER, GraphicsRenderer.requested(this));
+        intent.putExtra(LauncherLanguage.EXTRA_LANGUAGE, LauncherLanguage.current(this));
+        if (!continuing && pendingAchievementSession != null) {
+            intent.putExtra(NativeGameActivity.EXTRA_RECOMP_SESSION, pendingAchievementSession);
+        }
+        pendingAchievementSession = null;
+        return intent;
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {

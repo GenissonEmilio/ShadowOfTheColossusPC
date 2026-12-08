@@ -22,24 +22,24 @@ final class LauncherSettingsInstrumentation {
         String settings = labels.getString(R.string.launcher_settings);
         String graphics = labels.getString(R.string.launcher_graphics);
         String effects = labels.getString(R.string.game_effects);
-        GameOptions.Option capOption = GameOptions.Option.CAP_30;
-        float saved = GameOptions.requested(launcher)[capOption.ordinal()];
+        String[] renderers = labels.getResources().getStringArray(R.array.game_renderers);
+        int saved = GraphicsRenderer.requested(launcher);
         try {
             click(ui, settings);
             reveal(ui, settings, AccessibilityNodeInfo::isHeading);
             reveal(ui, graphics, AccessibilityNodeInfo::isHeading);
-            reveal(ui, labels.getString(R.string.game_renderer_gles_status), node -> true);
+            for (String renderer : renderers) reveal(ui, renderer, AccessibilityNodeInfo::isClickable);
+            reveal(ui, renderers[saved], AccessibilityNodeInfo::isSelected);
 
-            String cap = labels.getString(R.string.game_cap30);
-            String value = labels.getString(Float.isNaN(saved) ? R.string.launcher_graphics_default
-                    : saved == 0 ? R.string.launcher_graphics_off : R.string.launcher_graphics_on);
-            click(ui, labels.getString(R.string.game_option_value, cap, value));
-            reveal(ui, cap, AccessibilityNodeInfo::isHeading);
-            boolean enable = saved != 1f;
-            click(ui, labels.getString(enable ? R.string.launcher_graphics_on : R.string.launcher_graphics_off));
-            reveal(ui, settings, AccessibilityNodeInfo::isHeading);
-            check(GameOptions.requested(launcher)[capOption.ordinal()] == (enable ? 1f : 0f),
-                    "graphics option changed visually without saving");
+            int next = saved == GraphicsRenderer.VULKAN ? GraphicsRenderer.OPENGL_ES : GraphicsRenderer.VULKAN;
+            click(ui, renderers[next]);
+            reveal(ui, renderers[next], AccessibilityNodeInfo::isSelected);
+            check(GraphicsRenderer.requested(launcher) == next, "renderer changed visually without saving");
+            if (next == GraphicsRenderer.VULKAN) {
+                int note = GraphicsRenderer.deviceAdvertisesVulkan(launcher)
+                        ? R.string.launcher_renderer_vulkan_experimental : R.string.launcher_renderer_vulkan_unavailable;
+                reveal(ui, labels.getString(note), node -> true);
+            }
 
             click(ui, effects);
             reveal(ui, effects, AccessibilityNodeInfo::isHeading);
@@ -48,7 +48,7 @@ final class LauncherSettingsInstrumentation {
             click(ui, labels.getString(R.string.game_menu_back));
             reveal(ui, settings, AccessibilityNodeInfo::isClickable);
         } finally {
-            test.runOnMainSync(() -> GameOptions.store(launcher, capOption, saved));
+            test.runOnMainSync(() -> GraphicsRenderer.request(launcher, saved));
         }
     }
 

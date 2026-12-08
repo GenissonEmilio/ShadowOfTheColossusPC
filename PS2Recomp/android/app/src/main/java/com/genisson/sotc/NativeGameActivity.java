@@ -17,6 +17,7 @@ import android.view.DisplayCutout;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
 
@@ -34,6 +35,8 @@ public final class NativeGameActivity extends NativeActivity {
     public static native void nativePause(boolean paused);
     private static native void nativeSetWidescreen(boolean enabled, float aspect);
     private static native void nativeSetRefreshRate(float hz);
+    private static native void nativeSetRendererPreference(int renderer);
+    private static native int nativeRendererBackend();
     static native float[] nativeOptionValues();
     static native void nativeApplyOptions(float[] options);
     static native int nativeOptionCapabilities();
@@ -47,6 +50,9 @@ public final class NativeGameActivity extends NativeActivity {
     private GameMenu menu;
     private boolean overlayAttached;
     private boolean resumed;
+    private int requestedRenderer;
+    private boolean rendererBridge;
+    private boolean rendererReported;
     private SharedPreferences displayPreferences;
     private DisplayManager displays;
     private boolean refreshRateSupported;
@@ -56,10 +62,15 @@ public final class NativeGameActivity extends NativeActivity {
         @Override public void onDisplayChanged(int id) { updateRefreshRate(); }
     };
     private android.window.OnBackInvokedCallback backCallback;
+    private final Runnable reportRenderer = this::reportRendererFallback;
     private final Runnable refreshAchievement = this::refreshAchievementToast;
 
     @Override protected void onCreate(Bundle state) {
-        String launchLanguage = getIntent().getStringExtra(LauncherLanguage.EXTRA_LANGUAGE);
+        Intent intent = getIntent();
+        String session = state == null && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+                ? intent.getStringExtra(EXTRA_RECOMP_SESSION) : null;
+        intent.removeExtra(EXTRA_RECOMP_SESSION);
+        String launchLanguage = intent.getStringExtra(LauncherLanguage.EXTRA_LANGUAGE);
         Context labels = LauncherLanguage.localized(this, launchLanguage);
         if (BuildConfig.PORTABLE && !attachRunner()) {
             // NativeActivity still needs its lifecycle. The bootstrap has no
@@ -75,20 +86,25 @@ public final class NativeGameActivity extends NativeActivity {
         displayPreferences = getSharedPreferences("sotc-display", MODE_PRIVATE);
         android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
         updateDisplayMode(metrics.widthPixels, metrics.heightPixels);
-        String disc = getIntent().getStringExtra("disc");
+        String disc = intent.getStringExtra("disc");
         if (disc != null) {
             File saves = new File(getFilesDir(), "memcards");
             saves.mkdirs();
             nativeConfigure(disc, new File(disc, DiscImageImporter.BOOT_FILE).getAbsolutePath(),
                     saves.getAbsolutePath(), new File(getFilesDir(), "last-game.log").getAbsolutePath(), 100);
         }
-        String session = getIntent().getStringExtra(EXTRA_RECOMP_SESSION);
-        if (session != null) {
-            try {
-                nativeSetAchievementSession(session);
-            } catch (UnsatisfiedLinkError legacyRunner) {
-                // Previously prepared runners can still play through the bootstrap.
-            }
+        requestedRenderer = GraphicsRenderer.validated(intent.getIntExtra(
+                GraphicsRenderer.EXTRA_RENDERER, GraphicsRenderer.AUTOMATIC));
+        try {
+            nativeSetRendererPreference(requestedRenderer);
+            rendererBridge = true;
+        } catch (UnsatisfiedLinkError legacyRunner) {
+            // The previously prepared runner uses the default OpenGL ES path.
+        }
+        try {
+            nativeSetAchievementSession(session);
+        } catch (UnsatisfiedLinkError legacyRunner) {
+            // Previously prepared runners can still play through the bootstrap.
         }
         AchievementCatalog achievements = AchievementCatalog.load(this);
         if (!achievements.badges().isEmpty()) {
@@ -99,7 +115,7 @@ public final class NativeGameActivity extends NativeActivity {
                 // A previous runner can still draw its own notification.
             }
         }
-        GameOptions options = new GameOptions(this);
+        GameOptions options = new GameOptions(this, rendererBridge);
         super.onCreate(state);
         gameAttached = true;
         refreshRateSupported = options.supported();
@@ -210,8 +226,30 @@ public final class NativeGameActivity extends NativeActivity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        // Continuing a game keeps its existing native session.
+        intent.removeExtra(EXTRA_RECOMP_SESSION);
         setIntent(intent);
         if (menu != null) menu.setLaunchLanguage(intent.getStringExtra(LauncherLanguage.EXTRA_LANGUAGE));
+    }
+
+    int activeRenderer() {
+        return rendererBridge ? GraphicsRenderer.validated(nativeRendererBackend()) : GraphicsRenderer.OPENGL_ES;
+    }
+
+    int requestedRenderer() { return requestedRenderer; }
+
+    private void reportRendererFallback() {
+        if (!resumed || rendererReported || requestedRenderer != GraphicsRenderer.VULKAN) return;
+        int active = activeRenderer();
+        if (active == GraphicsRenderer.AUTOMATIC) {
+            getWindow().getDecorView().postDelayed(reportRenderer, 500);
+            return;
+        }
+        rendererReported = true;
+        if (active == GraphicsRenderer.OPENGL_ES) {
+            Context labels = LauncherLanguage.localized(this, getIntent().getStringExtra(LauncherLanguage.EXTRA_LANGUAGE));
+            Toast.makeText(this, labels.getText(R.string.game_renderer_vulkan_fallback), Toast.LENGTH_LONG).show();
+        }
     }
 
     private void immersive() {
@@ -281,6 +319,7 @@ public final class NativeGameActivity extends NativeActivity {
     }
     @Override protected void onPause() {
         resumed = false;
+        getWindow().getDecorView().removeCallbacks(reportRenderer);
         if (controls != null) controls.releaseAll();
         if (gameAttached) {
             nativeReleaseInput();
@@ -293,6 +332,7 @@ public final class NativeGameActivity extends NativeActivity {
         resumed = true;
         if (gameAttached) {
             updatePauseState();
+            reportRendererFallback();
         }
     }
     @Override public void onBackPressed() {

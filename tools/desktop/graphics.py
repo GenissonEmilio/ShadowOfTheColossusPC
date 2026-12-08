@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from typing import NamedTuple
 from language import translate as tr
 
 WINDOW_RESOLUTIONS = (
@@ -30,11 +31,33 @@ RECOMP_SETTINGS_KEYS = ("fullscreen", "screen", "window_resolution", "vsync", "u
 USA_CAMPAIGN_LANGUAGES = {"1": "auto", "2": "en", "3": "pt-BR"}
 
 
+VULKAN_FALLBACK = "Vulkan indisponível nesta sessão. O jogo iniciou com OpenGL."
+
+
+class GameGraphics(NamedTuple):
+    requested: str | None = None
+    active: str | None = None
+    fallback: bool = False
+
+
 class Graphics:
     def __init__(self, library):
         self.library = library
         self.config = library.player_directory / "celosia_settings.cfg"
         self.shader_config = library.directory / "shader.json"
+
+    def last_game_api(self):
+        try:
+            with (self.library.directory / "last-game.log").open(encoding="utf-8", errors="replace") as log:
+                # The runtime reports its API during initialization. Keep repeated reads bounded.
+                startup = log.read(128 * 1024)
+        except OSError:
+            return GameGraphics()
+        requested = re.search(r"^\[launcher\] (?:.* )?graphicsApiRequested=(auto|opengl|vulkan)$", startup, re.M)
+        active = re.search(r"^\[graphics\] active=(opengl|vulkan)(?=\s|$)", startup, re.M)
+        fallback = bool(active and active[1] == "opengl" and re.search(
+            r"^\[graphics\] Vulkan .*; using OpenGL", startup[:active.start()], re.M))
+        return GameGraphics(requested[1] if requested else None, active[1] if active else None, fallback)
 
     def settings(self):
         values = {}

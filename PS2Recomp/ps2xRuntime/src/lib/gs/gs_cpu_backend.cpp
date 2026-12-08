@@ -3,6 +3,10 @@
 #include "runtime/native_renderer.h"
 #include "runtime/ps2_stats.h"
 #include "runtime/gs/gs_parallel.h"
+#if defined(__ANDROID__) && defined(PS2X_HAVE_VULKAN)
+#include "Stubs/MPEG.h"
+#include "runtime/ps2_android_runtime.h"
+#endif
 #include <climits>
 
 namespace
@@ -3417,6 +3421,11 @@ PresentationFrame GSCpuBackend::Present(const GSPresentationRequest &request)
         // The window already presents these frames on the GPU. The queued
         // VBlank capture is only needed for the GS and diagnostic paths.
         if (reuseNativeCapture && native_renderer::sharedFrameReady())
+            return {};
+#elif defined(__ANDROID__) && defined(PS2X_HAVE_VULKAN)
+        // Until Vulkan accepts a game frame and during PSS movies, the host
+        // still needs the queued GS display. Explicit captures also bypass this.
+        if (reuseNativeCapture && ps2x::android::directVulkanFrameVisible() && !ps2_stubs::mpegPlaybackActive())
             return {};
 #endif
         const GSPmodeState pmode = decodePmode(request.pmode);

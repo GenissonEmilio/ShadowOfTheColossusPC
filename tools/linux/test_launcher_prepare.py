@@ -9,6 +9,7 @@ import tempfile
 
 PROBE = r'''
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -34,6 +35,7 @@ def settle(predicate, description):
 
 
 def probe(out):
+    os.environ.pop('SOTC_GRAPHICS_API', None)
     data = out / 'profile'
     args = argparse.Namespace(data_dir=data, page='home', rom=None, test_game=False,
                               screenshot=None, no_update_check=True)
@@ -73,8 +75,9 @@ def probe(out):
     failure = Attempt(subprocess.CalledProcessError(1, ['fixture-compiler']), ready=True)
     retry = Attempt(ready=True)
     play = Attempt(ready=True)
+    restart = Attempt(ready=True)
     close = Attempt()
-    attempts = iter((success, failure, retry, play, close))
+    attempts = iter((success, failure, retry, play, restart, close))
     build_calls = []
     launches = []
     errors = []
@@ -101,8 +104,12 @@ def probe(out):
 
     game = Game()
 
-    def popen(command, **kwargs):
-        launches.append(command)
+    def popen(command, *, env, stdout, **kwargs):
+        api = env['SOTC_GRAPHICS_API']
+        launches.append((command, api))
+        if api == 'vulkan':
+            print('[graphics] Vulkan startup failed; using OpenGL: no compatible device', file=stdout)
+        print('[graphics] active=opengl', file=stdout, flush=True)
         return game
 
     app = Launcher(args)
@@ -147,13 +154,29 @@ def probe(out):
         assert app.compile_button.is_sensitive() and app.play_button.is_sensitive()
         assert not launches and app.process is None
 
+        from language import preferences
+        app.graphics_api.set_active_id('vulkan')
+        assert preferences(data)['graphics_api'] == 'vulkan'
         app.play_button.clicked()
         settle(lambda: app.process is game, 'Play did not launch the fixture explicitly')
-        assert launches == [[str(executable), str(boot)]]
+        assert launches == [([str(executable), str(boot)], 'vulkan')]
         assert not app.compile_button.is_sensitive()
+        fallback = 'Vulkan was unavailable for this session. The game started with OpenGL.'
+        settle(lambda: app.status.get_text() == fallback, 'Launcher did not show the active fallback')
         game.returncode = 0
         settle(lambda: app.process is None, 'Launcher did not recover after the game exited')
+        assert preferences(data)['graphics_api'] == 'vulkan'
         assert app.compile_button.is_sensitive()
+
+        app.graphics_api.set_active_id('opengl')
+        assert preferences(data)['graphics_api'] == 'opengl'
+        game.returncode = None
+        app.play_button.clicked()
+        settle(lambda: app.process is game, 'Play did not launch the fixture again')
+        assert launches[-1] == ([str(executable), str(boot)], 'opengl')
+        game.returncode = 0
+        settle(lambda: app.process is None, 'Launcher did not recover after the restarted game exited')
+        assert app.status.get_style_context().has_class('ready')
 
         app.compile_button.clicked()
         settle(close.started.is_set, 'Compile did not start before closing')
@@ -162,8 +185,8 @@ def probe(out):
         assert not app.window.get_visible() and not quit_calls
         close.release.set()
         settle(lambda: quit_calls, 'Launcher did not finish closing after compilation')
-        assert len(launches) == 1 and app.process is None
-        assert len(build_calls) == 5 and all(disc == boot.parent and tid != main_thread for disc, tid in build_calls)
+        assert len(launches) == 2 and app.process is None
+        assert len(build_calls) == 6 and all(disc == boot.parent and tid != main_thread for disc, tid in build_calls)
     finally:
         success.release.set()
         close.release.set()
@@ -208,4 +231,4 @@ if __name__ == '__main__':
                 if (out / log).is_file():
                     print((out / log).read_text(encoding='utf-8'), file=sys.stderr)
             raise SystemExit('Compile and play smoke test failed')
-    print('Passed: compile readiness, progress, focus, failure, retry, explicit play and close')
+    print('Passed: compilation, focus, explicit play, graphics selection, fallback, restart and close')

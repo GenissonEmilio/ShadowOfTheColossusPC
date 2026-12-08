@@ -27,10 +27,22 @@
       "id": "launcher",
       "format": "json",
       "file": [{ "path": "{local}/ShadowOfTheColossusPC/launcher-preferences.json" }],
-      "new": { "pal_renderer": "\"auto\"", "infinite_health": "false", "infinite_grip": "false" }
+      "new": { "graphics_api": "\"auto\"", "pal_renderer": "\"auto\"", "infinite_health": "false", "infinite_grip": "false" }
     }
   ],
   "settings": [
+    {
+      "id": "graphics_api",
+      "label": "Graphics API",
+      "help": "Automatic uses OpenGL. Changes apply on the next launch. The game uses OpenGL if Vulkan cannot start.",
+      "in": "launcher",
+      "defaults": { "graphics_api": "\"auto\"" },
+      "choices": [
+        { "label": "Automatic", "set": { "graphics_api": "\"auto\"" } },
+        { "label": "OpenGL", "set": { "graphics_api": "\"opengl\"" } },
+        { "label": "Vulkan (experimental)", "set": { "graphics_api": "\"vulkan\"" } }
+      ]
+    },
     {
       "id": "pal_renderer",
       "label": "PAL renderer",

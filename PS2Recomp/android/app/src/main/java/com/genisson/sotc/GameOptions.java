@@ -15,6 +15,7 @@ final class GameOptions {
     static final int FRAME_GENERATION = 1 << 1;
     static final int FSR = 1 << 2;
     static final int SAVE_STATES = 1 << 3;
+    private static final int VSYNC_CONTROL = 1 << 4;
     static final int TEXTURE_LIMIT_SHIFT = 8;
 
     // Native index order lives in ps2_android_runtime.cpp. Preference keys
@@ -61,9 +62,11 @@ final class GameOptions {
 
     private final Context context;
     private final boolean supported;
+    private final boolean reportsRenderer;
 
-    GameOptions(Context context) {
+    GameOptions(Context context, boolean reportsRenderer) {
         this.context = context;
+        this.reportsRenderer = reportsRenderer;
         boolean applied = false;
         try {
             NativeGameActivity.nativeApplyOptions(requested(context));
@@ -93,6 +96,7 @@ final class GameOptions {
             case ANTI_ALIASING -> (capabilities & FXAA) != 0;
             case UPSCALE_FSR -> (capabilities & FSR) != 0;
             case FRAME_GENERATION -> (capabilities & FRAME_GENERATION) != 0;
+            case VSYNC -> !reportsRenderer || (capabilities & VSYNC_CONTROL) != 0;
             default -> true;
         };
     }

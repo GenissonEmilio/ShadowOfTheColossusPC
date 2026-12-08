@@ -60,7 +60,14 @@
     <string name="launcher_graphics_default">Default</string>
     <string name="launcher_graphics_off">Off</string>
     <string name="launcher_graphics_on">On</string>
-    <string name="game_renderer_gles_status">Renderer · OpenGL ES</string>
+    <string name="launcher_renderer_next_start">Your renderer choice applies the next time you start the game.</string>
+    <string name="launcher_renderer_vulkan_experimental">Vulkan is experimental. This build uses OpenGL ES for gameplay.</string>
+    <string name="launcher_renderer_vulkan_unavailable">This device does not advertise Vulkan support. The next launch will use OpenGL ES.</string>
+    <string name="game_renderer">Renderer</string>
+    <string name="game_renderer_auto">Automatic</string>
+    <string name="game_renderer_vulkan_experimental">Vulkan (experimental)</string>
+    <string name="game_renderer_active">Active renderer · %1$s</string>
+    <string name="game_renderer_vulkan_fallback">Vulkan is unavailable. The game is using OpenGL ES.</string>
     <string name="game_cap30">Limit to 30 FPS</string>
     <string name="game_show_fps">Show FPS</string>
     <string name="game_volume">Volume</string>

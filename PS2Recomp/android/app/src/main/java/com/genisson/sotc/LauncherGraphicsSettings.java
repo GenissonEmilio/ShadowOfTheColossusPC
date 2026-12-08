@@ -148,7 +148,9 @@ final class LauncherGraphicsSettings {
         rows = panel();
         add(page, rows, 0);
         note(R.string.launcher_graphics, true);
-        note(R.string.game_renderer_gles_status, false);
+        rendererChoices();
+        TextView rendererNote = note(R.string.launcher_renderer_next_start, false);
+        refresh(() -> rendererNote.setText(text(rendererNoteResource())));
 
         boolean wide = activity.getResources().getConfiguration().screenWidthDp >= 700;
         LinearLayout groups = new LinearLayout(activity);
@@ -182,6 +184,38 @@ final class LauncherGraphicsSettings {
         optionChoice(R.string.game_volume, VOLUME, volumeLevels);
         rows = page;
         note(R.string.launcher_graphics_capabilities, false);
+    }
+
+    private void rendererChoices() {
+        note(R.string.game_renderer, false);
+        boolean compact = activity.getResources().getConfiguration().screenWidthDp < 360
+                || activity.getResources().getConfiguration().fontScale >= 1.3f;
+        LinearLayout options = new LinearLayout(activity);
+        options.setOrientation(compact ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        add(rows, options, 8);
+        String[] names = strings(R.array.game_renderers);
+        for (int i = 0; i < names.length; ++i) {
+            int renderer = i;
+            Button button = action(names[i], false);
+            button.setGravity(Gravity.CENTER);
+            button.setTextSize(14);
+            button.setLetterSpacing(0f);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(compact ? MATCH_PARENT : 0,
+                    compact ? WRAP_CONTENT : MATCH_PARENT, compact ? 0 : 1);
+            if (i > 0) {
+                if (compact) params.topMargin = dp(8);
+                else params.setMarginStart(dp(8));
+            }
+            options.addView(button, params);
+            refresh(() -> {
+                select(button, renderer == GraphicsRenderer.requested(activity));
+                button.setPaddingRelative(dp(6), dp(9), dp(6), dp(9));
+            });
+            button.setOnClickListener(view -> {
+                GraphicsRenderer.request(activity, renderer);
+                refreshVisiblePages();
+            });
+        }
     }
 
     private void buildEffects() {
@@ -244,6 +278,14 @@ final class LauncherGraphicsSettings {
 
     private static float effectValue(GameOptions.Effect effect, int progress) {
         return effect.min() + effect.step() * progress;
+    }
+
+    private int rendererNoteResource() {
+        if (GraphicsRenderer.requested(activity) != GraphicsRenderer.VULKAN) {
+            return R.string.launcher_renderer_next_start;
+        }
+        return GraphicsRenderer.deviceAdvertisesVulkan(activity)
+                ? R.string.launcher_renderer_vulkan_experimental : R.string.launcher_renderer_vulkan_unavailable;
     }
 
     private void resolution() {

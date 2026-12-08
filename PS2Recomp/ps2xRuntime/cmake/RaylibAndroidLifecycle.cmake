@@ -187,6 +187,85 @@ replace_android_source([=[        } break;
         {
             platform.appEnabled = true;]=])
 
+target_include_directories(raylib PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../platform/android")
+replace_android_source([=[// Local Variables Definition
+//----------------------------------------------------------------------------------
+#define KEYCODE_MAP_SIZE 162]=] [=[// Local Variables Definition
+//----------------------------------------------------------------------------------
+#include "raylib_presentation.inc"
+
+#define KEYCODE_MAP_SIZE 162]=])
+
+replace_android_source([=[static void AndroidCommandCallback(struct android_app *app, int32_t cmd)
+{
+    switch (cmd)]=] [=[static void AndroidCommandCallback(struct android_app *app, int32_t cmd)
+{
+    if (sotcAndroidDispatchPresentationEvent(app, cmd))
+    {
+        if (cmd == APP_CMD_INIT_WINDOW)
+            AndroidUpdateNativeViewport();
+        return;
+    }
+    switch (cmd)]=])
+
+replace_android_source([=[void SwapScreenBuffer(void)
+{
+    eglSwapBuffers(platform.device, platform.surface);
+}]=] [=[void SwapScreenBuffer(void)
+{
+    if (!sotcEglWindowDetached)
+        eglSwapBuffers(platform.device, platform.surface);
+}]=])
+
+replace_android_source([=[    }
+}
+
+//----------------------------------------------------------------------------------
+// Module Internal Functions Definition
+//----------------------------------------------------------------------------------
+
+// Initialize platform: graphics, inputs and more]=] [=[    }
+    if (sotcPresentationCallback)
+        sotcPresentationCallback(SOTC_ANDROID_EVENTS_POLLED, platform.app->window);
+}
+
+//----------------------------------------------------------------------------------
+// Module Internal Functions Definition
+//----------------------------------------------------------------------------------
+
+// Initialize platform: graphics, inputs and more]=])
+
+replace_android_source([=[void ClosePlatform(void)
+{
+    // Close surface, context and display]=] [=[void ClosePlatform(void)
+{
+    sotcEglWindowDetached = false;
+    sotcActivityResumed = false;
+    sotcPresentationCallback = NULL;
+    // Close surface, context and display]=])
+
+replace_android_source([=[    const EGLint framebufferAttribs[] =
+    {
+        EGL_RENDERABLE_TYPE,]=] [=[    EGLint framebufferAttribs[] =
+    {
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+        EGL_RENDERABLE_TYPE,]=])
+
+replace_android_source([=[    // Get an appropriate EGL framebuffer configuration
+    eglChooseConfig(platform.device, framebufferAttribs, &platform.config, 1, &numConfigs);]=] [=[    // The direct Vulkan diagnostic keeps this GLES context alive on a pbuffer.
+    const char *vulkanDirect = getenv("SOTC_ANDROID_VULKAN_DIRECT");
+    if (vulkanDirect && strcmp(vulkanDirect, "1") == 0)
+        framebufferAttribs[1] |= EGL_PBUFFER_BIT;
+    if (!eglChooseConfig(platform.device, framebufferAttribs, &platform.config, 1, &numConfigs) || numConfigs == 0)
+    {
+        framebufferAttribs[1] = EGL_WINDOW_BIT;
+        if (!eglChooseConfig(platform.device, framebufferAttribs, &platform.config, 1, &numConfigs) || numConfigs == 0)
+        {
+            TRACELOG(LOG_ERROR, "DISPLAY: Failed to choose an EGL window configuration");
+            return -1;
+        }
+    }]=])
+
 if(NOT source STREQUAL original)
     file(WRITE "${path}" "${source}")
 endif()

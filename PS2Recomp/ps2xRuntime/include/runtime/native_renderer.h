@@ -141,6 +141,11 @@ namespace native_renderer
     // If the shared backend fails to start, retry with the optional unshared context.
     void setGlContext(std::function<void()> makeCurrent, bool sharePresentation = false,
                       std::function<void()> makeUnsharedCurrent = {});
+#if defined(PS2X_HAVE_VULKAN)
+    enum class VulkanDiagnosticMode { Disabled, Readback, Compare };
+    // Select before starting the guest. Compare keeps OpenGL as the output.
+    void setVulkanDiagnosticMode(VulkanDiagnosticMode mode);
+#endif
 #if defined(__ANDROID__) || defined(_WIN32) || defined(__linux__)
     void shutdownGl();
 #endif

@@ -1,0 +1,47 @@
+{
+  "name": "usa-shrine-motion",
+  "campaign": "SCUS-97472",
+  "expected_guest_hz": 59.94,
+  "stop_vblank": 5860,
+  "required_pressed": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    23
+  ],
+  "input": [
+    "638v:WAIT:1v",
+    "1707v:WAIT:1v",
+    "2007v:START:19v",
+    "2607v:START:19v",
+    "3267v:CROSS:19v",
+    "@3d:WAIT:1v",
+    "+600v@5:WAIT:1v",
+    "3387v:CROSS:19v",
+    "3507v:CROSS:19v",
+    "3627v:CROSS:19v",
+    "3747v:CROSS:19v",
+    "3867v:CROSS:19v",
+    "3987v:CROSS:19v",
+    "4107v:CROSS:19v",
+    "4227v:CROSS:19v",
+    "4347v:CROSS:19v",
+    "4467v:CROSS:19v",
+    "4587v:CROSS:19v",
+    "4707v:CROSS:19v",
+    "4827v:CROSS:19v",
+    "4947v:CROSS:19v",
+    "5067v:CROSS:19v",
+    "5187v:CROSS:19v",
+    "5307v:CROSS:19v"
+  ],
+  "regions": [
+    {
+      "name": "indoor-corridor-and-stairs",
+      "begin": 4540,
+      "end": 5800
+    }
+  ]
+}

@@ -60,7 +60,14 @@
     <string name="launcher_graphics_default">既定値</string>
     <string name="launcher_graphics_off">オフ</string>
     <string name="launcher_graphics_on">オン</string>
-    <string name="game_renderer_gles_status">レンダラー · OpenGL ES</string>
+    <string name="launcher_renderer_next_start">レンダラーの設定は次回のゲーム起動時に適用されます。</string>
+    <string name="launcher_renderer_vulkan_experimental">Vulkan は試験的な機能です。このビルドでは、プレイ中の描画に OpenGL ES を使用します。</string>
+    <string name="launcher_renderer_vulkan_unavailable">この端末から Vulkan 対応が報告されていません。次回の起動では OpenGL ES を使用します。</string>
+    <string name="game_renderer">レンダラー</string>
+    <string name="game_renderer_auto">自動</string>
+    <string name="game_renderer_vulkan_experimental">Vulkan（試験的）</string>
+    <string name="game_renderer_active">使用中のレンダラー · %1$s</string>
+    <string name="game_renderer_vulkan_fallback">Vulkan を使用できないため、ゲームは OpenGL ES を使用しています。</string>
     <string name="game_cap30">30 FPS に制限</string>
     <string name="game_show_fps">FPS を表示</string>
     <string name="game_volume">音量</string>

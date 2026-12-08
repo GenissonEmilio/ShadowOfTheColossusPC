@@ -190,20 +190,30 @@ class PortableProfileTests(unittest.TestCase):
         library.set_portable(True)
         external = self.root / "RecompLauncher"
         argument = self.root / "explicit override"
-        selected = []
+        portable = self.program / PORTABLE_DATA_NAME
+        game = self.root / executable_name("game")
+        for directory, api in ((portable, "vulkan"), (external, "opengl"), (argument, "auto")):
+            relative_disc = Path("discs/fixture") / BOOT
+            boot = directory / relative_disc
+            boot.parent.mkdir(parents=True, exist_ok=True)
+            boot.touch()
+            disc = relative_disc.as_posix() if directory == portable else str(boot)
+            atomic_json(directory / "launcher.json", {"disc": disc})
+            atomic_json(directory / PREFERENCES, {"graphics_api": api})
 
-        def launch(instance, *, attached):
-            self.assertTrue(attached)
-            selected.append(instance.directory)
-            return Mock(wait=Mock(return_value=0))
-
-        with patch("model.program_directory", return_value=self.program), patch.object(Library, "launch", launch):
+        with (patch("model.program_directory", return_value=self.program),
+              patch.object(Library, "prepare_game", return_value=game),
+              patch("gpu.prefer_windows_gpu"), patch("gpu.prefer_discrete_gpu"),
+              patch("model.subprocess.Popen", return_value=Mock(wait=Mock(return_value=0))) as play):
             with patch.dict(os.environ, clear=True):
                 self.assertEqual(run(["--play"]), 0)
-            with patch.dict(os.environ, {"SOTC_DATA_DIR": str(external)}):
-                self.assertEqual(run(["--play"]), 0)
-                self.assertEqual(run(["--play", "--data-dir", str(argument)]), 0)
-        self.assertEqual(selected, [self.program / PORTABLE_DATA_NAME, external, argument])
+                with patch.dict(os.environ, {"SOTC_DATA_DIR": str(external)}):
+                    self.assertEqual(run(["--play"]), 0)
+                    self.assertEqual(run(["--play", "--data-dir", str(argument)]), 0)
+        self.assertEqual([call.kwargs["cwd"].parent for call in play.call_args_list], [portable, external, argument])
+        self.assertEqual([call.kwargs["env"]["SOTC_GRAPHICS_API"] for call in play.call_args_list],
+                         ["vulkan", "opengl", "auto"])
+        self.assertTrue(all(not call.kwargs["start_new_session"] for call in play.call_args_list))
         override = Library(external, self.program)
         self.assertFalse(override.portable)
         with self.assertRaises(ValueError):
