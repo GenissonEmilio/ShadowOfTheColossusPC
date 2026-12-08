@@ -68,9 +68,11 @@ class DesktopRendererBenchmarkTest(unittest.TestCase):
         self.write_trace(renderer="vulkan")
         log.write_text(common + "[graphics] active=vulkan mode=direct scope=native present=fifo hidden=1\n"
                                 "[graphics] Vulkan vsync=0 present=immediate\n"
+                                "[vulkan] FB_ONLY alpha phase pairing enabled\n"
                                 "[vulkan] geometry prototype on Test GPU (vendor=0x10de)\n", encoding="utf-8")
         vulkan = benchmark.summarize_run(self.run_directory, route, "vulkan", "Test GPU", "SCUS-97472")
         self.assertEqual(vulkan["vulkan_present_modes"], ["immediate"])
+        self.assertTrue(vulkan["vulkan_alpha_pair"])
         matrix = benchmark.matrix_metrics([opengl, vulkan], route)["motion"]
         self.assertIn("includes GS pictures", matrix["comparison_issue"])
         self.assertNotIn("vulkan_minus_opengl", matrix)

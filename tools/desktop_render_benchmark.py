@@ -159,6 +159,7 @@ def summarize_run(run, route, renderer, gpu, campaign):
         "guest_hz_observed": list(dict.fromkeys(float(value) for value in rate)),
         "input_events": [dict(entry=entry, action=action, **event) for (entry, action), event in events.items()],
         "vulkan_diagnostics": list(dict.fromkeys(re.findall(r"^\[vulkan\] geometry prototype: (.+)$", log, re.M))),
+        "vulkan_alpha_pair": "[vulkan] FB_ONLY alpha phase pairing enabled" in log,
         "regions": regions,
     }
 
@@ -226,6 +227,8 @@ def run_game(directory, args, route, renderer, campaign, settings):
         env["SOTC_VULKAN_RENDER_WORKER"] = "1"
     if renderer == "vulkan" and args.alpha_profile:
         env["SOTC_VULKAN_ALPHA_PROFILE"] = "1"
+    if renderer == "vulkan" and args.alpha_pair:
+        env["SOTC_VULKAN_ALPHA_PAIR"] = "1"
     if args.profile:
         env.update(SOTC_FRAME_LOG="1", SOTC_FRAME_LOG_ALL="1")
     if args.cpu_skinning:
@@ -240,6 +243,8 @@ def run_game(directory, args, route, renderer, campaign, settings):
     require(process.returncode == 0,
             f"Game exited with 0x{process.returncode & 0xffffffff:08x}; see {directory / 'last-game.log'}")
     result = summarize_run(directory, route, renderer, args.gpu, campaign)
+    if renderer == "vulkan" and args.alpha_pair:
+        require(result["vulkan_alpha_pair"], f"Vulkan alpha phase pairing did not activate in {directory}")
     if renderer == "vulkan" and args.render_worker:
         require("[graphics] Vulkan desktop render worker enabled" in
                 (directory / "last-game.log").read_text(encoding="utf-8", errors="replace"),
@@ -263,6 +268,7 @@ def main():
     parser.add_argument("--launcher-selection", action="store_true", help="Request Vulkan through the normal launcher selection without a diagnostic override")
     parser.add_argument("--render-worker", action="store_true", help="Enable the experimental Vulkan desktop worker")
     parser.add_argument("--alpha-profile", action="store_true", help="Log Vulkan alpha-depth submission and fence diagnostics")
+    parser.add_argument("--alpha-pair", action="store_true", help="Use experimental pairing of Vulkan alpha-depth draws")
     parser.add_argument("--require-vulkan-gain", action="store_true", help="Fail unless Vulkan improves FPS and maintains p95/p99 for every measured scene")
     parser.add_argument("--cooldown", type=float, default=15, help="Seconds between runs")
     parser.add_argument("--timeout", type=float, default=380, help="Seconds allowed per run")
@@ -307,6 +313,7 @@ def main():
             "launcher_selection": args.launcher_selection,
             "render_worker": args.render_worker,
             "alpha_profile": args.alpha_profile,
+            "alpha_pair": args.alpha_pair,
             "require_vulkan_gain": args.require_vulkan_gain,
         }
         write_json(args.out / "inputs.json", metadata)

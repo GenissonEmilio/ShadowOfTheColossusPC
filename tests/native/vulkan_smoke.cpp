@@ -26,7 +26,8 @@ enum : uint64_t
 {
     texture = 1, halfAlphaTexture, mipAlphaTexture, lateTexture,
     textured, nearRed, farBlue, farGreen, halfAlphaRed, transparentRed, farBlendBackground, overlap, transient, skinned,
-    skyTop, skyBottom, fogNear, fogMiddle, fogFar, fogLate, focusLeft, focusRight, glowLayer, bloomNear, bloomLeft, bloomLate
+    skyTop, skyBottom, fogNear, fogMiddle, fogFar, fogLate, focusLeft, focusRight, glowLayer, bloomNear, bloomLeft, bloomLate,
+    phaseOverlap, phaseProbe, phaseFirstTriangle
 };
 
 struct Image
@@ -170,6 +171,111 @@ void testSkinning(Backend &backend, Image &image)
     (void)image;
 #endif
 }
+
+void testAlphaPhasePairing(Backend &backend)
+{
+    constexpr std::array<uint32_t, 12> indices = {2, 0, 1, 5, 3, 4, 8, 6, 7, 11, 9, 10};
+    std::array<Vertex, indices.size()> vertices{};
+    const std::array faces = {triangle(4, {0, 0, 255, 96}), triangle(1, {255, 0, 0, 96}),
+                              triangle(1, {0, 255, 0, 96}), triangle(0.8f, {255, 255, 0, 96})};
+    for (size_t face = 0; face < faces.size(); ++face)
+    {
+        auto *out = vertices.data() + face * 3;
+        std::copy(faces[face].begin(), faces[face].end(), out);
+        out[face % 3].a = 24;
+        out[(face + 1) % 3].a = 126;
+    }
+    // The final triangle crosses the near plane. The two middle triangles
+    // overlap at equal depth and use different interpolated alpha values.
+    vertices[9].z = 0.06f;
+    vertices[9].x *= 0.06f / 0.8f;
+    vertices[9].y *= 0.06f / 0.8f;
+    upload(backend, phaseProbe, 1.5f, {255, 0, 255, 128});
+
+    std::array<SkinVertex, indices.size()> skin{};
+    for (size_t i = 0; i < vertices.size(); ++i)
+    {
+        const auto &v = vertices[i];
+        skin[i] = {v.x, v.y, v.z, v.nx, v.ny, v.nz, v.u, v.v, v.r, v.g, v.b, v.a,
+                   {0.0f, 4.0f, 0.0f}, {0.25f, 0.75f, 0.0f}};
+    }
+    std::array<float, 32> bones{};
+    std::copy_n(identity, 16, bones.begin());
+    std::copy_n(identity, 16, bones.begin() + 16);
+    bones[28] = 0.08f;
+
+    DrawState opaque;
+    opaque.blend = Blend::Opaque;
+    Image reference, grouped;
+    for (bool skinnedMesh : {false, true})
+    {
+        if (skinnedMesh && !backend.canSkin())
+            continue;
+        for (size_t i = 0; i < faces.size(); ++i)
+        {
+            const uint64_t id = phaseFirstTriangle + i;
+            if (skinnedMesh)
+                backend.uploadSkinnedMesh(id, skin.data(), uint32_t(skin.size()), indices.data() + i * 3, 3);
+            else
+            {
+                const std::array<Vertex, 3> face = {vertices[indices[i * 3]], vertices[indices[i * 3 + 1]], vertices[indices[i * 3 + 2]]};
+                backend.uploadMesh(id, face.data(), uint32_t(face.size()), false);
+            }
+            require(backend.hasMesh(id), "individual alpha phase reference triangle uploaded");
+        }
+        for (uint32_t triangles : {2u, 3u, 4u})
+        {
+            const uint32_t count = triangles * 3;
+            if (skinnedMesh)
+            {
+                backend.uploadSkinnedMesh(phaseOverlap, skin.data(), uint32_t(skin.size()), indices.data(), count);
+                require(backend.hasMesh(phaseOverlap), "indexed alpha phase skin mesh uploaded");
+            }
+            for (const Blend blend : {Blend::Normal, Blend::Additive, Blend::Subtract})
+            {
+                const auto render = [&](Image &output, bool group) {
+                    backend.beginFrame();
+                    if (group && !skinnedMesh)
+                    {
+                        auto *buffer = backend.frameMesh(count);
+                        require(buffer != nullptr, "indexed alpha phase vertex allocation");
+                        std::copy_n(vertices.data(), count, buffer);
+                        uint32_t base = 0;
+                        auto *indexBuffer = backend.frameMeshIndices(count, base);
+                        require(indexBuffer != nullptr, "indexed alpha phase index allocation");
+                        std::transform(indices.begin(), indices.begin() + count, indexBuffer, [base](uint32_t index) { return base + index; });
+                        backend.commitFrameMesh(phaseOverlap, count, count);
+                    }
+                    DrawState mixed;
+                    mixed.blend = blend;
+                    mixed.framebufferOnlyAlphaFail = true;
+                    mixed.alphaReference = 64;
+                    mixed.writeDepth = true;
+                    if (skinnedMesh)
+                    {
+                        mixed.skinPaletteCount = 8;
+                        mixed.skinPalette = backend.framePalette(bones.data(), mixed.skinPaletteCount);
+                        require(mixed.skinPalette != 0, "indexed alpha phase palette allocation");
+                    }
+                    draw(backend, farBlue, 0, opaque);
+                    if (group)
+                        draw(backend, phaseOverlap, 1, mixed);
+                    else
+                        for (uint32_t triangle = 0; triangle < triangles; ++triangle)
+                            draw(backend, phaseFirstTriangle + triangle, 1, mixed);
+                    draw(backend, phaseProbe, 2, opaque);
+                    publish(backend, output);
+                };
+                render(reference, false);
+                render(grouped, true);
+                if (grouped.pixels != reference.pixels)
+                    std::fprintf(stderr, "FB_ONLY alpha phase mismatch: skinned=%u triangles=%u blend=%u\n",
+                                 unsigned(skinnedMesh), triangles, unsigned(blend));
+                require(grouped.pixels == reference.pixels, "grouped framebuffer-only alpha matches ordered color and depth draws");
+            }
+        }
+    }
+}
 }
 
 int main()
@@ -205,6 +311,7 @@ int main()
     upload(*backend, transparentRed, 1, {255, 0, 0, 0});
     upload(*backend, farBlendBackground, 4, {128, 0, 255, 128});
     testSkinning(*backend, image);
+    testAlphaPhasePairing(*backend);
 
     DrawState opaque;
     opaque.blend = Blend::Opaque;

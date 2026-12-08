@@ -205,6 +205,7 @@ namespace native_renderer::detail
             unsigned long long mixedDraws = 0, mixedTriangles = 0;
             unsigned long long replayedDraws = 0, depthOnlyCalls = 0;
             unsigned long long passRuns = 0, failRuns = 0, remainingMixed = 0;
+            unsigned long long colorCalls = 0;
         };
 
         struct AlphaProfile
@@ -267,16 +268,16 @@ namespace native_renderer::detail
                 std::fprintf(stderr,
                     "[vulkan-alpha] frame=%llu vblank=%llu vif1=%llu time_us=%llu submitted=%u "
                     "fence_us=%llu prepare_us=%llu prepare_draws_us=%llu record_us=%llu submit_us=%llu estimate_us=%llu "
-                    "rigid=%llu,%llu,%llu,%llu,%llu,%llu,%llu skinned=%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
+                    "rigid=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu skinned=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
                     static_cast<unsigned long long>(frame), static_cast<unsigned long long>(vblank),
                     static_cast<unsigned long long>(submission), static_cast<unsigned long long>(time), unsigned(submitted),
                     static_cast<unsigned long long>(fenceUs), static_cast<unsigned long long>(prepareUs),
                     static_cast<unsigned long long>(prepareDrawsUs), static_cast<unsigned long long>(recordUs),
                     static_cast<unsigned long long>(submitUs), static_cast<unsigned long long>(ps2_stats::nowUs() - start),
                     rigid.mixedDraws, rigid.mixedTriangles, rigid.replayedDraws, rigid.depthOnlyCalls,
-                    rigid.passRuns, rigid.failRuns, rigid.remainingMixed,
+                    rigid.passRuns, rigid.failRuns, rigid.remainingMixed, rigid.colorCalls,
                     skinned.mixedDraws, skinned.mixedTriangles, skinned.replayedDraws, skinned.depthOnlyCalls,
-                    skinned.passRuns, skinned.failRuns, skinned.remainingMixed);
+                    skinned.passRuns, skinned.failRuns, skinned.remainingMixed, skinned.colorCalls);
                 probes.clear();
             }
         };
@@ -464,6 +465,7 @@ namespace native_renderer::detail
             std::vector<Draw> m_draws;
             std::vector<PreparedDraw> m_prepared;
             std::unique_ptr<AlphaProfile> m_alphaProfile;
+            bool m_pairAlphaPhases = false;
             FrameOutput m_output;
             std::vector<uint8_t> m_readbackScratch;
             Fog m_fog{};
@@ -605,11 +607,17 @@ namespace native_renderer::detail
             if (m_sink && !m_sink->initialize(m_context, error))
                 return false;
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+            if (const char *pair = std::getenv("SOTC_VULKAN_ALPHA_PAIR"); pair && std::strcmp(pair, "1") == 0)
+            {
+                m_pairAlphaPhases = true;
+                std::fputs("[vulkan] FB_ONLY alpha phase pairing enabled\n", stderr);
+            }
             if (const char *profile = std::getenv("SOTC_VULKAN_ALPHA_PROFILE"); profile && std::strcmp(profile, "1") == 0)
             {
                 m_alphaProfile = std::make_unique<AlphaProfile>();
                 std::fputs("[vulkan-alpha] counters=logical_mixed_draws,logical_mixed_triangles,recorded_draw_instances,"
-                           "recorded_depth_only_calls,predicted_pass_runs,predicted_fail_runs,predicted_mixed_triangles\n", stderr);
+                           "recorded_depth_only_calls,predicted_pass_runs,predicted_fail_runs,predicted_mixed_triangles,"
+                           "recorded_color_calls\n", stderr);
             }
 #endif
             std::fprintf(stderr, "[vulkan] geometry prototype on %s (%s)\n", m_context.deviceDescription().c_str(),
@@ -1730,13 +1738,30 @@ namespace native_renderer::detail
             }
             // FB_ONLY sends all passing depth-test fragments to the colour
             // attachment, and only alpha-test passes to the depth attachment.
-            // Keep both phases together for each primitive. A depth write in
-            // one triangle can reject a later overlapping triangle.
+            const uint32_t triangles = mesh.count / 3u;
+            const bool pair = m_pairAlphaPhases && triangles > 1;
             if (m_alphaProfile)
             {
                 auto &counts = m_alphaProfile->counters[mesh.skinned];
                 ++counts.replayedDraws;
-                counts.depthOnlyCalls += mesh.count / 3u;
+                counts.depthOnlyCalls += pair ? (triangles + 1u) / 2u : triangles;
+                counts.colorCalls += pair ? triangles / 2u + 1u : triangles;
+            }
+            if (pair)
+            {
+                const auto drawPhase = [&](bool depth, uint32_t first, uint32_t count) {
+                    phase(depth ? depthOnly : draw.pipeline, depth ? draw.depthOnlyOffset : draw.uniformOffset, first, count);
+                };
+                // LEQUAL accepts a fragment against its own depth and an
+                // alpha failure leaves depth alone. Only each primitive's own
+                // phases may swap. Vulkan preserves primitive order inside a
+                // draw, so C(A), Z(A+B), C(B+C), Z(C+D) keeps inter-primitive Z
+                // and blending order, including when their coverage overlaps.
+                drawPhase(false, 0, 3);
+                for (uint32_t triangle = 1; triangle < triangles; ++triangle)
+                    drawPhase((triangle & 1u) != 0, (triangle - 1u) * 3u, 6);
+                drawPhase((triangles & 1u) != 0, mesh.count - 3u, 3);
+                return;
             }
             for (uint32_t first = 0; first < mesh.count; first += 3)
             {
