@@ -80,6 +80,8 @@ class DesktopRendererBenchmarkTest(unittest.TestCase):
                                 "[vulkan] batched texture uploads enabled\n"
                                 "[vulkan] transient buffer page reuse enabled\n"
                                 "[vulkan] stable draw buckets enabled\n"
+                                "[graphics] Vulkan bounded render queue enabled\n"
+                                "[vulkan] production stage profile enabled\n"
                                 "[vulkan] geometry prototype on Test GPU (vendor=0x10de)\n", encoding="utf-8")
         vulkan = benchmark.summarize_run(self.run_directory, route, "vulkan", "Test GPU", "SCUS-97472")
         self.assertEqual(vulkan["vulkan_present_modes"], ["immediate"])

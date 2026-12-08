@@ -252,6 +252,14 @@ namespace native_renderer::detail
 
         struct AlphaProfile
         {
+            bool probePrimitives = false;
+            struct TextureUploads
+            {
+                unsigned long long firstUs = 0, vblank = 0, vif1 = 0;
+                unsigned long long count = 0, bytes = 0;
+                unsigned long long imageUs = 0, stagingUs = 0, copyUs = 0, alphaUs = 0;
+            } textureUploads;
+
             std::vector<AlphaProbe> probes;
             std::array<AlphaCounters, 2> counters{};
             uint64_t time = 0, vblank = 0, submission = 0;
@@ -321,7 +329,9 @@ namespace native_renderer::detail
                     "texture_set_recycled=%llu transient_texture_set_writes=%llu "
                     "rigid=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu skinned=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu "
                     "pipeline_binds_skipped=%llu vertex_binds_skipped=%llu index_binds_skipped=%llu texture_rebinds_skipped=%llu "
-                    "sort_us=%llu\n",
+                     "sort_us=%llu texture_upload_first_us=%llu texture_upload_vblank=%llu texture_upload_vif1=%llu "
+                     "texture_upload_count=%llu texture_upload_bytes=%llu texture_image_us=%llu texture_staging_us=%llu "
+                     "texture_copy_us=%llu texture_alpha_us=%llu\n",
                     static_cast<unsigned long long>(frame), static_cast<unsigned long long>(vblank),
                     static_cast<unsigned long long>(submission), static_cast<unsigned long long>(time), unsigned(submitted),
                     static_cast<unsigned long long>(fenceUs), static_cast<unsigned long long>(prepareUs),
@@ -336,7 +346,11 @@ namespace native_renderer::detail
                     skinned.passRuns, skinned.failRuns, skinned.remainingMixed, skinned.colorCalls,
                     static_cast<unsigned long long>(pipelineBindsSkipped), static_cast<unsigned long long>(vertexBindsSkipped),
                     static_cast<unsigned long long>(indexBindsSkipped), static_cast<unsigned long long>(textureRebindsSkipped),
-                    static_cast<unsigned long long>(sortUs));
+                     static_cast<unsigned long long>(sortUs), textureUploads.firstUs, textureUploads.vblank,
+                     textureUploads.vif1, textureUploads.count, textureUploads.bytes, textureUploads.imageUs,
+                     textureUploads.stagingUs, textureUploads.copyUs, textureUploads.alphaUs);
+                // Texture uploads are prepared before endFrame calls begin().
+                textureUploads = {};
                 probes.clear();
             }
         };
@@ -357,7 +371,11 @@ namespace native_renderer::detail
             void failDesktopWorker() { deviceFailed(); }
             bool desktopWorkerFailed() const { return m_deviceFailed; }
 #endif
-            bool cacheEvictionDue() const { return m_frame >= kUnusedFrames && m_frame % 256 == 0; }
+            bool cacheEvictionDue(uint32_t offset = 0) const
+            {
+                const uint64_t frame = m_frame + offset;
+                return frame >= kUnusedFrames && frame % 256 == 0;
+            }
             ~VulkanBackend() override;
             bool initialize(const ContextOptions &options, std::string &error);
 
@@ -725,12 +743,20 @@ namespace native_renderer::detail
             {
                 std::fputs("[vulkan] FB_ONLY alpha phase pairing enabled\n", stderr);
             }
-            if (const char *profile = std::getenv("SOTC_VULKAN_ALPHA_PROFILE"); profile && std::strcmp(profile, "1") == 0)
+            const char *profile = std::getenv("SOTC_VULKAN_ALPHA_PROFILE");
+            const char *productionProfile = std::getenv("SOTC_VULKAN_PRODUCTION_PROFILE");
+            const bool probePrimitives = profile && std::strcmp(profile, "1") == 0;
+            const bool timeProduction = productionProfile && std::strcmp(productionProfile, "1") == 0;
+            if (probePrimitives || timeProduction)
             {
                 m_alphaProfile = std::make_unique<AlphaProfile>();
-                std::fputs("[vulkan-alpha] counters=logical_mixed_draws,logical_mixed_triangles,recorded_draw_instances,"
-                           "recorded_depth_only_calls,predicted_pass_runs,predicted_fail_runs,predicted_mixed_triangles,"
-                           "recorded_color_calls\n", stderr);
+                m_alphaProfile->probePrimitives = probePrimitives;
+                if (timeProduction)
+                    std::fputs("[vulkan] production stage profile enabled\n", stderr);
+                if (probePrimitives)
+                    std::fputs("[vulkan-alpha] counters=logical_mixed_draws,logical_mixed_triangles,recorded_draw_instances,"
+                               "recorded_depth_only_calls,predicted_pass_runs,predicted_fail_runs,predicted_mixed_triangles,"
+                               "recorded_color_calls\n", stderr);
             }
 #endif
             std::fprintf(stderr, "[vulkan] geometry prototype on %s (%s)\n", m_context.deviceDescription().c_str(),
@@ -1102,9 +1128,9 @@ namespace native_renderer::detail
             const bool previousReady = m_history.previousView(extent) != VK_NULL_HANDLE;
 #if defined(PS2X_HAVE_VULKAN)
             const auto &options = vulkanTuning();
-            m_copyPlan = ScreenCopyPlan(previousReady, options.waterSource, options.hazeSource, options.effectDetail);
+            m_copyPlan.reset(previousReady, options.waterSource, options.hazeSource, options.effectDetail);
 #else
-            m_copyPlan = ScreenCopyPlan(previousReady, 0.0f, 0.0f, 0.0f);
+            m_copyPlan.reset(previousReady, 0.0f, 0.0f, 0.0f);
 #endif
             for (const auto &draw : m_draws)
                 m_copyPlan.add(draw.state);
@@ -1548,6 +1574,7 @@ namespace native_renderer::detail
 
             TextureUpload upload;
             upload.texture = std::move(texture);
+            upload.regions.reserve(levels);
             VkDeviceSize bytes = 0;
             for (uint32_t level = 0, w = extent.width, h = extent.height; level < levels; ++level)
             {
@@ -1560,17 +1587,49 @@ namespace native_renderer::detail
                 w = std::max(w / 2u, 1u);
                 h = std::max(h / 2u, 1u);
             }
-            if (bytes > std::numeric_limits<size_t>::max() ||
-                !check(upload.texture->create(extent, kColorFormat, levels, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                                              VK_IMAGE_ASPECT_COLOR_BIT), "create geometry texture") ||
-                !check(m_uploadArena.allocate(bytes, upload.source), "allocate geometry texture staging slice"))
+            if (bytes > std::numeric_limits<size_t>::max())
+                return false;
+
+            auto *timing = m_alphaProfile ? &m_alphaProfile->textureUploads : nullptr;
+            if (timing)
+            {
+                if (timing->count++ == 0)
+                {
+                    timing->firstUs = ps2_stats::nowUs();
+                    timing->vblank = ps2_stats::vblanks.load(std::memory_order_relaxed);
+                    timing->vif1 = ps2_stats::vif1Chains.load(std::memory_order_relaxed);
+                }
+                timing->bytes += bytes;
+            }
+            const uint64_t imageStart = timing ? ps2_stats::nowUs() : 0;
+            const auto imageResult = upload.texture->create(extent, kColorFormat, levels,
+                                                          VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                                          VK_IMAGE_ASPECT_COLOR_BIT);
+            if (timing)
+                timing->imageUs += ps2_stats::nowUs() - imageStart;
+            if (!check(imageResult, "create geometry texture"))
+                return false;
+
+            const uint64_t stagingStart = timing ? ps2_stats::nowUs() : 0;
+            const auto stagingResult = m_uploadArena.allocate(bytes, upload.source);
+            if (timing)
+                timing->stagingUs += ps2_stats::nowUs() - stagingStart;
+            if (!check(stagingResult, "allocate geometry texture staging slice"))
                 return false;
             for (auto &region : upload.regions)
                 region.bufferOffset += upload.source.offset;
+
+            const uint64_t copyStart = timing ? ps2_stats::nowUs() : 0;
             std::memcpy(upload.source.storage->data + upload.source.offset, pixels, static_cast<size_t>(bytes));
             upload.source.storage->dirty = true;
             const size_t baseBytes = static_cast<size_t>(extent.width) * extent.height * 4u;
+            const uint64_t alphaStart = timing ? ps2_stats::nowUs() : 0;
             upload.texture->alpha = textureAlphaRanges(pixels, baseBytes, static_cast<size_t>(bytes));
+            if (timing)
+            {
+                timing->copyUs += alphaStart - copyStart;
+                timing->alphaUs += ps2_stats::nowUs() - alphaStart;
+            }
             upload.texture->used = m_frame;
             m_uploads.push_back(std::move(upload));
             return true;
@@ -1842,6 +1901,9 @@ namespace native_renderer::detail
             m_prepared.reserve(m_draws.size());
             const VkImageView previous = m_history.previousView(m_target->extent);
             std::array<VkDescriptorSet, kTexturePrevious + 1> effectSets{};
+            const bool hasFrameMeshes = !m_frameMeshes.empty();
+            uint64_t lastTextureId = 0;
+            Texture *lastTexture = nullptr;
             uint32_t offset = 0;
             for (size_t i = 0; i < m_draws.size(); ++i)
             {
@@ -1882,13 +1944,19 @@ namespace native_renderer::detail
                 const bool sceneTexture = textureMode >= kTextureReflection;
                 if (sceneTexture && !effectView)
                     continue;
-                auto frameMesh = m_frameMeshes.find(draw.mesh);
-                auto keptMesh = m_meshes.find(draw.mesh);
-                Mesh *mesh = frameMesh != m_frameMeshes.end() ? &frameMesh->second : (keptMesh != m_meshes.end() ? &keptMesh->second : nullptr);
-                if (!mesh)
+                const auto frameMesh = hasFrameMeshes ? m_frameMeshes.find(draw.mesh) : m_frameMeshes.end();
+                Mesh *mesh;
+                if (frameMesh != m_frameMeshes.end())
+                    mesh = &frameMesh->second;
+                else
                 {
-                    diagnose(Diagnostic::MissingMesh, "draw references a missing mesh; skipped");
-                    continue;
+                    const auto keptMesh = m_meshes.find(draw.mesh);
+                    if (keptMesh == m_meshes.end())
+                    {
+                        diagnose(Diagnostic::MissingMesh, "draw references a missing mesh; skipped");
+                        continue;
+                    }
+                    mesh = &keptMesh->second;
                 }
                 uint32_t paletteOffset = 0;
                 if (mesh->skinned || state.skinPalette || state.skinPaletteCount)
@@ -1918,15 +1986,21 @@ namespace native_renderer::detail
                     Texture *texture = m_white.get();
                     if (state.texture)
                     {
-                        const auto found = m_textures.find(state.texture);
-                        if (found == m_textures.end())
+                        // Texture uploads and eviction happen outside this loop.
+                        if (state.texture != lastTextureId)
+                        {
+                            const auto found = m_textures.find(state.texture);
+                            lastTextureId = state.texture;
+                            lastTexture = found != m_textures.end() ? found->second.get() : nullptr;
+                        }
+                        if (!lastTexture)
                         {
                             diagnose(Diagnostic::MissingTexture, "draw references a missing texture; using vertex colors");
                             textureMode = kTextureNone;
                         }
                         else
                         {
-                            texture = found->second.get();
+                            texture = lastTexture;
                             texels = texture->alpha.forMaxLod(std::max(0.0f, state.maxLod));
                         }
                     }
@@ -1961,7 +2035,7 @@ namespace native_renderer::detail
                 {
                     const bool overwritesColor = blend == Blend::Opaque || (blend == Blend::Normal && state.alphaReference >= 128);
                     alphaDepth = overwritesColor && mesh->count > 3 ? AlphaDepth::Prepass : AlphaDepth::PerPrimitive;
-                    if (m_alphaProfile && alphaDepth == AlphaDepth::PerPrimitive)
+                    if (m_alphaProfile && m_alphaProfile->probePrimitives && alphaDepth == AlphaDepth::PerPrimitive)
                         m_alphaProfile->probes.push_back({mesh, texels, state.opacity, state.alphaReference});
                 }
                 const Depth depth = writeDepth && alphaTest == FramebufferAlphaTest::AllPass
@@ -2731,7 +2805,7 @@ namespace native_renderer::detail
             DesktopVulkanRenderWorker::Options workerOptions{
                 renderer->maxTextureDimension(),
                 [] { return tuning(); },
-                [renderer] { return renderer->cacheEvictionDue(); },
+                [renderer](uint32_t offset) { return renderer->cacheEvictionDue(offset); },
                 [](const FrameCounters &frame) {
                     auto &counters = frameCounters();
                     counters.renderUs += frame.renderUs;
@@ -2751,6 +2825,10 @@ namespace native_renderer::detail
                                                               const uint32_t *indices, uint32_t indexCount) {
                 renderer->uploadFrameMesh(id, vertices, count, indices, indexCount);
             };
+            const char *queue = std::getenv("SOTC_VULKAN_WORKER_QUEUE");
+            workerOptions.boundedQueue = queue && std::strcmp(queue, "1") == 0;
+            if (workerOptions.boundedQueue)
+                std::fputs("[graphics] Vulkan bounded render queue enabled\n", stderr);
             auto result = std::make_unique<DesktopVulkanRenderWorker>(std::move(backend), std::move(workerOptions));
             std::fputs("[graphics] Vulkan desktop render worker enabled\n", stderr);
             return result.release();

@@ -27,13 +27,15 @@ namespace native_renderer::detail
         {
             uint32_t maxTextureDimension;
             std::function<Tuning()> tuning;
-            std::function<bool()> cacheEvictionDue;
+            std::function<bool(uint32_t)> cacheEvictionDue;
             std::function<void(const FrameCounters &)> report;
             std::function<void()> failed;
             std::function<bool()> backendFailed = {};
             void (*initializeThread)() = nullptr;
             // The frame owns both arrays until this call returns. Indices are mesh-local.
             std::function<void(uint64_t, const Vertex *, uint32_t, const uint32_t *, uint32_t)> uploadIndexedFrameMesh = {};
+            // Allow one more recorded frame at the cost of up to one frame of input latency.
+            bool boundedQueue = false;
         };
 
         DesktopVulkanRenderWorker(std::unique_ptr<Backend> backend, Options options)
@@ -207,7 +209,8 @@ namespace native_renderer::detail
             const Tuning tuning = m_options.tuning();
             const uint64_t start = tuning.frameLog ? now() : 0;
             std::unique_lock lock(m_mutex);
-            waitIdle(lock);
+            const bool canBuffer = m_options.boundedQueue && tuning.renderThread && m_recording.uploads.empty();
+            m_idle.wait(lock, [&] { return !m_ready && (!m_busy || (canBuffer && !m_nextEviction)); });
             const uint64_t previousWait = tuning.frameLog ? now() - start : 0;
             if (m_failed)
             {
@@ -216,16 +219,19 @@ namespace native_renderer::detail
             }
 
             FrameCounters timing = std::exchange(m_completed, {});
-            const bool eviction = m_options.cacheEvictionDue && m_options.cacheEvictionDue();
+            // While busy, the worker has already checked the next frame. Never
+            // query the live Vulkan frame counter concurrently with replay.
+            const bool eviction = !m_busy && m_options.cacheEvictionDue && m_options.cacheEvictionDue(0);
             const bool waitCurrent = !tuning.renderThread || eviction;
             const bool waitUploads = !waitCurrent && !m_recording.uploads.empty();
             cancelFrameMesh();
-            std::swap(m_recording, m_queuedFrame);
+            Frame &destination = m_busy ? m_bufferedFrame : m_queuedFrame;
+            std::swap(m_recording, destination);
             m_recording.clearTransient();
             m_recording.uploads.clear();
-            m_queuedFrame.width = width;
-            m_queuedFrame.height = height;
-            m_queuedFrame.tuning = tuning;
+            destination.width = width;
+            destination.height = height;
+            destination.tuning = tuning;
             m_uploadsPending = waitUploads;
             m_ready = true;
             m_work.notify_one();
@@ -549,6 +555,11 @@ namespace native_renderer::detail
                 const bool confirmUploads = m_uploadsPending;
                 m_ready = false;
                 m_busy = true;
+                if (m_options.boundedQueue)
+                {
+                    m_nextEviction = m_options.cacheEvictionDue && m_options.cacheEvictionDue(1);
+                    m_idle.notify_all();
+                }
                 lock.unlock();
 
                 FrameCounters timing{};
@@ -590,7 +601,13 @@ namespace native_renderer::detail
                 s_tuning = nullptr;
 
                 lock.lock();
-                m_completed = timing;
+                // A drain can complete both the current and the buffered frame.
+                m_completed.renderUs += timing.renderUs;
+                m_completed.presentUs += timing.presentUs;
+                if (failed)
+                    m_ready = false;
+                else if (m_ready)
+                    std::swap(m_queuedFrame, m_bufferedFrame);
                 m_failed = failed;
                 m_uploadsPending = false;
                 m_busy = false;
@@ -605,7 +622,7 @@ namespace native_renderer::detail
         const Options m_options;
         const bool m_canSkin;
         std::unordered_set<uint64_t> m_knownMeshes, m_knownTextures;
-        Frame m_recording, m_queuedFrame;
+        Frame m_recording, m_queuedFrame, m_bufferedFrame;
         size_t m_vertexStart = 0, m_indexStart = 0;
         uint32_t m_pendingVertices = 0, m_pendingIndices = 0;
 
@@ -613,6 +630,7 @@ namespace native_renderer::detail
         mutable std::condition_variable m_idle;
         std::condition_variable m_work;
         FrameCounters m_completed{};
+        bool m_nextEviction = false;
         bool m_ready = false, m_busy = false, m_uploadsPending = false, m_stopping = false, m_failed = false;
         std::thread m_worker;
     };

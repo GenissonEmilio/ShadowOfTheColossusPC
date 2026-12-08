@@ -131,28 +131,35 @@ namespace native_renderer::vulkan
             }
             runSize = 0;
         };
+        AlphaBounds previousSecond, previousThird;
         for (uint32_t triangle = 0; triangle < triangles; ++triangle)
         {
             const uint32_t first = triangle * 3u;
-            auto bounds = vertexBounds(first);
-            if (bounds.valid)
+            // Expanded strips repeat the last two positions of the previous
+            // triangle. Other vertex attributes can differ in the triangle list.
+            const bool reuseStripVertices = [&] {
+                if (indices || !previousThird.valid)
+                    return false;
+                const auto *vertex = vertices + size_t(first) * sizeof(Vertex);
+                constexpr size_t positionBytes = 3 * sizeof(float);
+                return std::memcmp(vertex, vertex - 2 * sizeof(Vertex), positionBytes) == 0 &&
+                       std::memcmp(vertex + sizeof(Vertex), vertex - sizeof(Vertex), positionBytes) == 0;
+            }();
+            auto bounds = reuseStripVertices ? previousSecond : vertexBounds(first);
+            const auto second = bounds.valid ? (reuseStripVertices ? previousThird : vertexBounds(first + 1u)) : AlphaBounds{};
+            const auto third = second.valid ? vertexBounds(first + 2u) : AlphaBounds{};
+            if (!indices)
             {
-                for (uint32_t i = 1; i < 3; ++i)
-                {
-                    const auto next = vertexBounds(first + i);
-                    if (!next.valid)
-                    {
-                        bounds.valid = false;
-                        break;
-                    }
-                    bounds.include(next);
-                }
+                previousSecond = second;
+                previousThird = third;
             }
-            if (!bounds.valid)
+            if (!third.valid)
             {
                 flush();
                 continue;
             }
+            bounds.include(second);
+            bounds.include(third);
             if (runSize == disjoint.size() ||
                 std::any_of(disjoint.begin(), disjoint.begin() + runSize, [&](const auto &other) { return bounds.overlaps(other); }))
                 flush();

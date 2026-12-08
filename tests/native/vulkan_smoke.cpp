@@ -286,6 +286,7 @@ void testDisjointAlphaGroups(Backend &backend)
     constexpr std::array mergedPhases = {Phase{0, 0, 9}, Phase{1, 0, 9}};
     constexpr std::array pairedPhases = {Phase{0, 0, 3}, Phase{1, 0, 6}, Phase{0, 3, 6}, Phase{1, 6, 3}};
     constexpr std::array partialPhases = {Phase{0, 0, 6}, Phase{1, 0, 9}, Phase{0, 6, 3}};
+    constexpr std::array stripPhases = {Phase{0, 0, 3}, Phase{1, 0, 9}, Phase{0, 3, 6}};
     const auto fixture = [](std::array<float, 3> centers) {
         constexpr std::array colors = {Pixel{255, 0, 0, 128}, Pixel{0, 255, 0, 128}, Pixel{0, 0, 255, 128}};
         std::array<Vertex, 9> vertices;
@@ -346,6 +347,14 @@ void testDisjointAlphaGroups(Backend &backend)
     const auto disjoint = fixture({-0.66f, 0.0f, 0.66f});
     verify(disjoint, 2, mergedPhases);
     verify(fixture({0.0f, 0.0f, 0.0f}), 0, pairedPhases);
+    auto strip = fixture({-0.66f, -0.66f, 0.66f});
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+        strip[i + 3].x = strip[i + 1].x;
+        strip[i + 3].y = strip[i + 1].y;
+        strip[i + 3].z = strip[i + 1].z;
+    }
+    verify(strip, 1, stripPhases);
     auto clipped = disjoint;
     clipped[3].z = 0.06f;
     verify(clipped, 0, pairedPhases);
