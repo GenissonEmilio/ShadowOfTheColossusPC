@@ -210,8 +210,8 @@ int main() {
     SET_GPR_U32(&ctx, 31, kPalMeshSetSurfaceReturn);
     SET_GPR_U32(&ctx, 4, palTestHeader);
     SET_GPR_U32(&ctx, 5, 0u);
-    g_palMeshSetSurface = countMeshSurface;
-    palMeshSetSurfaceHook(ram.data(), &ctx, runtime.get());
+    g_meshSetSurface = countMeshSurface;
+    meshSetSurfaceHook(ram.data(), &ctx, runtime.get());
     g_requested = 0u; // the guest can reuse a surface without a texture request
     g_meshDisp = countMeshDraw;
     SET_GPR_U32(&ctx, 4, object);
