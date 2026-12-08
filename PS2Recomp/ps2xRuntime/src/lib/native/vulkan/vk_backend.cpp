@@ -256,6 +256,7 @@ namespace native_renderer::detail
             std::array<AlphaCounters, 2> counters{};
             uint64_t time = 0, vblank = 0, submission = 0;
             uint64_t fenceUs = 0, prepareUs = 0, prepareDrawsUs = 0, recordUs = 0, submitUs = 0;
+            uint64_t sortUs = 0;
             uint64_t alphaDrawsSaved = 0;
             uint64_t textureSetHits = 0, textureSetWrites = 0, textureSetRecycled = 0, transientTextureSetWrites = 0;
             uint64_t pipelineBindsSkipped = 0, vertexBindsSkipped = 0, indexBindsSkipped = 0, textureRebindsSkipped = 0;
@@ -268,6 +269,7 @@ namespace native_renderer::detail
                 vblank = ps2_stats::vblanks.load(std::memory_order_relaxed);
                 submission = ps2_stats::vif1Chains.load(std::memory_order_relaxed);
                 fenceUs = prepareUs = prepareDrawsUs = recordUs = submitUs = alphaDrawsSaved = 0;
+                sortUs = 0;
                 textureSetHits = textureSetWrites = textureSetRecycled = transientTextureSetWrites = 0;
                 pipelineBindsSkipped = vertexBindsSkipped = indexBindsSkipped = textureRebindsSkipped = 0;
             }
@@ -318,7 +320,8 @@ namespace native_renderer::detail
                     "alpha_draws_saved=%llu texture_set_hits=%llu texture_set_writes=%llu "
                     "texture_set_recycled=%llu transient_texture_set_writes=%llu "
                     "rigid=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu skinned=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu "
-                    "pipeline_binds_skipped=%llu vertex_binds_skipped=%llu index_binds_skipped=%llu texture_rebinds_skipped=%llu\n",
+                    "pipeline_binds_skipped=%llu vertex_binds_skipped=%llu index_binds_skipped=%llu texture_rebinds_skipped=%llu "
+                    "sort_us=%llu\n",
                     static_cast<unsigned long long>(frame), static_cast<unsigned long long>(vblank),
                     static_cast<unsigned long long>(submission), static_cast<unsigned long long>(time), unsigned(submitted),
                     static_cast<unsigned long long>(fenceUs), static_cast<unsigned long long>(prepareUs),
@@ -332,7 +335,8 @@ namespace native_renderer::detail
                     skinned.mixedDraws, skinned.mixedTriangles, skinned.replayedDraws, skinned.depthOnlyCalls,
                     skinned.passRuns, skinned.failRuns, skinned.remainingMixed, skinned.colorCalls,
                     static_cast<unsigned long long>(pipelineBindsSkipped), static_cast<unsigned long long>(vertexBindsSkipped),
-                    static_cast<unsigned long long>(indexBindsSkipped), static_cast<unsigned long long>(textureRebindsSkipped));
+                    static_cast<unsigned long long>(indexBindsSkipped), static_cast<unsigned long long>(textureRebindsSkipped),
+                    static_cast<unsigned long long>(sortUs));
                 probes.clear();
             }
         };
@@ -530,12 +534,16 @@ namespace native_renderer::detail
             std::unique_ptr<FullscreenTarget> m_backgroundSmall, m_dofSmall, m_dofHalf;
             std::array<std::unique_ptr<FullscreenTarget>, 4> m_glowSmall;
             std::vector<Draw> m_draws;
+            std::vector<const Draw *> m_drawOrder;
             std::vector<PreparedDraw> m_prepared;
             std::vector<AlphaGroup> m_alphaGroups;
             std::unique_ptr<AlphaProfile> m_alphaProfile;
             bool m_pairAlphaPhases = false, m_groupAlphaPhases = false;
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
             bool m_cacheGeometryBindings = false;
+            bool m_bucketDrawOrder = false;
+#else
+            static constexpr bool m_bucketDrawOrder = false;
 #endif
             FrameOutput m_output;
             std::vector<uint8_t> m_readbackScratch;
@@ -694,6 +702,11 @@ namespace native_renderer::detail
             {
                 m_cacheGeometryBindings = true;
                 std::fputs("[vulkan] geometry binding cache enabled\n", stderr);
+            }
+            if (const char *order = std::getenv("SOTC_VULKAN_DRAW_ORDER"); order && std::strcmp(order, "1") == 0)
+            {
+                m_bucketDrawOrder = true;
+                std::fputs("[vulkan] stable draw buckets enabled\n", stderr);
             }
             if (const char *batch = std::getenv("SOTC_VULKAN_UPLOAD_BATCH"); batch && std::strcmp(batch, "1") == 0)
             {
@@ -1791,13 +1804,48 @@ namespace native_renderer::detail
             if (!ensureUniformStorage(m_draws.size()) ||
                 (!m_persistentTextureSets && !ensureTexturePool(m_draws.size())) || !uploadSkinPalettes())
                 return false;
-            std::stable_sort(m_draws.begin(), m_draws.end(), [](const Draw &left, const Draw &right) { return left.state.order < right.state.order; });
+            const uint64_t sortStart = m_alphaProfile ? ps2_stats::nowUs() : 0;
+            if (m_bucketDrawOrder)
+            {
+                constexpr uint32_t layerCount = 64;
+                std::array<size_t, layerCount + 1> next{};
+                for (const auto &draw : m_draws)
+                    ++next[std::min(draw.state.order, layerCount)];
+
+                // Prefix sums give each layer its own range. Fill each range in submission order.
+                size_t first = 0;
+                for (auto &bucket : next)
+                {
+                    const size_t count = bucket;
+                    bucket = first;
+                    first += count;
+                }
+                m_drawOrder.resize(m_draws.size());
+                const size_t overflow = next.back();
+                for (const auto &draw : m_draws)
+                    m_drawOrder[next[std::min(draw.state.order, layerCount)]++] = &draw;
+                if (m_drawOrder.size() - overflow > 1)
+                {
+                    std::stable_sort(m_drawOrder.begin() + overflow, m_drawOrder.end(), [](const Draw *left, const Draw *right) {
+                        return left->state.order < right->state.order;
+                    });
+                }
+            }
+            else
+            {
+                std::stable_sort(m_draws.begin(), m_draws.end(), [](const Draw &left, const Draw &right) {
+                    return left.state.order < right.state.order;
+                });
+            }
+            if (m_alphaProfile)
+                m_alphaProfile->sortUs = ps2_stats::nowUs() - sortStart;
             m_prepared.reserve(m_draws.size());
             const VkImageView previous = m_history.previousView(m_target->extent);
             std::array<VkDescriptorSet, kTexturePrevious + 1> effectSets{};
             uint32_t offset = 0;
-            for (const auto &draw : m_draws)
+            for (size_t i = 0; i < m_draws.size(); ++i)
             {
+                const auto &draw = m_bucketDrawOrder ? *m_drawOrder[i] : m_draws[i];
                 const auto &state = draw.state;
                 if (skipEffectDraw(state))
                     continue;
@@ -2509,6 +2557,7 @@ namespace native_renderer::detail
 
         void VulkanBackend::clearRecording()
         {
+            m_drawOrder.clear();
             m_draws.clear();
             m_prepared.clear();
             m_alphaGroups.clear();

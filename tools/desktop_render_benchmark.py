@@ -30,6 +30,8 @@ VULKAN_EXPERIMENTS = {
                             "Batch Vulkan texture upload barriers"),
     "vulkan_reuse_pages": ("SOTC_VULKAN_REUSE_PAGES", "transient buffer page reuse enabled",
                            "Keep a bounded cache of retired Vulkan buffer pages"),
+    "vulkan_draw_order": ("SOTC_VULKAN_DRAW_ORDER", "stable draw buckets enabled",
+                          "Use stable Vulkan draw buckets by layer"),
 }
 
 

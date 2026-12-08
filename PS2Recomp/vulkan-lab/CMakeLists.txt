@@ -77,7 +77,7 @@ if(BUILD_TESTING)
         set_tests_properties(vulkan_texture_set_cache_geometry PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "SOTC_VULKAN_TEXTURE_SET_CACHE=1")
         add_test(NAME vulkan_cached_bindings_geometry COMMAND sotc_vulkan_smoke)
         set_tests_properties(vulkan_cached_bindings_geometry PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT
-            "SOTC_VULKAN_BIND_CACHE=1;SOTC_VULKAN_ALPHA_GROUPS=1;SOTC_VULKAN_TEXTURE_SET_CACHE=1")
+            "SOTC_VULKAN_BIND_CACHE=1;SOTC_VULKAN_ALPHA_GROUPS=1;SOTC_VULKAN_TEXTURE_SET_CACHE=1;SOTC_VULKAN_DRAW_ORDER=1")
         add_test(NAME vulkan_batched_upload_geometry COMMAND sotc_vulkan_smoke)
         set_tests_properties(vulkan_batched_upload_geometry PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT
             "SOTC_VULKAN_REUSE_PAGES=1;SOTC_VULKAN_UPLOAD_BATCH=1")

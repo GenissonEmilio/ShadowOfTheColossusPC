@@ -468,6 +468,21 @@ int main()
     publish(*backend, image);
     pixel(image, 31, 23, green, "depth write can be disabled and equal depths retain submission order");
 
+    backend->beginFrame();
+    draw(*backend, nearRed, 63, noDepthWrite);
+    draw(*backend, farGreen, 63, noDepthWrite);
+    draw(*backend, farBlue, 3, noDepthWrite);
+    publish(*backend, image);
+    pixel(image, 31, 23, green, "layer 63 preserves arrival order after sorting earlier layers");
+
+    backend->beginFrame();
+    draw(*backend, farBlue, UINT32_MAX, noDepthWrite);
+    draw(*backend, farGreen, 64, noDepthWrite);
+    draw(*backend, nearRed, UINT32_MAX, noDepthWrite);
+    draw(*backend, farGreen, 63, noDepthWrite);
+    publish(*backend, image);
+    pixel(image, 31, 23, red, "overflow layers sort numerically and preserve equal-order draws");
+
     DrawState sprite = opaque;
     sprite.screen = true;
     for (bool depthTest : {false, true})
