@@ -489,7 +489,6 @@ class Library:
                 environment.setdefault("SOTC_VULKAN_ALPHA_GROUPS", "1")
             if WINDOWS:
                 environment.setdefault("SOTC_VULKAN_DRAW_ORDER", "1")
-                environment.setdefault("SOTC_VULKAN_CACHED_MESH_MEMORY", "1")
         if boot.name == PAL_BOOT:
             # Benchmark modes are selected directly on the runtime. Both normal
             # PAL modes boot with GS and the original IOP services.

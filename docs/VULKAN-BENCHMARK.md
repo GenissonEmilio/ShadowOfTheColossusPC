@@ -250,7 +250,7 @@ O backend também evita o flush de páginas de geometria já limpas. Para desenh
 
 Use `--vulkan-draw-prep-profile` em uma execução separada para amostrar um quadro renderizado de cada quatro. O perfil registra alocações e paletas, agrupamento, uniformes e quantos agrupamentos realmente leram vértices e índices cacheados. A verificação de ganho rejeita execuções com esse perfil.
 
-No Windows, a escolha explícita de Vulkan para USA no launcher prefere memória cacheada para malhas. A variável `SOTC_VULKAN_CACHED_MESH_MEMORY=0` permite repetir com a seleção original.
+A preferência por memória cacheada fica experimental. Ela pode ser ativada com `SOTC_VULKAN_CACHED_MESH_MEMORY=1` ou pela opção do benchmark.
 
 Em duas passagens do mesmo executável instrumentado, com cadência experimental e apenas a preferência de memória alternada, ocorreram 35.334 agrupamentos amostrados em páginas sem cache e 37.289 em páginas cacheadas. Os dois conjuntos tiveram medianas de 60 agrupamentos e 2.386 triângulos por quadro amostrado.
 
@@ -260,6 +260,25 @@ Em duas passagens do mesmo executável instrumentado, com cadência experimental
 | Preferência pelo cache de CPU | 2,22 ms | 3,32 ms | 0,64 ms | 0,95 ms | 59,56 |
 
 O p95 e o p99 do preparo caíram cerca de 83% nessas passagens. O agrupamento domina essa diferença. A cadência na apresentação passou de 25,22 para 19,06 ms no p95 e de 43,42 para 24,48 ms no p99. São observações sob instrumentação e as execuções ainda variam em carga e número de quadros entregues.
+
+Em 64 pares de amostras com as mesmas contagens de desenhos, agrupamentos, triângulos e chamadas de alfa economizadas, pareados até 20 VBlanks de distância, o p95 do preparo foi de 8,95 para 2,16 ms e o do agrupamento de 7,57 para 0,55 ms. O p95 da gravação de comandos foi de 4,94 para 5,39 ms nesse recorte.
+
+A matriz BAAB mediu o candidato final em janela oculta, no corredor USA SCUS-97472, Original a 1×, VSync, FXAA, FSR, geração de quadros e limite de 30 FPS desligados. As duas passagens Vulkan usaram a preferência pelo cache de CPU, seleção normal do renderizador e nenhuma instrumentação.
+
+| Passagem | API | Quadros novos/s | Intervalo p95 | Intervalo p99 | Intervalos acima de 50 ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 | Vulkan | 57,22 | 25,44 ms | 37,30 ms | 7 |
+| 2 | OpenGL | 55,22 | 33,34 ms | 42,40 ms | 7 |
+| 3 | OpenGL | 59,77 | 16,69 ms | 17,48 ms | 0 |
+| 4 | Vulkan | 47,51 | 40,11 ms | 62,74 ms | 21 |
+| Mediana | OpenGL | 57,49 | 25,02 ms | 29,94 ms | |
+| Mediana | Vulkan | 52,36 | 32,78 ms | 50,02 ms | |
+
+A verificação automática rejeitou o candidato. A taxa mediana do Vulkan ficou 5,13 quadros novos/s abaixo do OpenGL, e os dois percentis ficaram acima. A variação entre passagens foi de 9,71 quadros novos/s no Vulkan e 4,55 no OpenGL. A redução no custo do preparo é separada desse resultado da execução completa. A PR segue em rascunho.
+
+No teste visual em modo `compare`, foram comparados 16 pares de quadros do corredor e da passagem externa, na resolução nativa de 512 × 448. O maior erro médio por canal foi 0,29 em 255. No quadro com maior diferença, 0,111% dos pixels divergiram em mais de oito níveis em algum canal. A inspeção da passagem externa e do quadro mais diferente mostrou geometria, iluminação e texturas correspondentes. O teste mede os alvos de renderização antes da apresentação direta e cobre somente a rota exercitada.
+
+Passaram 18 testes do laboratório Vulkan no Windows, incluindo amostragem de preparo com a preferência por cache, reuso de ID com clamp, mip e opacidade distintos e precedência da malha transitória. Também passaram os quatro testes Python do benchmark. O executável de campanha reutilizou 284 objetos do jogo. A compilação a frio não foi medida nesta rodada.
 
 #### Caminho Android
 
