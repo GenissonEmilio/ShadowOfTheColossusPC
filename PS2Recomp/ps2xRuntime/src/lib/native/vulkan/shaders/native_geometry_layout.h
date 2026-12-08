@@ -32,7 +32,8 @@ namespace native_renderer::vulkan_shaders
         float debug[4];       // Reflection/refraction tint, or debug RGB and enable.
         uint32_t state[4];    // Texture mode, light mode, vertex fog (0/1), alpha mode.
         uint32_t alphaReference;
-        uint32_t padding[3];
+        uint32_t paletteOffset; // First qword of the draw's skin palette.
+        uint32_t padding[2];
         float depthFog[4];    // Start, width, steps, enabled.
         float screenSize[4];  // Render width and height.
     };
@@ -46,6 +47,7 @@ namespace native_renderer::vulkan_shaders
     static_assert(offsetof(GeometryUniforms, debug) == 240);
     static_assert(offsetof(GeometryUniforms, state) == 256);
     static_assert(offsetof(GeometryUniforms, alphaReference) == 272);
+    static_assert(offsetof(GeometryUniforms, paletteOffset) == 276);
     static_assert(offsetof(GeometryUniforms, depthFog) == 288);
     static_assert(offsetof(GeometryUniforms, screenSize) == 304);
 }

@@ -16,7 +16,7 @@ namespace native_renderer::vulkan
     {
         Copy, ShiftedCopy, DepthFog, DepthOfField, Glow, Downsample,
         BloomMask, BloomBlur, BloomHistory, BloomComposite, GsBloomMask, GsBloomHistory, GsBloomBlur, GsBloomComposite,
-        ScreenBlur,
+        ScreenBlur, ShadowMask, ShadowDarken, ShadowReduce, ShadowComposite,
     };
     enum class FullscreenBlend : uint8_t { Replace, Over, Add };
 
@@ -37,7 +37,7 @@ namespace native_renderer::vulkan
         explicit FullscreenEffects(const Context &context) : m_context(context) {}
         ~FullscreenEffects();
 
-        VkResult initialize(VkFormat colorFormat);
+        VkResult initialize(VkFormat colorFormat, VkRenderPass stencilPass = VK_NULL_HANDLE);
         VkResult beginFrame();
         VkResult createFramebuffer(VkImageView output, VkExtent2D extent, VkFramebuffer &framebuffer) const;
 
@@ -51,9 +51,12 @@ namespace native_renderer::vulkan
         VkResult drawScreenBlur(VkCommandBuffer cmd, VkFramebuffer output, VkExtent2D extent, VkImageView source,
                                 const ScreenBlur &blur);
 
+        // The caller has opened a compatible render pass and set its viewport and scissor.
+        VkResult resolveShadowStencil(VkCommandBuffer cmd, VkImageView placeholder, bool mask, float strength);
+
     private:
         VkResult createRenderPass(VkFormat format, bool load, VkRenderPass &pass);
-        VkResult createPipelines();
+        VkResult createPipelines(VkRenderPass stencilPass);
         VkResult descriptor(VkImageView color, VkImageView depth, VkImageView source2, VkDescriptorSet &set);
         void beginDraw(VkCommandBuffer cmd, VkFramebuffer output, VkExtent2D extent, VkDescriptorSet set,
                        bool load, FullscreenBlend blend);
@@ -72,6 +75,7 @@ namespace native_renderer::vulkan
         VkSampler m_linear = VK_NULL_HANDLE, m_nearest = VK_NULL_HANDLE;
         VkRenderPass m_scratchPass = VK_NULL_HANDLE, m_loadPass = VK_NULL_HANDLE;
         std::array<VkPipeline, 3> m_pipelines{};
+        VkPipeline m_shadowMask = VK_NULL_HANDLE, m_shadowDarken = VK_NULL_HANDLE;
         std::vector<SourceSet> m_sets;
     };
 

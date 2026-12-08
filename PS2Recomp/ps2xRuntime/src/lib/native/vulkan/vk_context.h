@@ -2,6 +2,10 @@
 
 #include <vulkan/vulkan_core.h>
 
+#if defined(PS2X_VULKAN_OPTIONAL_LOADER)
+#include "vk_desktop_loader.h"
+#endif
+
 #include <array>
 #include <cstdint>
 #include <functional>

@@ -19,6 +19,7 @@ layout(std140, set = 1, binding = 0) uniform GeometryUniforms
     vec4 debugColour;
     uvec4 state;
     uint alphaReference;
+    uint paletteOffset;
     vec4 depthFog; // Start, width, steps, enabled.
     vec4 screenSize;
 } draw;

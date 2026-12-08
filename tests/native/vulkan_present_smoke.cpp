@@ -20,6 +20,8 @@ struct GlfwSession
 struct PresentationState
 {
     unsigned presented = 0;
+    bool vsync = true;
+    VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
     std::string failure;
 };
 
@@ -36,10 +38,14 @@ public:
 
     bool present(const vulkan::GeometryFrame &frame, std::string &error) override
     {
+        presenter_.setVsync(state_.vsync);
         const auto result = presenter_.present({frame.image, frame.format, frame.extent},
                                                surface_.framebufferExtent(), error);
         if (result == vulkan::PresentResult::Presented)
+        {
             ++state_.presented;
+            state_.mode = presenter_.presentMode();
+        }
         if (result == vulkan::PresentResult::Presented || result == vulkan::PresentResult::Deferred)
             return true;
         state_.failure = error.empty() ? "Vulkan swapchain presentation failed" : error;
@@ -119,6 +125,15 @@ int main()
     };
     if (!presentFrames(160, 120))
         return fail(state.failure.empty() ? "Vulkan swapchain did not present three frames" : state.failure);
+    if (state.mode != VK_PRESENT_MODE_FIFO_KHR)
+        return fail("VSync selected a non-FIFO present mode");
+    state.vsync = false;
+    if (!presentFrames(160, 120))
+        return fail(state.failure.empty() ? "Vulkan swapchain failed after disabling VSync" : state.failure);
+    if (state.mode != VK_PRESENT_MODE_IMMEDIATE_KHR && state.mode != VK_PRESENT_MODE_MAILBOX_KHR &&
+        state.mode != VK_PRESENT_MODE_FIFO_KHR)
+        return fail("Unexpected Vulkan present mode for VSync off");
+    state.vsync = true;
     glfwSetWindowSize(surface.window(), 200, 144);
     glfwPollEvents();
     const auto extent = surface.framebufferExtent();
@@ -126,6 +141,8 @@ int main()
         return fail("Vulkan window lost its framebuffer after resize");
     if (!presentFrames(extent.width, extent.height))
         return fail(state.failure.empty() ? "Vulkan swapchain did not present three frames after resize" : state.failure);
+    if (state.mode != VK_PRESENT_MODE_FIFO_KHR)
+        return fail("Vulkan swapchain did not restore VSync after resize");
 
-    std::printf("Vulkan swapchain presented %u frames through a window resize\n", state.presented);
+    std::printf("Vulkan swapchain presented %u frames through VSync changes and a window resize\n", state.presented);
 }

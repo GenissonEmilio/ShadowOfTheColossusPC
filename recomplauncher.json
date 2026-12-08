@@ -34,7 +34,7 @@
     {
       "id": "graphics_api",
       "label": "Graphics API",
-      "help": "Vulkan is in development. Gameplay uses OpenGL in this build.",
+      "help": "Automatic uses OpenGL. Changes apply on the next launch. The game uses OpenGL if Vulkan cannot start.",
       "in": "launcher",
       "defaults": { "graphics_api": "\"auto\"" },
       "choices": [

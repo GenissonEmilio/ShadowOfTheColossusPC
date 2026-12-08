@@ -25,7 +25,8 @@ import subprocess
 import threading
 
 from model import Library, SAVE_STATES_AVAILABLE, VERSION, assets_directory, atomic_json, program_directory
-from graphics import GRAPHICS_PROFILES, LEGACY_PROFILES, MENU_LANGUAGES, Graphics, WINDOW_RESOLUTIONS
+from graphics import (GRAPHICS_PROFILES, LEGACY_PROFILES, MENU_LANGUAGES, VULKAN_FALLBACK,
+                      WINDOW_RESOLUTIONS, GameGraphics, Graphics)
 from gamepad import Gamepad
 from language import GRAPHICS_APIS, LANGUAGES, PAL_RENDERERS, PREFERENCES, PROMPTS, activate, preferences, translate as tr
 from launcher_audio import LauncherAudio
@@ -149,6 +150,7 @@ class Launcher:
         self.feedback = LauncherAudio(self.library.program, enabled=self.preferences["ui_sounds"])
         self.presentation_fullscreen = self.preferences["launcher_fullscreen"]
         self.busy = False; self.process = None; self.closing = False; self.failed = False
+        self.game_graphics = GameGraphics()
         self.progress_determinate = False
         self.prepare_only = False
         self.disposed = False
@@ -965,7 +967,7 @@ class Launcher:
             self.graphics_api.append(mode, name)
         self.graphics_api.connect("changed", self.save_renderer, "graphics_api", GRAPHICS_APIS)
         api_row.pack_start(self.graphics_api, False, False, 0)
-        api_row.pack_start(label(tr("Vulkan está em desenvolvimento. Nesta versão, o jogo usa OpenGL."),
+        api_row.pack_start(label(tr("Automático usa OpenGL. A API é aplicada ao iniciar o jogo."),
                                  "muted", wrap=True), False, False, 0)
         panel.pack_start(api_row, False, False, 0)
         self.pal_renderer_row = box(spacing=6)
@@ -1756,6 +1758,7 @@ class Launcher:
             self.update_status(tr("Não foi possível abrir o jogo."),True); self.error(tr("O jogo não abriu"),error)
         else:
             self.process=process; self.play_button.set_label(tr("Em jogo…"))
+            self.game_graphics = GameGraphics()
             self.feedback.close()
             self.update_status(tr("●  Jogo em execução"))
             GLib.timeout_add(300,self.watch_game)
@@ -1764,6 +1767,10 @@ class Launcher:
 
     def watch_game(self):
         code=self.process.poll()
+        if self.game_graphics.active is None:
+            self.game_graphics = self.graphics.last_game_api()
+            if self.game_graphics.fallback:
+                self.update_status(tr(VULKAN_FALLBACK))
         if code is None: return True
         if self.closing:
             Gtk.main_quit()
@@ -1780,7 +1787,13 @@ class Launcher:
             directory = self.library.directory / "game-test"
             captures = sorted(directory.glob("frame_*.png"))
             log = (self.library.directory / "last-game.log").read_text(errors="replace")
+            vulkan = self.game_graphics.active == "vulkan"
+            vulkan_presented = "[graphics] Vulkan first frame presented" in log
             result = {"scope": "boot and presentation", "pal": self.library.is_pal,
+                      "graphics_api_requested": self.game_graphics.requested,
+                      "graphics_api_active": self.game_graphics.active,
+                      "graphics_api_fallback": self.game_graphics.fallback,
+                      "vulkan_presented": vulkan_presented,
                       "native_opengl": "[native] OpenGL renderer up" in log,
                       "gamecore": "GAMECORE entered" in log, "captures": len(captures)}
             reached_frame = "[exit] game frame " in log
@@ -1790,11 +1803,16 @@ class Launcher:
                 result["pal_native_presented"] = "[sotc:pal-native] presenting native PAL" in log
                 renderer_ready = result["pal_native_presented"] == requested_native
             else:
-                renderer_ready = result["native_opengl"] and result["gamecore"]
-            result["passed"] = reached_frame and renderer_ready and bool(captures)
+                renderer_ready = (vulkan or result["native_opengl"]) and result["gamecore"]
+            if self.game_graphics.requested == "vulkan":
+                renderer_ready = renderer_ready and vulkan
+            presentation_ok = vulkan_presented if vulkan else bool(captures)
+            result["passed"] = reached_frame and renderer_ready and presentation_ok
             (directory / "report.json").write_text(json.dumps(result,indent=2)+"\n")
             self.failed |= not result["passed"]
             GLib.timeout_add(500,self.capture_and_exit)
+        elif self.game_graphics.fallback:
+            self.update_status(tr(VULKAN_FALLBACK))
         return False
 
     def error(self,title,text):

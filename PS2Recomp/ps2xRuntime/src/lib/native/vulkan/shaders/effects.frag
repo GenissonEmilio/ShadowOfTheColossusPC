@@ -150,6 +150,26 @@ void main()
         vec2 at = (0.5 + pixel * vec2(256.0 / 512.0, 256.0 / 448.0)) / 256.0;
         outColour = vec4(texture(sourceColour, at).rgb * effect.colour.rgb * effect.colour.a, 1.0);
     }
+    else if (effect.mode == 15u) // Extract nonzero stencil pixels into a mask.
+        outColour = vec4(1.0);
+    else if (effect.mode == 16u) // Hard shadow.
+        outColour = vec4(0.0, 0.0, 0.0, effect.values.x);
+    else if (effect.mode == 17u) // 4 x 4 average, grouped from the lower-left as in GL.
+    {
+        ivec2 size = textureSize(sourceColour, 0);
+        ivec2 base = ivec2(vec2(uv.x, 1.0 - uv.y) * vec2(size)) & ~3;
+        float sum = 0.0;
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+            {
+                ivec2 at = min(base + ivec2(x, y), size - 1);
+                at.y = size.y - 1 - at.y;
+                sum += texelFetch(sourceColour, at, 0).r;
+            }
+        outColour = vec4(vec3(sum / 16.0), 1.0);
+    }
+    else if (effect.mode == 18u) // Soft shadow.
+        outColour = vec4(0.0, 0.0, 0.0, clamp(texture(sourceColour, uv).r * effect.values.x, 0.0, 1.0));
     else if (effect.mode == ScreenBlur)
         outColour = vec4(texture(sourceColour, uv).rgb, effect.colour.a);
     else

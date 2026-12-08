@@ -47,6 +47,11 @@ class DesktopRendererBenchmarkTest(unittest.TestCase):
         (self.run_directory / "last-game.log").write_text(log, encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Hidden direct Vulkan presentation did not activate"):
             benchmark.summarize_run(self.run_directory, {}, "vulkan", "GPU", "SCUS-97472")
+        log = ("[sotc] GAMECORE entered\n[graphics] active=vulkan mode=direct hidden=1\n"
+               "[graphics] Vulkan direct output failed; using the compatibility GS picture\n[run] exiting loop\n")
+        (self.run_directory / "last-game.log").write_text(log, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "presentation fell back"):
+            benchmark.summarize_run(self.run_directory, {}, "vulkan", "GPU", "SCUS-97472")
 
     def test_compares_only_matched_native_scenes(self):
         scene = {"name": "motion", "begin": {"entry": 2}, "end": {"entry": 2, "event": "released"}}
@@ -62,8 +67,10 @@ class DesktopRendererBenchmarkTest(unittest.TestCase):
         opengl = benchmark.summarize_run(self.run_directory, route, "opengl", "Test GPU", "SCUS-97472")
         self.write_trace(renderer="vulkan")
         log.write_text(common + "[graphics] active=vulkan mode=direct scope=native present=fifo hidden=1\n"
+                                "[graphics] Vulkan vsync=0 present=immediate\n"
                                 "[vulkan] geometry prototype on Test GPU (vendor=0x10de)\n", encoding="utf-8")
         vulkan = benchmark.summarize_run(self.run_directory, route, "vulkan", "Test GPU", "SCUS-97472")
+        self.assertEqual(vulkan["vulkan_present_modes"], ["immediate"])
         matrix = benchmark.matrix_metrics([opengl, vulkan], route)["motion"]
         self.assertIn("includes GS pictures", matrix["comparison_issue"])
         self.assertNotIn("vulkan_minus_opengl", matrix)

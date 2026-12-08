@@ -26,7 +26,11 @@ python tools/desktop_render_benchmark.py `
 | `generated_fps`, `repeated_fps` | Imagens interpoladas e trocas que mantiveram a mesma imagem. A configuração desliga interpolação. |
 | `real_gap_p95_ms`, `real_gap_p99_ms` | Percentis por execução dos intervalos completos entre imagens novas na cena. `summary.json` registra a mediana dos percentis de cada API. |
 
-A coleta usa janela oculta. O OpenGL segue a cadência do host com VSync desligado. O Vulkan direto usa FIFO e registra a aceitação da apresentação na fila, antes do scanout. Um compositor pode deixar de aceitar a swapchain oculta. O script exige apresentações na cena e valida a API ativa, a GPU e o término normal. O relatório calcula a diferença entre APIs apenas quando ambas entregam cenas nativas e o intervalo de VBlanks corresponde. Os logs e `presentation.csv` ficam junto do resultado de cada execução.
+A coleta usa janela oculta. O OpenGL segue a cadência do host com VSync desligado. O Vulkan registra a aceitação da apresentação na fila, antes da leitura física da tela. O modo inicial era FIFO. Com a seleção de VSync, o runtime tenta `immediate`, `mailbox` e `fifo`, nessa ordem, quando o VSync está desligado. O log registra o modo aceito pelo driver. Um compositor pode deixar de aceitar a swapchain oculta. O script exige apresentações na cena e valida a API ativa, a GPU e o término normal. Ele rejeita uma sessão que voltou ao GS após falha do Vulkan. O relatório calcula a diferença entre APIs apenas quando ambas entregam cenas nativas e o intervalo de VBlanks corresponde. Os logs e `presentation.csv` ficam junto do resultado de cada execução.
+
+Use `--profile` em uma passagem separada para registrar os tempos de trabalho por quadro. `--cpu-skinning` mantém o cálculo das poses na CPU para ajudar a identificar o custo dessa etapa. O relatório guarda as opções usadas.
+
+Em um build desktop compilado com `PS2X_ENABLE_VULKAN=ON`, `--launcher-selection` usa a seleção que o launcher envia ao jogo. A inicialização pelo launcher volta ao OpenGL quando o driver ou o loader está indisponível, ou quando a edição ou as opções de apresentação ainda precisam de validação no Vulkan. A opção Automático usa OpenGL.
 
 Confira a equivalência visual em uma execução separada, com as mesmas cenas e configurações. Os diagnósticos do Vulkan identificam efeitos ainda incompletos. O caminho direto do protótipo se limita à cena nativa USA. A rota PAL em compatibilidade GS permite coletar a referência OpenGL separadamente com `--sequence A`, usando um arquivo de rota PAL e o boot `SCES_533.26`.
 
@@ -59,3 +63,14 @@ A passagem inicial com Vulkan direto registrou aproximadamente **6 a 7 apresenta
 - Android ARM64. Compilação do runtime com Vulkan e vinculação com os objetos de jogo usados na QA local. Uma versão anterior do laboratório passou no Adreno 810 em geometria, efeitos de tela e histórico. A execução em aparelho dos últimos ajustes de apresentação e dos testes instrumentados do pacote final continua pendente.
 - Conquistas Android. Catálogo de 17 emblemas, persistência e notificação localizada em português, inglês, espanhol e japonês. A instrumentação do catálogo e da notificação usa eventos de teste, e a validação com uma conquista obtida na campanha continua pendente.
 - Ativação pública do Vulkan depende de desempenho, fidelidade visual, fluxos de vídeo e testes mais amplos de campanha em USA e PAL.
+
+## Medição intermediária de 8 de dezembro de 2026
+
+O primeiro build do dia tinha a correção de textura ausente, agrupamento dos passes de alfa em malhas compatíveis e o modo de apresentação configurável. As sombras por volume e o skinning Vulkan ainda estavam em implementação. Repetimos a mesma rota USA e configurações 1× no Windows com RTX 2060, na ordem Vulkan e depois OpenGL. Reutilizamos 284 objetos do GAMECORE compilados anteriormente para vincular o runtime de teste.
+
+| Renderizador | Quadros novos/s | Intervalo p95 | Intervalo p99 |
+| --- | ---: | ---: | ---: |
+| Vulkan direto, `immediate` | 46,51 | 39,70 ms | 58,20 ms |
+| OpenGL | 58,47 | 17,21 ms | 33,34 ms |
+
+O Vulkan ficou 20,5% abaixo do OpenGL nesta passagem. Em outra execução do mesmo binário, com perfil por quadro, o Vulkan marcou 54,96 quadros novos/s e p95 de 27,15 ms. A variação entre passagens exige mais repetições para isolar o custo de cada mudança. Os logs registraram picos de 95% de um núcleo na thread do jogo. Na abertura, alguns quadros gastaram 25 a 34 ms em renderização e menos de 1 ms na chamada de apresentação. A compilação a frio e a campanha PAL continuam fora da cobertura deste teste.

@@ -33,6 +33,10 @@ namespace native_renderer::vulkan
         for (const auto pipeline : m_pipelines)
             if (pipeline)
                 vkDestroyPipeline(device, pipeline, nullptr);
+        if (m_shadowMask)
+            vkDestroyPipeline(device, m_shadowMask, nullptr);
+        if (m_shadowDarken)
+            vkDestroyPipeline(device, m_shadowDarken, nullptr);
         if (m_loadPass)
             vkDestroyRenderPass(device, m_loadPass, nullptr);
         if (m_scratchPass)
@@ -49,7 +53,7 @@ namespace native_renderer::vulkan
             vkDestroyDescriptorSetLayout(device, m_setLayout, nullptr);
     }
 
-    VkResult FullscreenEffects::initialize(VkFormat colorFormat)
+    VkResult FullscreenEffects::initialize(VkFormat colorFormat, VkRenderPass stencilPass)
     {
         const auto device = m_context.device;
         constexpr auto imageType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -94,7 +98,7 @@ namespace native_renderer::vulkan
             return result;
 
         m_sets.reserve(kSourceSets);
-        return createPipelines();
+        return createPipelines(stencilPass);
     }
 
     VkResult FullscreenEffects::createRenderPass(VkFormat format, bool load, VkRenderPass &pass)
@@ -136,7 +140,7 @@ namespace native_renderer::vulkan
         return vkCreateRenderPass(m_context.device, &info, nullptr, &pass);
     }
 
-    VkResult FullscreenEffects::createPipelines()
+    VkResult FullscreenEffects::createPipelines(VkRenderPass stencilPass)
     {
         const auto device = m_context.device;
         const auto shaderModule = [device](const uint32_t *words, size_t bytes, VkShaderModule &module) {
@@ -221,6 +225,27 @@ namespace native_renderer::vulkan
                 color.dstColorBlendFactor = mode == FullscreenBlend::Add ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
                 result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &m_pipelines[i]);
             }
+            if (result == VK_SUCCESS && stencilPass)
+            {
+                VkPipelineDepthStencilStateCreateInfo depth{};
+                depth.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+                depth.stencilTestEnable = VK_TRUE;
+                depth.front = {VK_STENCIL_OP_KEEP, VK_STENCIL_OP_ZERO, VK_STENCIL_OP_KEEP,
+                               VK_COMPARE_OP_NOT_EQUAL, 0xffu, 0xffu, 0};
+                depth.back = depth.front;
+                info.pDepthStencilState = &depth;
+                info.renderPass = stencilPass;
+
+                color.blendEnable = VK_FALSE;
+                result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &m_shadowMask);
+                if (result == VK_SUCCESS)
+                {
+                    color.blendEnable = VK_TRUE;
+                    color.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+                    color.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+                    result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &m_shadowDarken);
+                }
+            }
         }
         if (fragment)
             vkDestroyShaderModule(device, fragment, nullptr);
@@ -304,6 +329,22 @@ namespace native_renderer::vulkan
         beginDraw(cmd, output, extent, set, load, blend);
         drawGeometry(cmd, params);
         vkCmdEndRenderPass(cmd);
+        return VK_SUCCESS;
+    }
+
+    VkResult FullscreenEffects::resolveShadowStencil(VkCommandBuffer cmd, VkImageView placeholder, bool mask, float strength)
+    {
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        const auto result = descriptor(placeholder, VK_NULL_HANDLE, VK_NULL_HANDLE, set);
+        if (result != VK_SUCCESS)
+            return result;
+        const auto pipeline = mask ? m_shadowMask : m_shadowDarken;
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_layout, 0, 1, &set, 0, nullptr);
+        FullscreenParams params;
+        params.mode = mask ? FullscreenMode::ShadowMask : FullscreenMode::ShadowDarken;
+        params.values[0] = strength;
+        drawGeometry(cmd, params);
         return VK_SUCCESS;
     }
 

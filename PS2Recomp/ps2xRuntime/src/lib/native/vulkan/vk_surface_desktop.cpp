@@ -24,6 +24,11 @@ namespace native_renderer::vulkan
             return false;
         }
 
+#if defined(PS2X_VULKAN_OPTIONAL_LOADER)
+        if (!initializeDesktopVulkanLoader(true, error))
+            return false;
+#endif
+
         uint32_t extensionCount = 0;
         if (!glfwGetRequiredInstanceExtensions(&extensionCount) || extensionCount == 0)
         {

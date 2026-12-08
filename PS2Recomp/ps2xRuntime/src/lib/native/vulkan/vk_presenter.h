@@ -44,6 +44,8 @@ namespace native_renderer::vulkan
         // all graphics/present queue operations require external serialization.
         bool initialize(const Context &context, std::string &error);
         void shutdown();
+        void setVsync(bool enabled);
+        VkPresentModeKHR presentMode() const { return presentMode_; }
 
         // The source must be an 8-bit RGBA/BGRA single-sample, optimal-tiled
         // color image with TRANSFER_SRC usage. Mip and array layer zero are used.
@@ -84,6 +86,8 @@ namespace native_renderer::vulkan
         VkFormat format_ = VK_FORMAT_UNDEFINED;
         VkFormat sourceFormat_ = VK_FORMAT_UNDEFINED;
         VkFilter blitFilter_ = VK_FILTER_NEAREST;
+        VkPresentModeKHR presentMode_ = VK_PRESENT_MODE_FIFO_KHR;
+        bool vsync_ = true;
         bool canBlit_ = false;
         bool rebuildNeeded_ = true;
         bool suboptimal_ = false;

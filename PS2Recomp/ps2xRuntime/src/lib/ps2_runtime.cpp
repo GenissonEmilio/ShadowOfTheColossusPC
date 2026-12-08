@@ -1303,16 +1303,32 @@ bool PS2Runtime::initialize(const char *title)
             const bool wantVulkan = api && std::strcmp(api, "vulkan") == 0;
 #if defined(PS2X_HAVE_VULKAN)
             const char *diagnostic = std::getenv("SOTC_VULKAN_DIAGNOSTIC");
-            if (wantVulkan && diagnostic && std::strcmp(diagnostic, "direct") == 0)
+            const bool diagnosticDirect = diagnostic && std::strcmp(diagnostic, "direct") == 0;
+            const auto &video = hostmenu::settings();
+            const auto &tuning = native_renderer::tuning();
+            std::string_view unsupported;
+            if (wantVulkan && !diagnostic)
+            {
+                const auto disc = getIoPaths().elfPath.filename();
+                if (disc == "SCES_533.26")
+                    unsupported = "has not been validated for the PAL campaign";
+                else if (!tuning.showNative)
+                    unsupported = "requires native rendering";
+                else if (video.frameGeneration || video.upscaleFsr || tuning.fxaa || tuning.frameCap30 ||
+                         video.fullscreen || video.screenMode == hostmenu::kScreenInteger ||
+                         std::getenv("SOTC_SHADER"))
+                    unsupported = "does not support the selected display options yet";
+            }
+            if (wantVulkan && (diagnosticDirect || (!diagnostic && unsupported.empty())))
             {
                 const bool hidden = std::getenv("PS2X_HIDDEN_WINDOW") != nullptr;
                 auto output = std::make_unique<native_renderer::vulkan::DesktopVulkanOutput>();
                 std::string error;
                 const int height = GetScreenHeight();
-                if (output->initialize(height * 4 / 3, height, title, hidden, error))
+                if (output->initialize(GetScreenWidth(), height, title, hidden, diagnosticDirect, video.vsync, error))
                 {
                     g_desktopVulkanOutput = std::move(output);
-                    std::cout << "[graphics] active=vulkan mode=direct scope=native present=fifo hidden="
+                    std::cout << "[graphics] active=vulkan mode=direct scope=native hidden="
                               << hidden << std::endl;
                 }
                 else
@@ -1322,8 +1338,10 @@ bool PS2Runtime::initialize(const char *title)
                 native_renderer::setVulkanDiagnosticMode(native_renderer::VulkanDiagnosticMode::Readback);
             else if (wantVulkan && diagnostic && std::strcmp(diagnostic, "compare") == 0)
                 native_renderer::setVulkanDiagnosticMode(native_renderer::VulkanDiagnosticMode::Compare);
+            else if (!unsupported.empty())
+                std::cerr << "[graphics] Vulkan " << unsupported << "; using OpenGL" << std::endl;
             else if (wantVulkan)
-                std::cerr << "[graphics] Vulkan requires SOTC_VULKAN_DIAGNOSTIC=direct, readback, or compare; using OpenGL" << std::endl;
+                std::cerr << "[graphics] Vulkan diagnostic option is invalid; using OpenGL" << std::endl;
             if (!g_desktopVulkanOutput)
 #else
             if (wantVulkan)
@@ -3582,7 +3600,7 @@ void PS2Runtime::run()
             else if (mode == hostmenu::kScreenWidescreen && video.widescreenActive.load(std::memory_order_relaxed))
                 aspect = hostmenu::kWidescreenAspect;
             directOutputVisible = g_desktopVulkanOutput->update(
-                nativeRequested && !hostmenu::isOpen() && !ps2_stubs::mpegPlaybackActive(), aspect);
+                nativeRequested && !hostmenu::isOpen() && !ps2_stubs::mpegPlaybackActive(), aspect, video.vsync);
         }
 #endif
         const bool frameGeneration = nativeRequested && hostmenu::settings().frameGeneration &&
@@ -4441,7 +4459,12 @@ void PS2Runtime::run()
         if (IsKeyPressed(KEY_F5)) savestates::request(savestates::Action::Save);
         if (IsKeyPressed(KEY_F8)) savestates::request(savestates::Action::Load);
         hostmenu::update();
-        desktop_input::poll(hostmenu::inputBlocked());
+#if defined(PS2X_DESKTOP_VIDEO) && defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+        if (directVulkan)
+            desktop_input::pollVulkan(hostmenu::inputBlocked(), g_desktopVulkanOutput->inputWindow());
+        else
+#endif
+            desktop_input::poll(hostmenu::inputBlocked());
 
         if (WindowShouldClose() || hostmenu::quitRequested()
 #if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
@@ -4463,6 +4486,9 @@ void PS2Runtime::run()
     native_renderer::setPresentHook(nullptr);
 #endif
     requestStop();
+#if defined(PS2X_DESKTOP_VIDEO) && defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+    if (directVulkan) desktop_input::poll(true);
+#endif
     if (gameThread.joinable())
     {
         gameThread.join();

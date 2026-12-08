@@ -84,6 +84,9 @@ namespace
 int main()
 {
     std::string error;
+#if !defined(__ANDROID__)
+    bool hasStencil = false;
+#endif
     {
         vulkan::Context probe;
         if (!probe.initialize({}, error))
@@ -91,7 +94,20 @@ int main()
             std::fprintf(stderr, "SKIP: Vulkan device unavailable (%s)\n", error.c_str());
             return 77;
         }
+#if !defined(__ANDROID__)
+        constexpr auto features = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        hasStencil = probe.supportsFormat(VK_FORMAT_D32_SFLOAT_S8_UINT, VK_IMAGE_TILING_OPTIMAL, features) ||
+                     probe.supportsFormat(VK_FORMAT_D24_UNORM_S8_UINT, VK_IMAGE_TILING_OPTIMAL, features);
+#endif
     }
+#if !defined(__ANDROID__)
+    const bool hardShadows = std::getenv("SOTC_SHADOW_HARD") != nullptr;
+    if (hardShadows && !hasStencil)
+    {
+        std::fputs("SKIP: no sampleable Vulkan depth/stencil format\n", stderr);
+        return 77;
+    }
+#endif
     std::unique_ptr<Backend> backend(detail::createVulkanBackend(error));
     require(bool(backend), "create Vulkan renderer", error);
     const auto uploadMeshes = [&] {
@@ -109,6 +125,58 @@ int main()
     DrawState haze;
     haze.screenCopy = true;
     Output output;
+#if !defined(__ANDROID__)
+    if (hasStencil)
+    {
+        // Identical projected triangles at three depths. The reverse winding
+        // cap behind the receiver fails the depth test, while a near cap cancels it.
+        constexpr uint64_t flippedShadow = 100;
+        const std::array<Vertex, 6> reverseWinding{{
+            {0.5f, -1, 0}, {1, 1, 0}, {1, -1, 0},
+            {0.5f, -1, 0}, {0.5f, 1, 0}, {1, 1, 0},
+        }};
+        backend->uploadMesh(flippedShadow, reverseWinding.data(), static_cast<uint32_t>(reverseWinding.size()), false);
+        constexpr float nearClip[] = {0.5f, 0, 0, 0, 0, 0.5f, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0.5f};
+        constexpr float farClip[] = {2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2};
+        DrawState receiver;
+        receiver.blend = Blend::Opaque;
+        receiver.order = 2;
+        DrawState volume;
+        volume.order = 7;
+        volume.shadowVolume = true;
+        volume.shadow = 0.5f;
+
+        backend->beginFrame();
+        backend->draw(Red, clip, receiver);
+        backend->draw(GreenRight, nearClip, volume);
+        backend->draw(flippedShadow, farClip, volume);
+        output.finish(*backend);
+        output.expect(16, 32, red, "shadow volumes leave uncounted pixels intact");
+        output.expect(59, 32, {128, 0, 0}, "passing volume cap darkens the receiver");
+        const auto edge = output.rgba[4u * (32u * width + 48u)];
+        if (hardShadows)
+            require(edge == 255, "hard shadow leaves pixels immediately outside the volume intact");
+        else
+            require(edge > 128 && edge < 255, "soft shadow filters the volume edge");
+
+        backend->beginFrame();
+        backend->draw(Red, clip, receiver);
+        backend->draw(GreenRight, nearClip, volume);
+        backend->draw(flippedShadow, nearClip, volume);
+        output.finish(*backend);
+        output.expect(59, 32, red, "opposite passing faces cancel and stencil clears every frame");
+
+        backend->beginFrame();
+        backend->draw(Red, clip, receiver);
+        backend->draw(GreenRight, nearClip, volume);
+        receiver.order = 8;
+        backend->draw(GreenRight, clip, receiver);
+        output.finish(*backend);
+        output.expect(59, 32, green, "later depth-tested geometry covers the completed shadow");
+
+        std::puts(hardShadows ? "PASS: Vulkan hard stencil shadows" : "PASS: Vulkan soft stencil shadows");
+    }
+#endif
     for (bool reverse : {false, true})
     {
         backend->beginFrame();

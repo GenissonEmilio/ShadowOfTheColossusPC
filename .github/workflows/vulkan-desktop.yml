@@ -1,0 +1,118 @@
+name: Desktop Vulkan diagnostics
+on:
+  push:
+    paths:
+      - '.github/workflows/vulkan-desktop.yml'
+      - 'PS2Recomp/vulkan-lab/**'
+      - 'PS2Recomp/ps2xRuntime/cmake/DesktopVulkanLoader.cmake'
+      - 'PS2Recomp/ps2xRuntime/src/lib/native/**'
+      - 'PS2Recomp/ps2xRuntime/include/**'
+      - 'PS2Recomp/ps2xIOP/include/**'
+      - 'tests/native/vulkan_*.cpp'
+  pull_request:
+    paths:
+      - '.github/workflows/vulkan-desktop.yml'
+      - 'PS2Recomp/vulkan-lab/**'
+      - 'PS2Recomp/ps2xRuntime/cmake/DesktopVulkanLoader.cmake'
+      - 'PS2Recomp/ps2xRuntime/src/lib/native/**'
+      - 'PS2Recomp/ps2xRuntime/include/**'
+      - 'PS2Recomp/ps2xIOP/include/**'
+      - 'tests/native/vulkan_*.cpp'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: vulkan-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CC: clang
+      CXX: clang++
+      LP_NUM_THREADS: 2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Vulkan and software rendering dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libvulkan-dev libglfw3-dev mesa-vulkan-drivers xvfb xauth
+          driver=$(dpkg-query -L mesa-vulkan-drivers | grep -E '/lvp_icd(\.x86_64)?\.json$')
+          test -f "$driver"
+          echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
+      - name: Build the ROM-free Vulkan test suite
+        run: |
+          cmake -S PS2Recomp/vulkan-lab -B build/vulkan-lab -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DSOTC_VULKAN_LAB_PRESENT=ON
+          cmake --build build/vulkan-lab --parallel 2
+          readelf -d build/vulkan-lab/sotc_vulkan_present_smoke > build/vulkan-lab/dynamic.txt
+          if grep -Fq 'libvulkan.so' build/vulkan-lab/dynamic.txt; then
+            echo 'Vulkan loader must be resolved at runtime'
+            exit 1
+          fi
+      - name: Test Vulkan geometry, effects and X11 presentation
+        shell: bash
+        run: |
+          xvfb-run -a ctest --test-dir build/vulkan-lab --output-on-failure --no-tests=error | tee build/vulkan-lab/ctest.log
+          if grep -Fq '***Skipped' build/vulkan-lab/ctest.log; then
+            cat build/vulkan-lab/Testing/Temporary/LastTest.log
+            exit 1
+          fi
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      LP_NUM_THREADS: 2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          pacboy: gcc:p cmake:p ninja:p glfw:p mesa:p vulkan-headers:p vulkan-loader:p
+      - name: Configure the Lavapipe driver on the hosted runner
+        shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $prefix = Join-Path $env:MSYS2_LOCATION 'ucrt64'
+          $driver = Join-Path $prefix 'bin/vulkan_lvp.dll'
+          if (!(Test-Path -LiteralPath $driver)) { throw 'Lavapipe was not installed' }
+          $source = Join-Path $prefix 'share/vulkan/icd.d/lvp_icd.x86_64.json'
+          $manifest = Get-Content -Raw -LiteralPath $source | ConvertFrom-Json
+          # Use an absolute path so the loader can open the driver on an MSYS2 prefix on any drive.
+          $manifest.ICD.library_path = $driver
+          $destination = Join-Path $env:RUNNER_TEMP 'lvp_icd.x86_64.json'
+          $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $destination -Encoding utf8NoBOM
+          # Elevated hosted runners can ignore VK_DRIVER_FILES.
+          $key = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+          if (!(Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+          New-ItemProperty -Path $key -Name $destination -PropertyType DWord -Value 0 -Force | Out-Null
+          "VK_DRIVER_FILES=$destination" >> $env:GITHUB_ENV
+      - name: Build the ROM-free Vulkan test suite
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cmake -S PS2Recomp/vulkan-lab -B build/vulkan-lab -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DSOTC_VULKAN_LAB_PRESENT=ON
+          cmake --build build/vulkan-lab --parallel 2
+          objdump -p build/vulkan-lab/sotc_vulkan_present_smoke.exe > build/vulkan-lab/imports.txt
+          if grep -Fiq 'DLL Name: vulkan-1.dll' build/vulkan-lab/imports.txt; then
+            echo 'Vulkan loader must be resolved at runtime'
+            exit 1
+          fi
+          cp /ucrt64/bin/vulkan-1.dll build/vulkan-lab/
+      - name: Test Vulkan geometry, effects and Win32 presentation
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          ctest --test-dir build/vulkan-lab --output-on-failure --no-tests=error | tee build/vulkan-lab/ctest.log
+          if grep -Fq '***Skipped' build/vulkan-lab/ctest.log; then
+            cat build/vulkan-lab/Testing/Temporary/LastTest.log
+            exit 1
+          fi

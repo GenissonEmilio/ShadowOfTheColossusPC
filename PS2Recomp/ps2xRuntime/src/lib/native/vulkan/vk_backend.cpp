@@ -8,13 +8,19 @@
 #include "vk_temporal_history.h"
 #include "shaders/native_geometry_layout.h"
 #include "shaders/native_geometry_spv.h"
+#include "shaders/native_shadow_spv.h"
 
 #if defined(PS2X_HAVE_VULKAN)
 #include "runtime/native_tuning.h"
 #endif
+#if defined(PS2X_HAVE_VULKAN) && (defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__)))
+#include "vk_desktop_render_worker.h"
+#define SOTC_DESKTOP_VULKAN_WORKER
+#endif
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,6 +39,13 @@ namespace native_renderer::detail
 
         constexpr VkFormat kColorFormat = VK_FORMAT_R8G8B8A8_UNORM;
         constexpr uint64_t kUnusedFrames = 1800;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+        constexpr bool kDesktopSkinning = true;
+#else
+        constexpr bool kDesktopSkinning = false;
+#endif
+
+        static_assert(offsetof(SkinVertex, a) == offsetof(Vertex, a));
 
         struct ImageUsage
         {
@@ -67,10 +80,21 @@ namespace native_renderer::detail
             vkCmdPipelineBarrier(cmd, before.stages, after.stages, 0, 0, nullptr, 0, nullptr, 1, &barrier);
         }
 
+#if defined(PS2X_HAVE_VULKAN)
+        const Tuning &vulkanTuning()
+        {
+#if defined(SOTC_DESKTOP_VULKAN_WORKER)
+            if (const auto *snapshot = DesktopVulkanRenderWorker::frameTuning())
+                return *snapshot;
+#endif
+            return native_renderer::tuning();
+        }
+#endif
+
         bool showBackdrop()
         {
 #if defined(PS2X_HAVE_VULKAN)
-            return native_renderer::tuning().skyImage;
+            return vulkanTuning().skyImage;
 #else
             return true;
 #endif
@@ -83,6 +107,14 @@ namespace native_renderer::detail
             uint32_t vertexCount = 0;
             uint64_t used = 0;
             std::optional<AlphaRange> alpha;
+            uint32_t skinQwords = 0;
+            bool skinned = false;
+        };
+
+        struct SkinPalette
+        {
+            uint32_t offset;
+            uint32_t count;
         };
 
         struct Texture : Image
@@ -106,25 +138,37 @@ namespace native_renderer::detail
             explicit Target(const Context &context) : context(context), color(context), depth(context), readback(context) {}
             ~Target()
             {
+                if (shadowFramebuffer)
+                    vkDestroyFramebuffer(context.device, shadowFramebuffer, nullptr);
                 if (glowFramebuffer)
                     vkDestroyFramebuffer(context.device, glowFramebuffer, nullptr);
                 if (effectFramebuffer)
                     vkDestroyFramebuffer(context.device, effectFramebuffer, nullptr);
                 if (framebuffer)
                     vkDestroyFramebuffer(context.device, framebuffer, nullptr);
+                if (depthSample)
+                    vkDestroyImageView(context.device, depthSample, nullptr);
             }
+
+            VkImageView sampledDepth() const { return depthSample ? depthSample : depth.view; }
 
             const Context &context;
             Image color, depth;
-            std::unique_ptr<Image> glow;
+            VkImageView depthSample = VK_NULL_HANDLE;
+            std::unique_ptr<Image> glow, shadowMask;
+            std::array<std::unique_ptr<FullscreenTarget>, 2> shadowSmall;
             std::unique_ptr<ColorImage> blurSnapshot;
             HostBuffer readback;
             VkFramebuffer framebuffer = VK_NULL_HANDLE;
             VkFramebuffer effectFramebuffer = VK_NULL_HANDLE, glowFramebuffer = VK_NULL_HANDLE;
+            VkFramebuffer shadowFramebuffer = VK_NULL_HANDLE;
+            bool softShadowsUnavailable = false;
             VkExtent2D extent{};
         };
 
         enum class Depth : uint8_t { None, Test, Write, Count };
+        enum class AlphaDepth : uint8_t { None, PerPrimitive, Prepass };
+        enum class GeometryInput : uint8_t { Rigid, Skinned, Shadow };
 
         struct Draw
         {
@@ -142,7 +186,9 @@ namespace native_renderer::detail
             VkDescriptorSet texture;
             uint32_t uniformOffset;
             uint32_t depthOnlyOffset;
-            bool conditionalDepth;
+            AlphaDepth alphaDepth;
+            bool shadowVolume = false;
+            float shadowStrength = 0.0f;
         };
 
         enum class Diagnostic : uint32_t
@@ -155,6 +201,12 @@ namespace native_renderer::detail
         {
         public:
             explicit VulkanBackend(std::unique_ptr<FrameSink> sink) : m_sink(std::move(sink)) {}
+#if defined(SOTC_DESKTOP_VULKAN_WORKER)
+            uint32_t maxTextureDimension() const { return m_context.properties.limits.maxImageDimension2D; }
+            bool canUseDesktopWorker() const { return m_sink != nullptr; }
+            void failDesktopWorker() { deviceFailed(); }
+#endif
+            bool cacheEvictionDue() const { return m_frame >= kUnusedFrames && m_frame % 256 == 0; }
             ~VulkanBackend() override;
             bool initialize(const ContextOptions &options, std::string &error);
 
@@ -165,6 +217,11 @@ namespace native_renderer::detail
             uint32_t *frameMeshIndices(uint32_t count, uint32_t &base) override;
             void commitFrameMesh(uint64_t id, uint32_t count, uint32_t indexCount) override;
             void cancelFrameMesh() override { m_pendingVertices = m_pendingIndices = 0; }
+            bool canSkin() override { return m_skinnedDepthPipeline != VK_NULL_HANDLE; }
+            void uploadSkinnedMesh(uint64_t id, const SkinVertex *vertices, uint32_t count,
+                                   const uint32_t *indices, uint32_t indexCount) override;
+            uint32_t framePalette(const float *qwords, uint32_t count) override;
+            void rewriteFramePalette(uint32_t handle, const float *qwords, uint32_t count) override;
             void uploadTexture(uint64_t id, uint32_t width, uint32_t height, const uint8_t *pixels, uint32_t levels) override;
             void draw(uint64_t id, const float clip[16], const DrawState &state) override;
             void beginFrame() override;
@@ -219,12 +276,17 @@ namespace native_renderer::detail
             bool createSamplers();
             bool createPipelines();
             bool createPipeline(VkShaderModule vertex, VkShaderModule fragment, Depth depth, Blend blend,
-                                bool color, VkPipeline &pipeline);
+                                bool color, VkPipeline &pipeline, GeometryInput input = GeometryInput::Rigid);
             bool createTarget(VkExtent2D extent);
             bool createGeometryFramebuffer(VkImageView color, VkImageView depth, VkExtent2D extent,
                                            VkFramebuffer &framebuffer);
             bool prepareEffects();
             bool prepareScreenEffects();
+            bool prepareShadows();
+            VkImageAspectFlags depthAspects() const
+            {
+                return m_hasStencil ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
+            }
             bool fogActive() const { return m_fog.enabled && m_fog.width > 0.0f; }
             bool dofActive() const { return m_dof.enabled && m_dof.slices > 0; }
             void beginGeometry(VkRenderPass pass, VkFramebuffer framebuffer, VkExtent2D extent, float alpha, const float *clearRgb = nullptr);
@@ -233,22 +295,24 @@ namespace native_renderer::detail
             bool recordDepthFog();
             bool recordDepthOfField();
             bool recordGlow();
+            bool recordSoftShadows();
             bool recordBloom();
             bool recordScreenBlur(const ScreenBlur &blur);
             void useDepthForSampling(bool sampling);
             bool ensureUniformStorage(size_t slots);
+            bool uploadSkinPalettes();
             bool ensureTexturePool(size_t sets);
             bool queueTexture(std::shared_ptr<Texture> texture, VkExtent2D extent, const uint8_t *pixels, uint32_t levels);
             void recordUploads();
             bool submitCommands();
             bool retireGeometry();
-            bool makeMesh(Mesh &mesh, HostArena &arena, const Vertex *vertices, uint32_t count,
-                          const uint32_t *indices, uint32_t indexCount);
+            bool makeMesh(Mesh &mesh, HostArena &arena, const void *vertices, uint32_t count,
+                          const uint32_t *indices, uint32_t indexCount, size_t stride = sizeof(Vertex));
             bool skipEffectDraw(const DrawState &state);
             bool prepareDraws();
             bool textureSet(Texture &texture, uint32_t clamp, VkDescriptorSet &set);
             bool writeTextureSet(VkImageView view, uint32_t clamp, VkDescriptorSet &set);
-            void writeUniform(const Draw &draw, uint32_t offset, uint32_t textureMode, uint32_t alphaMode);
+            void writeUniform(const Draw &draw, uint32_t offset, uint32_t textureMode, uint32_t alphaMode, uint32_t paletteOffset);
             bool recordFrame();
             void drawPrepared(const PreparedDraw &draw, bool useBackground);
             void publishReadback();
@@ -263,6 +327,7 @@ namespace native_renderer::detail
             TemporalHistory m_history{m_context};
             std::unique_ptr<FrameSink> m_sink;
             VkFormat m_depthFormat = VK_FORMAT_UNDEFINED;
+            bool m_hasStencil = false;
             VkCommandPool m_commandPool = VK_NULL_HANDLE;
             VkCommandBuffer m_cmd = VK_NULL_HANDLE;
             VkFence m_finished = VK_NULL_HANDLE;
@@ -271,16 +336,21 @@ namespace native_renderer::detail
             VkRenderPass m_renderPass = VK_NULL_HANDLE, m_resumePass = VK_NULL_HANDLE, m_glowPass = VK_NULL_HANDLE;
             std::array<VkDescriptorSetLayout, 2> m_setLayouts{};
             VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
-            std::array<std::array<VkPipeline, static_cast<size_t>(Depth::Count)>, 4> m_pipelines{};
-            VkPipeline m_depthPipeline = VK_NULL_HANDLE;
+            using GeometryPipelines = std::array<std::array<VkPipeline, static_cast<size_t>(Depth::Count)>, 4>;
+            GeometryPipelines m_pipelines{}, m_skinnedPipelines{};
+            VkPipeline m_depthPipeline = VK_NULL_HANDLE, m_shadowPipeline = VK_NULL_HANDLE, m_skinnedDepthPipeline = VK_NULL_HANDLE;
             std::array<VkSampler, 4> m_samplers{};
             VkDescriptorPool m_uniformPool = VK_NULL_HANDLE, m_texturePool = VK_NULL_HANDLE;
             std::array<VkDescriptorSet, 2> m_uniformSets{};
             uint32_t m_textureSetCapacity = 0;
             VkDeviceSize m_uniformStride = 0;
             std::unique_ptr<HostBuffer> m_uniforms;
+            std::unique_ptr<HostBuffer> m_skinPaletteBuffer;
+            std::vector<SkinPalette> m_skinPalettes;
+            std::vector<float> m_skinColumns;
 
-            HostArena m_staticArena{m_context, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT};
+            HostArena m_staticArena{m_context, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                (kDesktopSkinning ? VkBufferUsageFlags{VK_BUFFER_USAGE_INDEX_BUFFER_BIT} : 0u)};
             HostArena m_frameArena{m_context, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT};
             HostArena m_uploadArena{m_context, VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
             std::unordered_map<uint64_t, Mesh> m_meshes, m_frameMeshes;
@@ -309,6 +379,8 @@ namespace native_renderer::detail
             std::vector<ScreenBlur> m_blurs;
             GlowComposite m_glow{};
             DepthOfField m_dof{};
+            uint32_t m_softShadowOrder = 0;
+            float m_softShadowStrength = 0.0f;
             ScreenCopyPlan m_copyPlan{false, 0.0f, 0.0f, 0.0f};
             uint64_t m_frame = 1;
             uint32_t m_diagnostics = 0;
@@ -334,12 +406,17 @@ namespace native_renderer::detail
             for (auto sampler : m_samplers)
                 if (sampler)
                     vkDestroySampler(device, sampler, nullptr);
-            for (const auto &group : m_pipelines)
-                for (auto pipeline : group)
-                    if (pipeline)
-                        vkDestroyPipeline(device, pipeline, nullptr);
+            for (const auto *pipelines : {&m_pipelines, &m_skinnedPipelines})
+                for (const auto &group : *pipelines)
+                    for (auto pipeline : group)
+                        if (pipeline)
+                            vkDestroyPipeline(device, pipeline, nullptr);
+            if (m_shadowPipeline)
+                vkDestroyPipeline(device, m_shadowPipeline, nullptr);
             if (m_depthPipeline)
                 vkDestroyPipeline(device, m_depthPipeline, nullptr);
+            if (m_skinnedDepthPipeline)
+                vkDestroyPipeline(device, m_skinnedDepthPipeline, nullptr);
             if (m_pipelineLayout)
                 vkDestroyPipelineLayout(device, m_pipelineLayout, nullptr);
             for (auto layout : m_setLayouts)
@@ -397,12 +474,20 @@ namespace native_renderer::detail
                 return false;
             }
             constexpr auto depthFeatures = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
-            for (auto candidate : {VK_FORMAT_D32_SFLOAT, VK_FORMAT_X8_D24_UNORM_PACK32, VK_FORMAT_D16_UNORM})
-                if (m_context.supportsFormat(candidate, VK_IMAGE_TILING_OPTIMAL, depthFeatures))
-                {
-                    m_depthFormat = candidate;
-                    break;
-                }
+            const auto chooseDepth = [&](std::initializer_list<VkFormat> formats) {
+                for (const auto format : formats)
+                    if (m_context.supportsFormat(format, VK_IMAGE_TILING_OPTIMAL, depthFeatures))
+                    {
+                        m_depthFormat = format;
+                        return true;
+                    }
+                return false;
+            };
+#if !defined(__ANDROID__)
+            m_hasStencil = chooseDepth({VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT});
+#endif
+            if (!m_hasStencil)
+                chooseDepth({VK_FORMAT_D32_SFLOAT, VK_FORMAT_X8_D24_UNORM_PACK32, VK_FORMAT_D16_UNORM});
             if (m_depthFormat == VK_FORMAT_UNDEFINED)
             {
                 error = "Vulkan geometry could not find a sampleable depth attachment format.";
@@ -418,7 +503,7 @@ namespace native_renderer::detail
                 !createRenderPass(VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, m_resumePass) ||
                 !createRenderPass(VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_LOAD, m_glowPass) ||
                 !createLayouts() || !createSamplers() || !createPipelines() ||
-                !check(m_effects.initialize(kColorFormat), "create fullscreen effects") ||
+                !check(m_effects.initialize(kColorFormat, m_hasStencil ? m_renderPass : VK_NULL_HANDLE), "create fullscreen effects") ||
                 !queueTexture(m_white, {1, 1}, white, 1))
             {
                 error = m_error;
@@ -470,6 +555,11 @@ namespace native_renderer::detail
             depth = color;
             depth.format = m_depthFormat;
             depth.loadOp = depthLoad;
+            if (m_hasStencil)
+            {
+                depth.stencilLoadOp = depthLoad;
+                depth.stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+            }
             depth.initialLayout = depthLoad == VK_ATTACHMENT_LOAD_OP_LOAD ?
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
             depth.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -512,12 +602,13 @@ namespace native_renderer::detail
                 {0, samplerType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                 {0, uniformType, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                 {1, samplerType, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr},
             };
             for (size_t i = 0; i < m_setLayouts.size(); ++i)
             {
                 VkDescriptorSetLayoutCreateInfo layout{};
                 layout.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-                layout.bindingCount = i == 0 ? 1u : 2u;
+                layout.bindingCount = i == 0 ? 1u : (kDesktopSkinning ? 3u : 2u);
                 layout.pBindings = &bindings[i];
                 if (!check(vkCreateDescriptorSetLayout(m_context.device, &layout, nullptr, &m_setLayouts[i]), "create geometry descriptor layout"))
                     return false;
@@ -530,11 +621,11 @@ namespace native_renderer::detail
             if (!check(vkCreatePipelineLayout(m_context.device, &pipeline, nullptr, &m_pipelineLayout), "create geometry pipeline layout"))
                 return false;
 
-            const VkDescriptorPoolSize uniformPoolSizes[] = {{uniformType, 2}, {samplerType, 2}};
+            const VkDescriptorPoolSize uniformPoolSizes[] = {{uniformType, 2}, {samplerType, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2}};
             VkDescriptorPoolCreateInfo pool{};
             pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
             pool.maxSets = 2;
-            pool.poolSizeCount = static_cast<uint32_t>(std::size(uniformPoolSizes));
+            pool.poolSizeCount = kDesktopSkinning ? 3u : 2u;
             pool.pPoolSizes = uniformPoolSizes;
             if (!check(vkCreateDescriptorPool(m_context.device, &pool, nullptr, &m_uniformPool), "create geometry uniform pool"))
                 return false;
@@ -577,23 +668,53 @@ namespace native_renderer::detail
                 return check(vkCreateShaderModule(m_context.device, &info, nullptr, &target), "create geometry shader module");
             };
             VkShaderModule vertex = VK_NULL_HANDLE, fragment = VK_NULL_HANDLE;
+            const auto geometry = [&](VkShaderModule shader, GeometryInput input, GeometryPipelines &pipelines, VkPipeline &depthOnly) {
+                for (size_t blend = 0; blend < pipelines.size(); ++blend)
+                    for (size_t depth = 0; depth < pipelines[blend].size(); ++depth)
+                        if (!createPipeline(shader, fragment, static_cast<Depth>(depth), static_cast<Blend>(blend),
+                                            true, pipelines[blend][depth], input))
+                            return false;
+                return createPipeline(shader, fragment, Depth::Write, Blend::Opaque, false, depthOnly, input);
+            };
             bool ok = module(kGeometryVertexSpv, sizeof(kGeometryVertexSpv), vertex) &&
-                module(kGeometryFragmentSpv, sizeof(kGeometryFragmentSpv), fragment);
-            for (size_t blend = 0; ok && blend < m_pipelines.size(); ++blend)
-                for (size_t depth = 0; ok && depth < m_pipelines[blend].size(); ++depth)
-                    ok = createPipeline(vertex, fragment, static_cast<Depth>(depth), static_cast<Blend>(blend), true, m_pipelines[blend][depth]);
-            if (ok)
-                ok = createPipeline(vertex, fragment, Depth::Write, Blend::Opaque, false, m_depthPipeline);
+                module(kGeometryFragmentSpv, sizeof(kGeometryFragmentSpv), fragment) &&
+                geometry(vertex, GeometryInput::Rigid, m_pipelines, m_depthPipeline);
+            if (kDesktopSkinning && ok)
+            {
+                VkShaderModule skinned = VK_NULL_HANDLE;
+                if (!module(kSkinnedGeometryVertexSpv, sizeof(kSkinnedGeometryVertexSpv), skinned) ||
+                    !geometry(skinned, GeometryInput::Skinned, m_skinnedPipelines, m_skinnedDepthPipeline))
+                {
+                    m_skinnedDepthPipeline = VK_NULL_HANDLE;
+                    diagnose(Diagnostic::Skinning, "GPU skinning pipelines unavailable; using CPU poses");
+                    ok = !m_deviceFailed;
+                }
+                if (skinned)
+                    vkDestroyShaderModule(m_context.device, skinned, nullptr);
+            }
             if (vertex)
                 vkDestroyShaderModule(m_context.device, vertex, nullptr);
             if (fragment)
                 vkDestroyShaderModule(m_context.device, fragment, nullptr);
+            if (ok && m_hasStencil)
+            {
+                vertex = fragment = VK_NULL_HANDLE;
+                ok = module(kShadowVertexSpv, sizeof(kShadowVertexSpv), vertex) &&
+                     module(kShadowFragmentSpv, sizeof(kShadowFragmentSpv), fragment) &&
+                     createPipeline(vertex, fragment, Depth::Test, Blend::Opaque, false, m_shadowPipeline, GeometryInput::Shadow);
+                if (vertex)
+                    vkDestroyShaderModule(m_context.device, vertex, nullptr);
+                if (fragment)
+                    vkDestroyShaderModule(m_context.device, fragment, nullptr);
+            }
             return ok;
         }
 
         bool VulkanBackend::createPipeline(VkShaderModule vertex, VkShaderModule fragment, Depth depth, Blend blend,
-                                           bool color, VkPipeline &pipeline)
+                                           bool color, VkPipeline &pipeline, GeometryInput input)
         {
+            const bool shadowVolume = input == GeometryInput::Shadow;
+            const bool skinned = input == GeometryInput::Skinned;
             std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
             stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
             stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -603,18 +724,21 @@ namespace native_renderer::detail
             stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
             stages[1].module = fragment;
 
-            const VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
+            const auto stride = static_cast<uint32_t>(skinned ? sizeof(SkinVertex) : sizeof(Vertex));
+            const VkVertexInputBindingDescription binding{0, stride, VK_VERTEX_INPUT_RATE_VERTEX};
             const VkVertexInputAttributeDescription attributes[] = {
                 {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, x)},
                 {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, nx)},
                 {2, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(Vertex, r)},
                 {3, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, u)},
+                {4, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(SkinVertex, bone)},
+                {5, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(SkinVertex, weight)},
             };
             VkPipelineVertexInputStateCreateInfo inputs{};
             inputs.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
             inputs.vertexBindingDescriptionCount = 1;
             inputs.pVertexBindingDescriptions = &binding;
-            inputs.vertexAttributeDescriptionCount = static_cast<uint32_t>(std::size(attributes));
+            inputs.vertexAttributeDescriptionCount = shadowVolume ? 1u : (skinned ? 6u : 4u);
             inputs.pVertexAttributeDescriptions = attributes;
 
             VkPipelineInputAssemblyStateCreateInfo assembly{};
@@ -631,6 +755,7 @@ namespace native_renderer::detail
             raster.polygonMode = VK_POLYGON_MODE_FILL;
             raster.cullMode = VK_CULL_MODE_NONE;
             raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+            raster.depthClampEnable = shadowVolume && m_context.features.depthClamp;
             raster.lineWidth = 1.0f;
 
             VkPipelineMultisampleStateCreateInfo samples{};
@@ -642,6 +767,14 @@ namespace native_renderer::detail
             depthState.depthTestEnable = depth != Depth::None;
             depthState.depthWriteEnable = depth == Depth::Write;
             depthState.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+            if (shadowVolume)
+            {
+                depthState.stencilTestEnable = VK_TRUE;
+                depthState.front = {VK_STENCIL_OP_KEEP, VK_STENCIL_OP_INCREMENT_AND_WRAP, VK_STENCIL_OP_KEEP,
+                                    VK_COMPARE_OP_ALWAYS, 0xffu, 0xffu, 0};
+                depthState.back = depthState.front;
+                depthState.back.passOp = VK_STENCIL_OP_DECREMENT_AND_WRAP;
+            }
 
             VkPipelineColorBlendAttachmentState blendState{};
             blendState.blendEnable = color && blend != Blend::Opaque;
@@ -700,12 +833,24 @@ namespace native_renderer::detail
             constexpr auto colorUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
             constexpr auto depthUsage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
             if (!check(target->color.create(extent, kColorFormat, 1, colorUsage, VK_IMAGE_ASPECT_COLOR_BIT), "create geometry color image") ||
-                !check(target->depth.create(extent, m_depthFormat, 1, depthUsage, VK_IMAGE_ASPECT_DEPTH_BIT), "create geometry depth image") ||
+                !check(target->depth.create(extent, m_depthFormat, 1, depthUsage, depthAspects()), "create geometry depth image") ||
                 (!m_sink && !check(target->readback.create(bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT), "create geometry readback buffer")) ||
                 !createGeometryFramebuffer(target->color.view, target->depth.view, extent, target->framebuffer) ||
                 !check(m_effects.createFramebuffer(target->color.view, extent, target->effectFramebuffer), "create main effect framebuffer"))
                 return false;
 
+            if (m_hasStencil)
+            {
+                VkImageViewCreateInfo view{};
+                view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+                view.image = target->depth.image;
+                view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+                view.format = m_depthFormat;
+                view.subresourceRange = target->depth.range;
+                view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+                if (!check(vkCreateImageView(m_context.device, &view, nullptr, &target->depthSample), "create geometry depth sample view"))
+                    return false;
+            }
             m_target = std::move(target);
             return true;
         }
@@ -730,7 +875,7 @@ namespace native_renderer::detail
             const auto extent = m_target->extent;
             const bool previousReady = m_history.previousView(extent) != VK_NULL_HANDLE;
 #if defined(PS2X_HAVE_VULKAN)
-            const auto &options = native_renderer::tuning();
+            const auto &options = vulkanTuning();
             m_copyPlan = ScreenCopyPlan(previousReady, options.waterSource, options.hazeSource, options.effectDetail);
 #else
             m_copyPlan = ScreenCopyPlan(previousReady, 0.0f, 0.0f, 0.0f);
@@ -752,7 +897,7 @@ namespace native_renderer::detail
                 constexpr auto colorUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
                 if (!check(mirror->color.create(extent, kColorFormat, 1, colorUsage, VK_IMAGE_ASPECT_COLOR_BIT), "create reflection color image") ||
                     !check(mirror->depth.create(extent, m_depthFormat, 1, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-                                                VK_IMAGE_ASPECT_DEPTH_BIT), "create reflection depth image") ||
+                                                depthAspects()), "create reflection depth image") ||
                     !createGeometryFramebuffer(mirror->color.view, mirror->depth.view, extent, mirror->framebuffer))
                     return false;
                 m_reflection = std::move(mirror);
@@ -760,6 +905,45 @@ namespace native_renderer::detail
             };
             const uint32_t size = m_copyPlan.reflectionSize();
             return prepareReflection(size) || (size != 256u && !m_deviceFailed && prepareReflection(256u));
+        }
+
+        bool VulkanBackend::prepareShadows()
+        {
+            m_softShadowOrder = 0;
+            m_softShadowStrength = 0.0f;
+            static const bool hardShadows = std::getenv("SOTC_SHADOW_HARD") != nullptr;
+            if (!m_hasStencil || hardShadows || m_target->softShadowsUnavailable)
+                return true;
+
+            for (const auto &draw : m_draws)
+            {
+                if (!draw.state.shadowVolume || draw.state.reflectionSource || draw.state.background)
+                    continue;
+                m_softShadowOrder = std::max(m_softShadowOrder, draw.state.order + 1u);
+                m_softShadowStrength = draw.state.shadow;
+            }
+            if (m_softShadowOrder == 0 || m_target->shadowFramebuffer)
+                return true;
+
+            auto &target = *m_target;
+            const auto extent = target.extent;
+            const VkExtent2D reduced{std::max(extent.width / 4u, 1u), std::max(extent.height / 4u, 1u)};
+            std::array<std::unique_ptr<FullscreenTarget>, 2> scratch;
+            for (auto &stage : scratch)
+            {
+                stage = std::make_unique<FullscreenTarget>(m_context);
+                if (!check(stage->create(m_effects, kColorFormat, reduced), "create reduced shadow image"))
+                    return false;
+            }
+
+            auto mask = std::make_unique<Image>(m_context);
+            constexpr auto usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+            if (!check(mask->create(extent, kColorFormat, 1, usage, VK_IMAGE_ASPECT_COLOR_BIT), "create shadow mask") ||
+                !createGeometryFramebuffer(mask->view, target.depth.view, extent, target.shadowFramebuffer))
+                return false;
+            target.shadowMask = std::move(mask);
+            target.shadowSmall = std::move(scratch);
+            return true;
         }
 
         bool VulkanBackend::prepareEffects()
@@ -785,7 +969,7 @@ namespace native_renderer::detail
                     if (!check(backdrop->color.create(extent, kColorFormat, 1, colorUsage, VK_IMAGE_ASPECT_COLOR_BIT),
                                "create backdrop color image") ||
                         !check(backdrop->depth.create(extent, m_depthFormat, 1, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
-                                                      VK_IMAGE_ASPECT_DEPTH_BIT), "create backdrop depth image") ||
+                                                      depthAspects()), "create backdrop depth image") ||
                         !createGeometryFramebuffer(backdrop->color.view, backdrop->depth.view, extent, backdrop->framebuffer))
                         return false;
                     m_backdrop = std::move(backdrop);
@@ -817,6 +1001,15 @@ namespace native_renderer::detail
                 }
             }
 
+            if (!prepareShadows())
+            {
+                if (m_deviceFailed)
+                    return false;
+                // The scene's stencil can still produce hard shadows if the mask cannot be allocated.
+                m_target->softShadowsUnavailable = true;
+                m_softShadowOrder = 0;
+            }
+
             if (!m_blurs.empty() && !check(ensureColorImage(m_context, extent, m_target->blurSnapshot), "prepare screen blur snapshot"))
                 return false;
 
@@ -827,7 +1020,7 @@ namespace native_renderer::detail
 #if defined(PS2X_HAVE_VULKAN)
                 if (legacy)
                 {
-                    const auto &options = native_renderer::tuning();
+                    const auto &options = vulkanTuning();
                     m_bloomQuality.rounds = std::clamp(static_cast<int>(options.bloomRounds + 0.5f), 1, 8);
                     m_bloomQuality.spread = options.bloomSpread;
                 }
@@ -886,6 +1079,41 @@ namespace native_renderer::detail
             return true;
         }
 
+        bool VulkanBackend::uploadSkinPalettes()
+        {
+            if (m_skinColumns.empty())
+                return true;
+            const VkDeviceSize bytes = m_skinColumns.size() * sizeof(float);
+            if (!m_skinPaletteBuffer || m_skinPaletteBuffer->size < bytes)
+            {
+                auto storage = std::make_unique<HostBuffer>(m_context);
+                const VkDeviceSize previous = m_skinPaletteBuffer ? m_skinPaletteBuffer->size : 16u * 1024u;
+                const VkDeviceSize limit = m_context.properties.limits.maxStorageBufferRange;
+                const VkDeviceSize capacity = std::min(limit, std::max(bytes, previous * 2u));
+                if (!check(storage->create(capacity, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT), "create skin palette buffer"))
+                    return false;
+
+                const VkDescriptorBufferInfo info{storage->buffer, 0, capacity};
+                VkWriteDescriptorSet write{};
+                write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                write.dstBinding = 2;
+                write.descriptorCount = 1;
+                write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                write.pBufferInfo = &info;
+                for (const auto set : m_uniformSets)
+                {
+                    write.dstSet = set;
+                    vkUpdateDescriptorSets(m_context.device, 1, &write, 0, nullptr);
+                }
+                m_skinPaletteBuffer = std::move(storage);
+            }
+            // Palette rewrites happen after draw() but before endFrame(). The
+            // previous submission is retired before writing this mapped buffer.
+            std::memcpy(m_skinPaletteBuffer->data, m_skinColumns.data(), static_cast<size_t>(bytes));
+            m_skinPaletteBuffer->dirty = true;
+            return check(m_skinPaletteBuffer->flush(), "flush geometry skin palettes");
+        }
+
         bool VulkanBackend::ensureTexturePool(size_t sets)
         {
             if (m_texturePool && m_textureSetCapacity >= sets)
@@ -907,12 +1135,12 @@ namespace native_renderer::detail
             return true;
         }
 
-        bool VulkanBackend::makeMesh(Mesh &mesh, HostArena &arena, const Vertex *vertices, uint32_t count,
-                                    const uint32_t *indices, uint32_t indexCount)
+        bool VulkanBackend::makeMesh(Mesh &mesh, HostArena &arena, const void *vertices, uint32_t count,
+                                    const uint32_t *indices, uint32_t indexCount, size_t stride)
         {
             if (!vertices || count < 3 || (!indexCount && count % 3 != 0) || (indexCount && (!indices || indexCount % 3 != 0)))
                 return false;
-            const auto bytes = static_cast<VkDeviceSize>(count) * sizeof(Vertex);
+            const auto bytes = static_cast<VkDeviceSize>(count) * stride;
             if (bytes > std::numeric_limits<size_t>::max())
                 return false;
             if (indexCount && std::any_of(indices, indices + indexCount, [&](uint32_t i) { return i >= count; }))
@@ -950,6 +1178,58 @@ namespace native_renderer::detail
                 meshes.insert_or_assign(id, std::move(mesh));
             else
                 meshes.erase(id);
+        }
+
+        void VulkanBackend::uploadSkinnedMesh(uint64_t id, const SkinVertex *vertices, uint32_t count,
+                                              const uint32_t *indices, uint32_t indexCount)
+        {
+            if (m_deviceFailed || !canSkin() || !vertices || count < 3 || !indices || !indexCount || indexCount % 3 != 0)
+                return;
+
+            Mesh mesh;
+            mesh.skinned = true;
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const auto &vertex = vertices[i];
+                for (size_t influence = 0; influence < std::size(vertex.bone); ++influence)
+                {
+                    const float weight = vertex.weight[influence];
+                    if (weight == 0.0f)
+                        continue;
+                    const float bone = vertex.bone[influence];
+                    if (!std::isfinite(weight) || !(bone >= 0.0f && bone <= kSkinPaletteQwords - 4))
+                        return;
+                    mesh.skinQwords = std::max(mesh.skinQwords, static_cast<uint32_t>(bone + 0.5f) + 4);
+                }
+            }
+            if (m_geometryInFlight)
+                if (const auto old = m_meshes.find(id); old != m_meshes.end())
+                    m_replacedMeshes.push_back(old->second);
+            if (makeMesh(mesh, m_staticArena, vertices, count, indices, indexCount, sizeof(SkinVertex)))
+                m_meshes.insert_or_assign(id, std::move(mesh));
+            else
+                m_meshes.erase(id);
+        }
+
+        uint32_t VulkanBackend::framePalette(const float *qwords, uint32_t count)
+        {
+            if (m_deviceFailed || !canSkin() || !qwords || !count || count > kSkinPaletteQwords)
+                return 0;
+            const size_t offset = m_skinColumns.size() / 4u;
+            if (offset + count > m_context.properties.limits.maxStorageBufferRange / (sizeof(float) * 4u))
+                return 0;
+            m_skinColumns.insert(m_skinColumns.end(), qwords, qwords + count * 4u);
+            m_skinPalettes.push_back({static_cast<uint32_t>(offset), count});
+            return static_cast<uint32_t>(m_skinPalettes.size());
+        }
+
+        void VulkanBackend::rewriteFramePalette(uint32_t handle, const float *qwords, uint32_t count)
+        {
+            if (!handle || handle > m_skinPalettes.size() || !qwords || !count)
+                return;
+            const auto &palette = m_skinPalettes[handle - 1u];
+            if (count <= palette.count)
+                std::copy_n(qwords, count * 4u, m_skinColumns.data() + size_t(palette.offset) * 4u);
         }
 
         Vertex *VulkanBackend::frameMesh(uint32_t count)
@@ -1077,9 +1357,9 @@ namespace native_renderer::detail
 
         bool VulkanBackend::skipEffectDraw(const DrawState &state)
         {
-            if (state.shadowVolume)
-                diagnose(Diagnostic::Shadows, "shadow volume draws skipped");
-            else if (state.skinPalette || state.skinPaletteCount)
+            if (state.shadowVolume && !m_hasStencil)
+                diagnose(Diagnostic::Shadows, "shadow volume draws skipped: no sampled depth/stencil format");
+            else if ((state.skinPalette || state.skinPaletteCount) && !canSkin())
                 diagnose(Diagnostic::Skinning, "GPU-skinned draws skipped (CPU posing is available)");
             else
                 return false;
@@ -1120,7 +1400,7 @@ namespace native_renderer::detail
             return true;
         }
 
-        void VulkanBackend::writeUniform(const Draw &draw, uint32_t offset, uint32_t textureMode, uint32_t alphaMode)
+        void VulkanBackend::writeUniform(const Draw &draw, uint32_t offset, uint32_t textureMode, uint32_t alphaMode, uint32_t paletteOffset)
         {
             const auto &state = draw.state;
             GeometryUniforms uniforms{};
@@ -1153,6 +1433,7 @@ namespace native_renderer::detail
             uniforms.state[2] = m_fog.vertexFog && !state.screen && !state.background ? 1u : 0u;
             uniforms.state[3] = alphaMode;
             uniforms.alphaReference = state.alphaReference;
+            uniforms.paletteOffset = paletteOffset;
             uniforms.screenSize[0] = static_cast<float>(m_target->extent.width);
             uniforms.screenSize[1] = static_cast<float>(m_target->extent.height);
             if (fogActive() && state.fogged && !state.background && !state.reflectionSource)
@@ -1171,7 +1452,7 @@ namespace native_renderer::detail
             if (m_draws.empty())
                 return true;
             if (m_draws.size() > std::numeric_limits<size_t>::max() / 2 || !ensureUniformStorage(m_draws.size() * 2) ||
-                !ensureTexturePool(m_draws.size()))
+                !ensureTexturePool(m_draws.size()) || !uploadSkinPalettes())
                 return false;
             std::stable_sort(m_draws.begin(), m_draws.end(), [](const Draw &left, const Draw &right) { return left.state.order < right.state.order; });
             m_prepared.reserve(m_draws.size());
@@ -1224,6 +1505,19 @@ namespace native_renderer::detail
                     diagnose(Diagnostic::MissingMesh, "draw references a missing mesh; skipped");
                     continue;
                 }
+                uint32_t paletteOffset = 0;
+                if (mesh->skinned || state.skinPalette || state.skinPaletteCount)
+                {
+                    const SkinPalette *palette = state.skinPalette && state.skinPalette <= m_skinPalettes.size() ?
+                        &m_skinPalettes[state.skinPalette - 1u] : nullptr;
+                    if (!mesh->skinned || state.shadowVolume || !palette || !state.skinPaletteCount ||
+                        state.skinPaletteCount > palette->count || state.skinPaletteCount < mesh->skinQwords)
+                    {
+                        diagnose(Diagnostic::Skinning, "draw references an incompatible mesh or skin palette; skipped");
+                        continue;
+                    }
+                    paletteOffset = palette->offset;
+                }
 
                 VkDescriptorSet set = VK_NULL_HANDLE;
                 AlphaRange texels = UntexturedAlpha;
@@ -1272,22 +1566,32 @@ namespace native_renderer::detail
                     if (!mesh->alpha)
                     {
                         const auto *vertices = mesh->vertices.storage->data + mesh->vertices.offset;
-                        mesh->alpha = meshAlphaRange(vertices, mesh->vertexCount);
+                        const size_t stride = mesh->skinned ? sizeof(SkinVertex) : sizeof(Vertex);
+                        mesh->alpha = meshAlphaRange(vertices, mesh->vertexCount, stride);
                     }
                     alphaTest = classifyFramebufferAlpha(*mesh->alpha, texels, state.opacity, state.alphaReference);
                 }
-                const bool conditionalDepth = alphaTest == FramebufferAlphaTest::Mixed;
+                AlphaDepth alphaDepth = AlphaDepth::None;
+                if (alphaTest == FramebufferAlphaTest::Mixed)
+                {
+                    const bool overwritesColor = blend == Blend::Opaque || (blend == Blend::Normal && state.alphaReference >= 128);
+                    alphaDepth = overwritesColor && mesh->count > 3 ? AlphaDepth::Prepass : AlphaDepth::PerPrimitive;
+                }
                 const Depth depth = writeDepth && alphaTest == FramebufferAlphaTest::AllPass
                     ? Depth::Write : (testDepth ? Depth::Test : Depth::None);
 
-                const auto pipeline = m_pipelines[static_cast<size_t>(blend)][static_cast<size_t>(depth)];
-                PreparedDraw prepared{mesh, state.order, state.background, state.reflectionSource, pipeline, set, offset, 0, conditionalDepth};
-                writeUniform(draw, offset, textureMode, conditionalAlpha ? kAlphaFramebufferOnly : kAlphaCutout);
+                const auto &pipelines = mesh->skinned ? m_skinnedPipelines : m_pipelines;
+                const auto pipeline = state.shadowVolume ? m_shadowPipeline :
+                    pipelines[static_cast<size_t>(blend)][static_cast<size_t>(depth)];
+                PreparedDraw prepared{mesh, state.order, state.background, state.reflectionSource, pipeline, set, offset, 0, alphaDepth};
+                prepared.shadowVolume = state.shadowVolume;
+                prepared.shadowStrength = state.shadow;
+                writeUniform(draw, offset, textureMode, conditionalAlpha ? kAlphaFramebufferOnly : kAlphaCutout, paletteOffset);
                 offset += static_cast<uint32_t>(m_uniformStride);
-                if (conditionalDepth)
+                if (alphaDepth != AlphaDepth::None)
                 {
                     prepared.depthOnlyOffset = offset;
-                    writeUniform(draw, offset, textureMode, kAlphaDepthOnly);
+                    writeUniform(draw, offset, textureMode, kAlphaDepthOnly, paletteOffset);
                     offset += static_cast<uint32_t>(m_uniformStride);
                 }
                 m_prepared.push_back(prepared);
@@ -1298,6 +1602,7 @@ namespace native_renderer::detail
         void VulkanBackend::drawPrepared(const PreparedDraw &draw, bool useBackground)
         {
             const auto &mesh = *draw.mesh;
+            const auto depthOnly = mesh.skinned ? m_skinnedDepthPipeline : m_depthPipeline;
             vkCmdBindVertexBuffers(m_cmd, 0, 1, &mesh.vertices.storage->buffer, &mesh.vertices.offset);
             if (mesh.indices.storage)
                 vkCmdBindIndexBuffer(m_cmd, mesh.indices.storage->buffer, mesh.indices.offset, VK_INDEX_TYPE_UINT32);
@@ -1311,8 +1616,13 @@ namespace native_renderer::detail
                 else
                     vkCmdDraw(m_cmd, count, 1, first, 0);
             };
-            if (!draw.conditionalDepth)
+            if (draw.alphaDepth != AlphaDepth::PerPrimitive)
             {
+                // The nearest alpha-test pass overwrites any farther color we
+                // reject by writing its depth first. LEQUAL keeps equal-depth
+                // fragments in the original primitive order in the color pass.
+                if (draw.alphaDepth == AlphaDepth::Prepass)
+                    phase(depthOnly, draw.depthOnlyOffset, 0, mesh.count);
                 phase(draw.pipeline, draw.uniformOffset, 0, mesh.count);
                 return;
             }
@@ -1323,7 +1633,7 @@ namespace native_renderer::detail
             for (uint32_t first = 0; first < mesh.count; first += 3)
             {
                 phase(draw.pipeline, draw.uniformOffset, first, 3);
-                phase(m_depthPipeline, draw.depthOnlyOffset, first, 3);
+                phase(depthOnly, draw.depthOnlyOffset, first, 3);
             }
         }
 
@@ -1379,6 +1689,44 @@ namespace native_renderer::detail
             return check(m_effects.draw(m_cmd, small.framebuffer, small.extent, m_backdrop->color.view, {}), "reduce backdrop");
         }
 
+        bool VulkanBackend::recordSoftShadows()
+        {
+            auto &target = *m_target;
+            beginGeometry(m_glowPass, target.shadowFramebuffer, target.extent, 0.0f);
+            const auto extracted = m_effects.resolveShadowStencil(m_cmd, m_white->view, true, 0.0f);
+            vkCmdEndRenderPass(m_cmd);
+            if (!check(extracted, "extract shadow stencil"))
+                return false;
+            transitionImage(m_cmd, *target.shadowMask, kColorAttachment, kColorSample);
+
+            const auto &reduced = *target.shadowSmall[0];
+            const auto &scratch = *target.shadowSmall[1];
+            FullscreenParams params;
+            params.mode = FullscreenMode::ShadowReduce;
+            if (!check(m_effects.draw(m_cmd, reduced.framebuffer, reduced.extent, target.shadowMask->view, params),
+                       "reduce shadow mask"))
+                return false;
+
+            static const int rounds = std::getenv("SOTC_SHADOW_BLUR") ? std::atoi(std::getenv("SOTC_SHADOW_BLUR")) : 1;
+            const float radius = target.extent.width / 512.0f;
+            params.mode = FullscreenMode::BloomBlur;
+            for (int i = 0; i < rounds; ++i)
+            {
+                params.values = {radius / reduced.extent.width, 0.0f, 0.0f, 0.0f};
+                if (!check(m_effects.draw(m_cmd, scratch.framebuffer, scratch.extent, reduced.image.view, params),
+                           "blur shadow mask horizontally"))
+                    return false;
+                params.values = {0.0f, radius / reduced.extent.height, 0.0f, 0.0f};
+                if (!check(m_effects.draw(m_cmd, reduced.framebuffer, reduced.extent, scratch.image.view, params),
+                           "blur shadow mask vertically"))
+                    return false;
+            }
+            params.mode = FullscreenMode::ShadowComposite;
+            params.values[0] = m_softShadowStrength;
+            return check(m_effects.draw(m_cmd, target.effectFramebuffer, target.extent, reduced.image.view, params,
+                                        true, FullscreenBlend::Over), "composite soft shadows");
+        }
+
         bool VulkanBackend::recordDepthFog()
         {
             FullscreenParams params;
@@ -1387,7 +1735,7 @@ namespace native_renderer::detail
             params.count = static_cast<uint32_t>(m_fog.steps);
             useDepthForSampling(true);
             const auto result = m_effects.draw(m_cmd, m_target->effectFramebuffer, m_target->extent, m_backgroundSmall->image.view,
-                                               params, true, FullscreenBlend::Over, m_target->depth.view);
+                                               params, true, FullscreenBlend::Over, m_target->sampledDepth());
             useDepthForSampling(false);
             return check(result, "composite depth fog");
         }
@@ -1423,7 +1771,7 @@ namespace native_renderer::detail
             params.focusZ = m_dof.focusZ;
             useDepthForSampling(true);
             const auto blended = m_effects.draw(m_cmd, m_target->effectFramebuffer, extent, small.image.view,
-                                                params, true, FullscreenBlend::Over, m_target->depth.view);
+                                                params, true, FullscreenBlend::Over, m_target->sampledDepth());
             useDepthForSampling(false);
             return check(blended, "composite depth of field");
         }
@@ -1492,7 +1840,7 @@ namespace native_renderer::detail
         {
             const auto extent = m_target->extent;
             const auto previous = m_history.bloomView(extent, m_bloomQuality.gs);
-            const BloomDestination scene{m_target->effectFramebuffer, extent, m_target->depth.view, m_white->view};
+            const BloomDestination scene{m_target->effectFramebuffer, extent, m_target->sampledDepth(), m_white->view};
             const FullscreenTarget *history = nullptr;
             useDepthForSampling(true);
             const auto result = m_bloomPass.record(m_cmd, scene, m_bloom, m_bloomQuality, previous, history);
@@ -1552,13 +1900,36 @@ namespace native_renderer::detail
             auto next = m_prepared.cbegin();
             const auto geometry = [&](DrawIterator end) {
                 if (next == end && loaded)
-                    return;
+                    return true;
                 beginGeometry(loaded ? m_resumePass : m_renderPass, m_target->framebuffer, extent, 1.0f);
                 loaded = true;
+                const PreparedDraw *pendingShadow = nullptr;
+                const auto resolve = [&]() {
+                    if (!pendingShadow)
+                        return true;
+                    const float strength = pendingShadow->shadowStrength;
+                    pendingShadow = nullptr;
+                    return check(m_effects.resolveShadowStencil(m_cmd, m_white->view, false, strength),
+                                 "composite hard shadows");
+                };
+
+                bool success = true;
                 for (; next != end; ++next)
-                    if (!next->reflectionSource && (!fog || !next->background))
-                        drawPrepared(*next, fog);
+                {
+                    if (next->reflectionSource || (fog && next->background))
+                        continue;
+                    if (pendingShadow && next->order > pendingShadow->order && !resolve())
+                    {
+                        success = false;
+                        break;
+                    }
+                    drawPrepared(*next, fog);
+                    if (next->shadowVolume && m_softShadowOrder == 0)
+                        pendingShadow = &*next;
+                }
+                success = success && resolve();
                 vkCmdEndRenderPass(m_cmd);
+                return success;
             };
             struct Event
             {
@@ -1568,11 +1939,13 @@ namespace native_renderer::detail
                 const ScreenBlur *blur = nullptr;
             };
             std::vector<Event> events;
-            events.reserve(4 + m_copyPlan.captures().size() + m_blurs.size());
+            events.reserve(5 + m_copyPlan.captures().size() + m_blurs.size());
             if (dofActive())
                 events.push_back({m_dof.order, &VulkanBackend::recordDepthOfField});
             if (fog && m_fog.steps > 0)
                 events.push_back({m_fog.order, &VulkanBackend::recordDepthFog});
+            if (m_softShadowOrder != 0)
+                events.push_back({m_softShadowOrder, &VulkanBackend::recordSoftShadows});
             for (const auto &capture : m_copyPlan.captures())
                 events.push_back({capture.order, nullptr, &capture});
             if (m_glow.enabled)
@@ -1584,8 +1957,9 @@ namespace native_renderer::detail
             std::stable_sort(events.begin(), events.end(), [](const Event &a, const Event &b) { return a.order < b.order; });
             for (const auto &event : events)
             {
-                geometry(std::lower_bound(next, m_prepared.cend(), event.order,
-                                          [](const PreparedDraw &draw, uint32_t order) { return draw.order < order; }));
+                if (!geometry(std::lower_bound(next, m_prepared.cend(), event.order,
+                                               [](const PreparedDraw &draw, uint32_t order) { return draw.order < order; })))
+                    return false;
                 if (event.capture)
                 {
                     transitionImage(m_cmd, m_target->color, kColorAttachment, kTransferSource);
@@ -1603,7 +1977,8 @@ namespace native_renderer::detail
                     while (next != m_prepared.cend() && next->order == event.order)
                         ++next; // Layer was drawn apart on the same depth attachment.
             }
-            geometry(m_prepared.cend());
+            if (!geometry(m_prepared.cend()))
+                return false;
             transitionImage(m_cmd, m_target->color, kColorAttachment, kTransferSource);
             m_history.recordPrevious(m_cmd, m_target->color.image, extent);
 
@@ -1684,6 +2059,8 @@ namespace native_renderer::detail
         {
             m_draws.clear();
             m_prepared.clear();
+            m_skinPalettes.clear();
+            m_skinColumns.clear();
             m_frameMeshes.clear();
             cancelFrameMesh();
             m_fog = {};
@@ -1764,7 +2141,7 @@ namespace native_renderer::detail
 
         void VulkanBackend::evictUnused()
         {
-            if (m_frame < kUnusedFrames || m_frame % 256 != 0)
+            if (!cacheEvictionDue())
                 return;
             const uint64_t before = m_frame - kUnusedFrames;
             for (auto it = m_meshes.begin(); it != m_meshes.end();)
@@ -1800,7 +2177,34 @@ namespace native_renderer::detail
     Backend *createVulkanBackend(const vulkan::ContextOptions &options, std::unique_ptr<vulkan::FrameSink> sink, std::string &error)
     {
         auto backend = std::make_unique<VulkanBackend>(std::move(sink));
-        return backend->initialize(options, error) ? backend.release() : nullptr;
+        if (!backend->initialize(options, error))
+            return nullptr;
+#if defined(SOTC_DESKTOP_VULKAN_WORKER)
+        const char *worker = std::getenv("SOTC_VULKAN_RENDER_WORKER");
+        if (backend->canUseDesktopWorker() && worker && std::strcmp(worker, "1") == 0)
+        {
+            auto *renderer = backend.get();
+            DesktopVulkanRenderWorker::Options workerOptions{
+                renderer->maxTextureDimension(),
+                [] { return tuning(); },
+                [renderer] { return renderer->cacheEvictionDue(); },
+                [](const FrameCounters &frame) {
+                    auto &counters = frameCounters();
+                    counters.renderUs += frame.renderUs;
+                    counters.presentUs += frame.presentUs;
+                    counters.waitUs += frame.waitUs;
+                    counters.submitUs += frame.submitUs;
+                    counters.renderWorker = frame.renderWorker;
+                    counters.renderThread = frame.renderThread;
+                },
+                [renderer] { renderer->failDesktopWorker(); }
+            };
+            auto result = std::make_unique<DesktopVulkanRenderWorker>(std::move(backend), std::move(workerOptions));
+            std::fputs("[graphics] Vulkan desktop render worker enabled\n", stderr);
+            return result.release();
+        }
+#endif
+        return backend.release();
     }
 
     Backend *createVulkanBackend(std::string &error)

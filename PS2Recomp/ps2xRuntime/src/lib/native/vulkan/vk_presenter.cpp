@@ -43,6 +43,38 @@ namespace native_renderer::vulkan
             return a.width == b.width && a.height == b.height;
         }
 
+        VkResult choosePresentMode(const Context &context, bool vsync, VkPresentModeKHR &mode)
+        {
+            mode = VK_PRESENT_MODE_FIFO_KHR;
+            if (vsync)
+                return VK_SUCCESS;
+
+            std::vector<VkPresentModeKHR> modes;
+            VkResult result;
+            do
+            {
+                uint32_t count = 0;
+                result = vkGetPhysicalDeviceSurfacePresentModesKHR(context.physicalDevice, context.surface, &count, nullptr);
+                if (result != VK_SUCCESS || count == 0)
+                    return result;
+                modes.resize(count);
+                result = vkGetPhysicalDeviceSurfacePresentModesKHR(context.physicalDevice, context.surface, &count, modes.data());
+                modes.resize(count);
+            } while (result == VK_INCOMPLETE);
+            if (result != VK_SUCCESS)
+                return result;
+
+            for (const auto preferred : {VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR})
+            {
+                if (std::find(modes.begin(), modes.end(), preferred) != modes.end())
+                {
+                    mode = preferred;
+                    break;
+                }
+            }
+            return VK_SUCCESS;
+        }
+
         bool validImageExtent(VkExtent2D extent)
         {
             return extent.width != 0 && extent.height != 0 &&
@@ -304,6 +336,15 @@ namespace native_renderer::vulkan
         terminalResult_ = VK_SUCCESS;
     }
 
+    void Presenter::setVsync(bool enabled)
+    {
+        if (vsync_ != enabled)
+        {
+            vsync_ = enabled;
+            rebuildNeeded_ = true;
+        }
+    }
+
     VkResult Presenter::rebuild(VkExtent2D framebufferExtent, VkFormat sourceFormat, std::string &error)
     {
         VkSurfaceCapabilitiesKHR capabilities{};
@@ -331,6 +372,11 @@ namespace native_renderer::vulkan
         result = chooseFormat(*context_, sourceFormat, format, canBlit, filter);
         if (result != VK_SUCCESS)
             return report(result, "Choosing an SDR Vulkan swapchain format", error);
+
+        VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
+        result = choosePresentMode(*context_, vsync_, presentMode);
+        if (result != VK_SUCCESS)
+            return report(result, "Choosing a Vulkan present mode", error);
 
         if (swapchain_)
         {
@@ -364,7 +410,7 @@ namespace native_renderer::vulkan
         info.preTransform = (capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
             ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : capabilities.currentTransform;
         info.compositeAlpha = chooseCompositeAlpha(capabilities.supportedCompositeAlpha);
-        info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+        info.presentMode = presentMode;
         info.clipped = VK_TRUE;
         result = vkCreateSwapchainKHR(context_->device, &info, nullptr, &swapchain_);
         if (result != VK_SUCCESS)
@@ -405,6 +451,7 @@ namespace native_renderer::vulkan
         framebufferExtent_ = framebufferExtent;
         format_ = format;
         sourceFormat_ = sourceFormat;
+        presentMode_ = presentMode;
         canBlit_ = canBlit;
         blitFilter_ = filter;
         rebuildNeeded_ = false;

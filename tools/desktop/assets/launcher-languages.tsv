@@ -312,7 +312,8 @@ Widescreen 16:9 · indisponível no PAL	Widescreen 16:9 · unavailable in PAL	Pa
 Renderizador PAL	PAL renderer	Renderizador PAL	PAL レンダラー
 API gráfica	Graphics API	API gráfica	グラフィックス API
 Vulkan · experimental	Vulkan · experimental	Vulkan · experimental	Vulkan · 試験的
-Vulkan está em desenvolvimento. Nesta versão, o jogo usa OpenGL.	Vulkan is in development. Gameplay uses OpenGL in this build.	Vulkan está en desarrollo. En esta versión, el juego usa OpenGL.	Vulkan は開発中です。このビルドのゲームプレイには OpenGL を使用します。
+Automático usa OpenGL. A API é aplicada ao iniciar o jogo.	Automatic uses OpenGL. Changes apply on the next game launch.	Automático usa OpenGL. Los cambios se aplican al volver a iniciar el juego.	「自動」では OpenGL を使用します。変更は次回ゲーム起動時に適用されます。
+Vulkan indisponível nesta sessão. O jogo iniciou com OpenGL.	Vulkan was unavailable for this session. The game started with OpenGL.	Vulkan no estaba disponible para esta sesión. El juego se inició con OpenGL.	このセッションでは Vulkan を使用できなかったため、ゲームを OpenGL で起動しました。
 GS · compatibilidade	GS · compatibility	GS · compatibilidad	GS · 互換モード
 Nativo · experimental	Native · experimental	Nativo · experimental	ネイティブ · 試験版
 F11 alterna entre janela e tela cheia. Widescreen amplia a visão lateral e preserva o quadro 16:9 em outras proporções.	F11 toggles fullscreen. Widescreen expands the view horizontally and keeps a 16:9 frame on other displays.	F11 activa o desactiva la pantalla completa. El modo panorámico amplía la vista lateral y conserva el marco 16:9 en otras pantallas.	F11 で全画面を切り替えます。ワイドモードでは左右をより多く表示し、画面の比率に合わせて 16:9 を維持します。

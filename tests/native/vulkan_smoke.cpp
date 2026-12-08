@@ -25,7 +25,7 @@ constexpr float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 enum : uint64_t
 {
     texture = 1, halfAlphaTexture, mipAlphaTexture, lateTexture,
-    textured, nearRed, farBlue, farGreen, halfAlphaRed, transparentRed, farBlendBackground, overlap, transient,
+    textured, nearRed, farBlue, farGreen, halfAlphaRed, transparentRed, farBlendBackground, overlap, transient, skinned,
     skyTop, skyBottom, fogNear, fogMiddle, fogFar, fogLate, focusLeft, focusRight, glowLayer, bloomNear, bloomLeft, bloomLate
 };
 
@@ -111,6 +111,65 @@ void publish(Backend &backend, Image &image, uint32_t w = width, uint32_t h = he
     require(image.read(backend) == FrameRead::Updated && image.w == w && image.h == h,
             "new frame published at the requested size");
 }
+
+void testSkinning(Backend &backend, Image &image)
+{
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    require(backend.canSkin(), "desktop Vulkan provides GPU skinning");
+    std::array<SkinVertex, 3> vertices{};
+    vertices[0].x = -0.18f;
+    vertices[1].x = 0.18f;
+    vertices[0].y = vertices[1].y = -0.23f;
+    vertices[2].y = 0.23f;
+    for (auto &vertex : vertices)
+    {
+        vertex.z = vertex.nz = 1.0f;
+        vertex.r = 255;
+        vertex.a = 128;
+        vertex.bone[1] = 4;
+        vertex.weight[0] = 0.25f;
+        vertex.weight[1] = 0.75f;
+    }
+    vertices[2].a = 64;
+    const uint32_t indices[] = {2, 0, 1};
+    backend.uploadSkinnedMesh(skinned, vertices.data(), uint32_t(vertices.size()), indices, 3);
+    require(backend.hasMesh(skinned), "indexed skinned mesh uploaded");
+
+    std::array<float, 32> bones{};
+    std::copy_n(identity, 16, bones.begin());
+    std::copy_n(identity, 16, bones.begin() + 16);
+    backend.beginFrame();
+    DrawState state;
+    state.blend = Blend::Opaque;
+    state.framebufferOnlyAlphaFail = true;
+    state.alphaReference = 96;
+    state.skinPaletteCount = 8;
+    state.skinPalette = backend.framePalette(bones.data(), state.skinPaletteCount);
+    require(state.skinPalette != 0, "stationary skin palette allocated");
+    draw(backend, skinned, 1, state);
+
+    bones[16 + 12] = -2.0f / 3.0f;
+    const auto moving = backend.framePalette(bones.data(), state.skinPaletteCount);
+    require(moving != 0 && moving != state.skinPalette, "moving skin palette allocated separately");
+    state.skinPalette = moving;
+    draw(backend, skinned, 1, state);
+    bones[16 + 12] = 2.0f / 3.0f;
+    backend.rewriteFramePalette(moving, bones.data(), state.skinPaletteCount);
+
+    DrawState far;
+    far.blend = Blend::Opaque;
+    draw(backend, farBlue, 2, far);
+    publish(backend, image);
+    constexpr Pixel posedRed{255, 0, 0, 197};
+    pixel(image, 15, 23, blue, "the superseded skinned pose leaves no depth or color");
+    pixel(image, 31, 23, posedRed, "another draw retains its original palette and occludes farther geometry");
+    pixel(image, 46, 23, posedRed, "the indexed draw uses both bone weights and the rewritten pose");
+    pixel(image, 46, 19, blue, "skinned fragments below the alpha reference leave depth untouched");
+#else
+    require(!backend.canSkin(), "non-desktop Vulkan retains CPU posing");
+    (void)image;
+#endif
+}
 }
 
 int main()
@@ -145,6 +204,7 @@ int main()
     upload(*backend, halfAlphaRed, 1, {128, 128, 128, 64});
     upload(*backend, transparentRed, 1, {255, 0, 0, 0});
     upload(*backend, farBlendBackground, 4, {128, 0, 255, 128});
+    testSkinning(*backend, image);
 
     DrawState opaque;
     opaque.blend = Blend::Opaque;
@@ -256,6 +316,40 @@ int main()
             ? "Mixed FB_ONLY keeps near depth before the next primitive's low-alpha color"
             : "All-pass FB_ONLY keeps near depth before the next primitive");
     }
+
+    DrawState blendedDepth = framebufferOnly;
+    blendedDepth.blend = Blend::Normal;
+    const auto far = triangle(4, {0, 0, 255, 128});
+    const auto translucentFront = triangle(1, {255, 0, 0, 96});
+    const auto failing = triangle(2, {0, 255, 0, 0});
+    const std::array<Vertex, 9> translucentOverlap = {
+        far[0], far[1], far[2], translucentFront[0], translucentFront[1], translucentFront[2], failing[0], failing[1], failing[2]
+    };
+    backend->uploadMesh(overlap, translucentOverlap.data(), uint32_t(translucentOverlap.size()), false);
+    backend->beginFrame();
+    draw(*backend, overlap, 1, blendedDepth);
+    publish(*backend, image);
+    pixel(image, 31, 23, {191, 0, 64, 191}, "FB_ONLY depth writers below alpha 128 keep farther color for blending");
+
+    blendedDepth.alphaReference = 128;
+    const auto equalDepth = triangle(1, {0, 255, 0, 64});
+    const std::array<Vertex, 9> indexedOverlap = {
+        front[0], front[1], front[2], far[0], far[1], far[2], equalDepth[0], equalDepth[1], equalDepth[2]
+    };
+    backend->beginFrame();
+    auto *indexedVertices = backend->frameMesh(uint32_t(indexedOverlap.size()));
+    require(indexedVertices != nullptr, "FB_ONLY transient vertices allocated");
+    std::copy(indexedOverlap.begin(), indexedOverlap.end(), indexedVertices);
+    constexpr std::array<uint32_t, 9> indexOrder = {3, 4, 5, 0, 1, 2, 6, 7, 8};
+    uint32_t indexBase = 0;
+    auto *overlapIndices = backend->frameMeshIndices(uint32_t(indexOrder.size()), indexBase);
+    require(overlapIndices != nullptr, "FB_ONLY transient indices allocated");
+    std::transform(indexOrder.begin(), indexOrder.end(), overlapIndices, [indexBase](uint32_t index) { return indexBase + index; });
+    backend->commitFrameMesh(overlap, uint32_t(indexedOverlap.size()), uint32_t(indexOrder.size()));
+    draw(*backend, overlap, 1, blendedDepth);
+    draw(*backend, farGreen, 2, opaque);
+    publish(*backend, image);
+    pixel(image, 31, 23, {128, 128, 0, 128}, "FB_ONLY prepass preserves equal-depth index order and rejects later farther color");
 
     constexpr uint8_t mipAlpha[] = {
         255, 0, 0, 128,   255, 0, 0, 128,

@@ -510,7 +510,6 @@ if(PS2X_ENABLE_VULKAN)
     if(NOT (WIN32 OR ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
         message(FATAL_ERROR "The Vulkan diagnostics support Windows, Linux, and Android")
     endif()
-    find_package(Vulkan REQUIRED)
     set(vulkan_dir src/lib/native/vulkan)
     target_sources(ps2_runtime PRIVATE
         "${vulkan_dir}/vk_context.cpp"
@@ -518,11 +517,14 @@ if(PS2X_ENABLE_VULKAN)
         "${vulkan_dir}/vk_fullscreen_effects.cpp"
         "${vulkan_dir}/vk_presenter.cpp")
     if(ANDROID)
+        find_package(Vulkan REQUIRED)
         target_sources(ps2_runtime PRIVATE "${vulkan_dir}/vk_surface_android.cpp")
+        target_link_libraries(ps2_runtime PUBLIC Vulkan::Vulkan)
     else()
         target_sources(ps2_runtime PRIVATE "${vulkan_dir}/vk_surface_desktop.cpp")
+        include(cmake/DesktopVulkanLoader.cmake)
+        sotc_add_desktop_vulkan_loader(ps2_runtime)
     endif()
-    target_link_libraries(ps2_runtime PUBLIC Vulkan::Vulkan)
     target_compile_definitions(ps2_runtime PUBLIC PS2X_HAVE_VULKAN=1)
 endif()
 

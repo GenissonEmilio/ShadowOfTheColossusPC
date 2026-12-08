@@ -19,12 +19,12 @@ namespace native_renderer::vulkan
         }
     };
 
-    inline AlphaRange meshAlphaRange(const uint8_t *vertices, uint32_t count)
+    inline AlphaRange meshAlphaRange(const uint8_t *vertices, uint32_t count, size_t stride = sizeof(Vertex))
     {
         AlphaRange result;
         // Every index references this vertex array. Unused vertices can only widen the range.
         for (uint32_t index = 0; index < count; ++index)
-            result.include(vertices[size_t(index) * sizeof(Vertex) + offsetof(Vertex, a)]);
+            result.include(vertices[size_t(index) * stride + offsetof(Vertex, a)]);
         return result;
     }
 

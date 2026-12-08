@@ -13,7 +13,12 @@ TARGET = "vulkan1.0"
 HEADERS = {
     "native_geometry_spv.h": (
         ("geometry.vert", "kGeometryVertexSpv"),
+        ("geometry.vert", "kSkinnedGeometryVertexSpv", "-DGPU_SKINNING"),
         ("geometry.frag", "kGeometryFragmentSpv"),
+    ),
+    "native_shadow_spv.h": (
+        ("shadow.vert", "kShadowVertexSpv"),
+        ("shadow.frag", "kShadowFragmentSpv"),
     ),
     "native_effects_spv.h": (
         ("effects.vert", "kEffectsVertexSpv"),
@@ -34,10 +39,10 @@ def format_array(binary, name):
 def build_header(glslc, spirv_val, shaders):
     arrays = []
     with tempfile.TemporaryDirectory() as temp:
-        for source, name in shaders:
+        for source, name, *flags in shaders:
             output = Path(temp) / (source + ".spv")
             subprocess.run(
-                [glslc, f"--target-env={TARGET}", "-O", "-Werror", source, "-o", output],
+                [glslc, f"--target-env={TARGET}", "-O", "-Werror", *flags, source, "-o", output],
                 cwd=SHADER_DIR,
                 check=True,
             )

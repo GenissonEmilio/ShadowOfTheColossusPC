@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/desktop"))
-from graphics import RECOMP_SETTINGS_KEYS, Graphics
+from graphics import RECOMP_SETTINGS_KEYS, GameGraphics, Graphics
 from import_disc import identify_disc
 from language import GRAPHICS_APIS, PAL_RENDERERS, PREFERENCES
 from model import Library, atomic_json
@@ -110,6 +110,52 @@ class RecompLauncherTests(unittest.TestCase):
                     library.launch(test=True)
                 self.assertEqual(play.call_args.kwargs["env"]["PS2X_EXIT_AT_FRAME"], "4000")
                 self.assertEqual(play.call_args.kwargs["env"]["SOTC_GRAPHICS_API"], "vulkan")
+
+    def test_play_reports_vulkan_fallback_and_retries_saved_api_on_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            library = Library(root / "data", root / "program")
+            boot = root / BOOT
+            boot.touch()
+            library.state = {"disc": str(boot)}
+            game = root / executable_name("game")
+            choices = library.directory / PREFERENCES
+            atomic_json(choices, {"graphics_api": "vulkan"})
+            graphics = Graphics(library)
+            display = (
+                ("[graphics] Vulkan startup failed; using OpenGL: no compatible device\n"
+                 "[graphics] active=opengl", GameGraphics("vulkan", "opengl", True)),
+                ("[graphics] active=vulkan mode=direct\n[graphics] Vulkan first frame presented",
+                 GameGraphics("vulkan", "vulkan")),
+                ("[graphics] active=opengl", GameGraphics("vulkan", "opengl")),
+                ("[graphics] active=opengl", GameGraphics("opengl", "opengl")),
+            )
+
+            def start(command, *, env, stdout, **options):
+                self.assertEqual(command, [str(game), str(boot)])
+                self.assertEqual(env["SOTC_GRAPHICS_API"], expected.requested)
+                self.assertEqual(env.get("SOTC_VULKAN_DIAGNOSTIC"), diagnostic)
+                print(runtime_log, file=stdout, flush=True)
+                return Mock(wait=Mock(return_value=0))
+
+            with (patch("recomp_cli.Library.for_launch", return_value=library),
+                  patch.object(library, "prepare_game", return_value=game),
+                  patch("gpu.prefer_windows_gpu"), patch("gpu.prefer_discrete_gpu"),
+                  patch("model.subprocess.Popen", side_effect=start)):
+                for (runtime_log, expected), diagnostic in zip(display, (None, None, "readback", None)):
+                    with self.subTest(expected=expected, diagnostic=diagnostic):
+                        if expected.requested == "opengl":
+                            atomic_json(choices, {"graphics_api": "opengl"})
+                        stderr = io.StringIO()
+                        with (patch.dict("os.environ") as environment, contextlib.redirect_stderr(stderr)):
+                            environment.pop("SOTC_GRAPHICS_API", None)
+                            environment.pop("SOTC_VULKAN_DIAGNOSTIC", None)
+                            if diagnostic:
+                                environment["SOTC_VULKAN_DIAGNOSTIC"] = diagnostic
+                            self.assertEqual(run(["--play", "--data-dir", str(library.directory)]), 0)
+                        self.assertEqual(graphics.last_game_api(), expected)
+                        self.assertEqual("The game started with OpenGL." in stderr.getvalue(), expected.fallback)
+                        self.assertEqual(json.loads(choices.read_text())["graphics_api"], expected.requested)
 
     def test_setup_and_play_reuse_completed_game_and_external_settings(self):
         with tempfile.TemporaryDirectory() as folder:

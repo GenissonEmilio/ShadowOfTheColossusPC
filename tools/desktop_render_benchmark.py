@@ -130,6 +130,8 @@ def summarize_run(run, route, renderer, gpu, campaign):
     if renderer == "vulkan":
         require(any(api == renderer and {"mode=direct", "hidden=1"} <= set(info.split()) for api, info in graphics),
                 f"Hidden direct Vulkan presentation did not activate in {run}")
+        require(not any(api == "opengl" for api, _ in graphics) and "Vulkan direct output failed" not in log,
+                f"Direct Vulkan presentation fell back during {run}")
     else:
         require(any(api == renderer for api, _ in graphics) and not any(api == "vulkan" for api, _ in graphics),
                 f"OpenGL presentation did not activate in {run}")
@@ -153,6 +155,7 @@ def summarize_run(run, route, renderer, gpu, campaign):
         "renderer": renderer,
         "gpu": device[1].strip(),
         "graphics_log": [f"{api}{info}" for api, info in graphics],
+        "vulkan_present_modes": list(dict.fromkeys(re.findall(r"^\[graphics\] Vulkan vsync=\d+ present=(\w+)$", log, re.M))),
         "guest_hz_observed": list(dict.fromkeys(float(value) for value in rate)),
         "input_events": [dict(entry=entry, action=action, **event) for (entry, action), event in events.items()],
         "vulkan_diagnostics": list(dict.fromkeys(re.findall(r"^\[vulkan\] geometry prototype: (.+)$", log, re.M))),
@@ -208,8 +211,14 @@ def run_game(directory, args, route, renderer, campaign, settings):
     if campaign == "SCES-53326":
         env.update(SOTC_NATIVE="0", PS2X_NATIVE_IOP_BOOT="0", PS2X_GS_HW="1")
         del env["PS2X_AUDIO_PULL"], env["PS2X_AUDIO_STREAM_GUEST_CLOCK"]
-    if renderer == "vulkan":
+    if renderer == "vulkan" and not args.launcher_selection:
         env["SOTC_VULKAN_DIAGNOSTIC"] = "direct"
+    if renderer == "vulkan" and args.render_worker:
+        env["SOTC_VULKAN_RENDER_WORKER"] = "1"
+    if args.profile:
+        env.update(SOTC_FRAME_LOG="1", SOTC_FRAME_LOG_ALL="1")
+    if args.cpu_skinning:
+        env["SOTC_GPU_SKIN"] = "0"
     if args.toolchain_bin:
         env["PATH"] = str(args.toolchain_bin) + os.pathsep + env.get("PATH", "")
     print(f"{directory.name} {renderer} {campaign}", flush=True)
@@ -220,6 +229,10 @@ def run_game(directory, args, route, renderer, campaign, settings):
     require(process.returncode == 0,
             f"Game exited with 0x{process.returncode & 0xffffffff:08x}; see {directory / 'last-game.log'}")
     result = summarize_run(directory, route, renderer, args.gpu, campaign)
+    if renderer == "vulkan" and args.render_worker:
+        require("[graphics] Vulkan desktop render worker enabled" in
+                (directory / "last-game.log").read_text(encoding="utf-8", errors="replace"),
+                f"Vulkan render worker did not activate in {directory}")
     write_json(directory / "result.json", result)
     return result
 
@@ -234,6 +247,10 @@ def main():
     parser.add_argument("--scene", action="append", help="Measure only this named scene. Can be repeated.")
     parser.add_argument("--render-scale", default="1", choices=("0.5", "1", "2", "3", "4"))
     parser.add_argument("--warmup", action="store_true", help="Run each selected renderer once before the matrix")
+    parser.add_argument("--profile", action="store_true", help="Log per-frame timings; run this separately from performance comparisons")
+    parser.add_argument("--cpu-skinning", action="store_true", help="Keep animated vertex transforms on the CPU for diagnosis")
+    parser.add_argument("--launcher-selection", action="store_true", help="Request Vulkan through the normal launcher selection without a diagnostic override")
+    parser.add_argument("--render-worker", action="store_true", help="Enable the experimental Vulkan desktop worker")
     parser.add_argument("--cooldown", type=float, default=15, help="Seconds between runs")
     parser.add_argument("--timeout", type=float, default=380, help="Seconds allowed per run")
     args = parser.parse_args()
@@ -270,6 +287,9 @@ def main():
             "campaign": campaign, "route": route, "route_sha256": digest(args.route),
             "sequence": args.sequence, "settings": settings, "gpu_expected": args.gpu,
             "hidden": True, "warmup": args.warmup,
+            "profile": args.profile, "cpu_skinning": args.cpu_skinning,
+            "launcher_selection": args.launcher_selection,
+            "render_worker": args.render_worker,
         }
         write_json(args.out / "inputs.json", metadata)
         if args.warmup:
