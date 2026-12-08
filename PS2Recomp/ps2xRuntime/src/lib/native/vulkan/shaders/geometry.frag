@@ -5,6 +5,7 @@
 
 layout(set = 0, binding = 0) uniform sampler2D modelTexture;
 layout(set = 1, binding = 1) uniform sampler2D backgroundTexture;
+layout(constant_id = 0) const bool depthOnly = false;
 
 layout(location = 0) in vec2 uv;
 layout(location = 1) in vec4 colour;
@@ -60,8 +61,7 @@ void main()
 
     // TEST uses the full GS alpha byte; the blend factor saturates at 0x80.
     float gsAlpha = clamp(texel.a * 255.0 * colour.a, 0.0, 255.0);
-    uint alphaMode = draw.state.w;
-    if (alphaMode == AlphaDepthOnly)
+    if (depthOnly)
     {
         if (gsAlpha < float(draw.alphaReference))
             discard;
@@ -72,7 +72,7 @@ void main()
 
     float blendAlpha = min(gsAlpha / 128.0, 1.0);
     // FB_ONLY's colour pass retains failing alpha-test fragments.
-    if (alphaMode == AlphaCutout && blendAlpha < 0.02)
+    if (draw.state.w == AlphaCutout && blendAlpha < 0.02)
         discard;
 
     if (draw.debugColour.w > 0.0)

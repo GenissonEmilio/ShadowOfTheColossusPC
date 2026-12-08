@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 
 namespace desktop_input
@@ -137,17 +138,33 @@ namespace native_renderer::vulkan
         {
         public:
             explicit Sink(State &state) : state_(state) {}
+            ~Sink() override { presenter_.shutdown(); }
 
             bool initialize(Context &context, std::string &error) override
             {
-                return presenter_.initialize(context, error);
+                if (!presenter_.initialize(context, error))
+                    return false;
+                const char *option = std::getenv("SOTC_VULKAN_PACING");
+                if (!option || option[0] != '1' || option[1] != '\0')
+                    return true;
+                return presenter_.enableDesktopPacing([this](PresentResult result, VkPresentModeKHR mode) {
+                    if (result == PresentResult::Presented)
+                        recordPresented(mode, false, true);
+                    else if (result != PresentResult::Deferred)
+                        deviceFailed();
+                }, error);
             }
 
             bool present(const GeometryFrame &frame, std::string &error) override
             {
                 state_.frameReady.store(true, std::memory_order_release);
+                if (state_.failed.load(std::memory_order_acquire))
+                {
+                    error = "Vulkan desktop presentation has stopped";
+                    return false;
+                }
                 const uint64_t size = state_.extent.load(std::memory_order_acquire);
-                if (!size || state_.failed.load(std::memory_order_relaxed))
+                if (!size)
                     return true;
 
                 const VkExtent2D extent{static_cast<uint32_t>(size >> 32), static_cast<uint32_t>(size)};
@@ -169,26 +186,18 @@ namespace native_renderer::vulkan
                         frameCounters().presentUs += elapsed;
                 }
                 if (result == PresentResult::Presented)
-                {
-                    const uint64_t total = state_.presented.fetch_add(1, std::memory_order_release) + 1;
-                    if (total == 1)
-                        std::fputs("[graphics] Vulkan first frame presented\n", stderr);
-                    if (!modeLogged_ || lastMode_ != presenter_.presentMode() || lastVsync_ != vsync)
-                    {
-                        modeLogged_ = true;
-                        lastMode_ = presenter_.presentMode();
-                        lastVsync_ = vsync;
-                        const char *mode = lastMode_ == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" :
-                            (lastMode_ == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : "fifo");
-                        std::fprintf(stderr, "[graphics] Vulkan vsync=%d present=%s\n", vsync, mode);
-                    }
-                    trace_.record(total, total, 0, 0);
-                }
-                if (result == PresentResult::Presented || result == PresentResult::Deferred)
+                    recordPresented(presenter_.presentMode(), vsync, false);
+                if (result == PresentResult::Presented || result == PresentResult::Deferred || result == PresentResult::Queued)
                     return true;
 
                 deviceFailed();
                 return false;
+            }
+
+            bool flushPresentations() override
+            {
+                presenter_.flushPresentations();
+                return !state_.failed.load(std::memory_order_acquire);
             }
 
             void deviceFailed() override
@@ -198,11 +207,34 @@ namespace native_renderer::vulkan
             }
 
         private:
+            void recordPresented(VkPresentModeKHR mode, bool vsync, bool paced)
+            {
+                const uint64_t total = state_.presented.fetch_add(1, std::memory_order_release) + 1;
+                if (total == 1)
+                    std::fputs("[graphics] Vulkan first frame presented\n", stderr);
+                if (!modeLogged_ || lastMode_ != mode || lastVsync_ != vsync)
+                {
+                    modeLogged_ = true;
+                    lastMode_ = mode;
+                    lastVsync_ = vsync;
+                    const char *modeName = mode == VK_PRESENT_MODE_IMMEDIATE_KHR ? "immediate" :
+                        (mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : "fifo");
+                    std::fprintf(stderr, "[graphics] Vulkan vsync=%d present=%s\n", vsync, modeName);
+                }
+                if (paced && !pacingLogged_)
+                {
+                    pacingLogged_ = true;
+                    std::fputs("[graphics] Vulkan paced presentation enabled\n", stderr);
+                }
+                trace_.record(total, total, 0, 0);
+            }
+
             State &state_;
             Presenter presenter_;
             VkPresentModeKHR lastMode_ = VK_PRESENT_MODE_FIFO_KHR;
             bool lastVsync_ = true;
             bool modeLogged_ = false;
+            bool pacingLogged_ = false;
             desktop_benchmark::Trace trace_{"vulkan"};
         };
 

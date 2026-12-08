@@ -24,6 +24,8 @@ namespace native_renderer::vulkan
         // restore the image to TRANSFER_SRC_OPTIMAL. The backend owns the image
         // and waits for device work before resizing it or destroying the sink.
         virtual bool present(const GeometryFrame &frame, std::string &error) = 0;
+        // Submit pending host presentations and report whether the output is usable.
+        virtual bool flushPresentations() { return true; }
         virtual void deviceFailed() {}
     };
 }

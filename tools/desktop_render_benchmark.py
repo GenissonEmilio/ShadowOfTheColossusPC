@@ -160,6 +160,8 @@ def summarize_run(run, route, renderer, gpu, campaign):
         "input_events": [dict(entry=entry, action=action, **event) for (entry, action), event in events.items()],
         "vulkan_diagnostics": list(dict.fromkeys(re.findall(r"^\[vulkan\] geometry prototype: (.+)$", log, re.M))),
         "vulkan_alpha_pair": "[vulkan] FB_ONLY alpha phase pairing enabled" in log,
+        "vulkan_alpha_groups": "[vulkan] FB_ONLY disjoint alpha groups enabled" in log,
+        "vulkan_present_pacing": "[graphics] Vulkan paced presentation enabled" in log,
         "regions": regions,
     }
 
@@ -229,6 +231,10 @@ def run_game(directory, args, route, renderer, campaign, settings):
         env["SOTC_VULKAN_ALPHA_PROFILE"] = "1"
     if renderer == "vulkan" and args.alpha_pair:
         env["SOTC_VULKAN_ALPHA_PAIR"] = "1"
+    if renderer == "vulkan" and args.alpha_groups:
+        env["SOTC_VULKAN_ALPHA_GROUPS"] = "1"
+    if renderer == "vulkan" and args.paced_vulkan:
+        env["SOTC_VULKAN_PACING"] = "1"
     if args.profile:
         env.update(SOTC_FRAME_LOG="1", SOTC_FRAME_LOG_ALL="1")
     if args.cpu_skinning:
@@ -245,6 +251,11 @@ def run_game(directory, args, route, renderer, campaign, settings):
     result = summarize_run(directory, route, renderer, args.gpu, campaign)
     if renderer == "vulkan" and args.alpha_pair:
         require(result["vulkan_alpha_pair"], f"Vulkan alpha phase pairing did not activate in {directory}")
+    if renderer == "vulkan" and args.alpha_groups:
+        require(result["vulkan_alpha_groups"], f"Vulkan disjoint alpha groups did not activate in {directory}")
+    if renderer == "vulkan" and args.paced_vulkan:
+        require(result["vulkan_present_pacing"] and result["vulkan_present_modes"] == ["immediate"],
+                f"Vulkan immediate-mode pacing did not activate in {directory}")
     if renderer == "vulkan" and args.render_worker:
         require("[graphics] Vulkan desktop render worker enabled" in
                 (directory / "last-game.log").read_text(encoding="utf-8", errors="replace"),
@@ -269,12 +280,16 @@ def main():
     parser.add_argument("--render-worker", action="store_true", help="Enable the experimental Vulkan desktop worker")
     parser.add_argument("--alpha-profile", action="store_true", help="Log Vulkan alpha-depth submission and fence diagnostics")
     parser.add_argument("--alpha-pair", action="store_true", help="Use experimental pairing of Vulkan alpha-depth draws")
+    parser.add_argument("--alpha-groups", action="store_true", help="Group disjoint rigid triangles in Vulkan alpha-depth draws")
+    parser.add_argument("--paced-vulkan", action="store_true", help="Use the experimental Vulkan presentation thread in immediate mode")
     parser.add_argument("--require-vulkan-gain", action="store_true", help="Fail unless Vulkan improves FPS and maintains p95/p99 for every measured scene")
     parser.add_argument("--cooldown", type=float, default=15, help="Seconds between runs")
     parser.add_argument("--timeout", type=float, default=380, help="Seconds allowed per run")
     args = parser.parse_args()
     try:
         require(re.fullmatch(r"[AB]+", args.sequence), "--sequence accepts only A and B")
+        require(not args.alpha_groups or args.alpha_pair, "--alpha-groups requires --alpha-pair")
+        require(not args.paced_vulkan or args.render_worker, "--paced-vulkan requires --render-worker")
         if args.require_vulkan_gain:
             require(args.sequence.count("A") >= 2 and args.sequence.count("B") >= 2 and not (args.profile or args.alpha_profile),
                     "The Vulkan gain check requires two runs per renderer without profiling")
@@ -314,6 +329,8 @@ def main():
             "render_worker": args.render_worker,
             "alpha_profile": args.alpha_profile,
             "alpha_pair": args.alpha_pair,
+            "alpha_groups": args.alpha_groups,
+            "paced_vulkan": args.paced_vulkan,
             "require_vulkan_gain": args.require_vulkan_gain,
         }
         write_json(args.out / "inputs.json", metadata)

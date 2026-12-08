@@ -2,8 +2,12 @@
 
 #include <vulkan/vulkan_core.h>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -30,19 +34,60 @@ namespace native_renderer::vulkan
         Deferred,
         SurfaceLost,
         Failed,
+        Queued,
+    };
+
+    class PresentPacer
+    {
+    public:
+        using Clock = std::chrono::steady_clock;
+        using TimePoint = Clock::time_point;
+
+        TimePoint deadline(TimePoint ready)
+        {
+            if (!active_ || ready < lastReady_ || ready - lastReady_ >= framePeriod * 2)
+            {
+                next_ = ready + lead;
+                active_ = true;
+            }
+            lastReady_ = ready;
+            if (next_ < ready - lead)
+                next_ = ready;
+            next_ = std::min(next_, ready + lead);
+            const auto target = std::max(ready, next_);
+            next_ += framePeriod;
+            return target;
+        }
+
+        void reset() { active_ = false; }
+
+    private:
+        static constexpr auto framePeriod = std::chrono::microseconds(16667); // EE NTSC VBlank period.
+        static constexpr auto lead = std::chrono::milliseconds(7);
+        TimePoint lastReady_{};
+        TimePoint next_{};
+        bool active_ = false;
     };
 
     class Presenter
     {
     public:
-        Presenter() = default;
+        Presenter();
         ~Presenter();
         Presenter(const Presenter &) = delete;
         Presenter &operator=(const Presenter &) = delete;
 
-        // The context and its surface must outlive the presenter. Calls and
-        // all graphics/present queue operations require external serialization.
+        // The context and its surface must outlive the presenter. Calls must
+        // be serialized by the caller. Queue calls require external
+        // serialization unless desktop pacing is enabled.
         bool initialize(const Context &context, std::string &error);
+
+        // Invoke the callback after an asynchronously queued frame completes.
+        // The desktop caller must leave queueMutex unlocked and keep the
+        // callback target alive through shutdown. The callback can run
+        // on the presenting thread or inline when draining a pending frame.
+        using PresentCallback = std::function<void(PresentResult, VkPresentModeKHR)>;
+        bool enableDesktopPacing(PresentCallback callback, std::string &error);
         void shutdown();
         void setVsync(bool enabled);
         VkPresentModeKHR presentMode() const { return presentMode_; }
@@ -55,12 +100,23 @@ namespace native_renderer::vulkan
         // stage/read access and TRANSFER_SRC layout to skip redundant barriers.
         // Keep it alive until the submitted copy finishes (e.g. waitIdle()).
         PresentResult present(const PresentImage &source, VkExtent2D framebufferExtent, std::string &error);
+        // Submit the pending paced frame immediately and complete its callback.
+        void flushPresentations() const;
         VkResult waitIdle() const;
 
         VkExtent2D extent() const { return extent_; }
         VkFormat format() const { return format_; }
 
     private:
+        class Pacing;
+        struct PreparedPresent
+        {
+            VkSwapchainKHR swapchain;
+            VkSemaphore ready;
+            uint32_t index;
+            bool acquiredSuboptimal;
+        };
+
         struct Frame
         {
             VkCommandBuffer commands = VK_NULL_HANDLE;
@@ -76,7 +132,9 @@ namespace native_renderer::vulkan
 
         VkResult rebuild(VkExtent2D framebufferExtent, VkFormat sourceFormat, std::string &error);
         void destroySwapchain();
+        PresentResult presentPrepared(const PreparedPresent &frame, std::string *error);
 
+        std::unique_ptr<Pacing> pacing_;
         const Context *context_ = nullptr;
         VkCommandPool commandPool_ = VK_NULL_HANDLE;
         std::array<Frame, 2> frames_{};

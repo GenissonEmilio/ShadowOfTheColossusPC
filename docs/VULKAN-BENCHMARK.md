@@ -108,3 +108,33 @@ O modo experimental `--alpha-pair` intercala os passes de triângulos consecutiv
 | Mediana das duas passagens | Vulkan com agrupamento | 58,65 | 23,12 ms | 27,30 ms |
 
 Os dois pares usaram o mesmo executável, disco, cartão e configuração, sem perfil. A thread experimental e o agrupamento ficaram ativos nas rodadas Vulkan. A mediana de FPS ficou praticamente empatada. No Vulkan, o p95 ficou 5,63 ms acima do OpenGL e o p99 ficou 1,68 ms acima. A verificação de ganho rejeitou a matriz. Para repetir, use `--launcher-selection --render-worker --alpha-pair --sequence BAAB --require-vulkan-gain` com a rota do corredor.
+
+### Investigação da cadência no Windows USA
+
+Cruzamos os intervalos pelo VBlank de chegada e mantivemos as amostras em que os contadores de apresentação, submissão e VBlank avançaram exatamente uma unidade nas duas APIs. Nos pares AB e BA, o p95 do Vulkan foi de 20,78 e 22,38 ms, frente a 16,69 e 16,91 ms no OpenGL. A diferença apareceu nos 21 blocos de 60 VBlanks de cada par. Como o OpenGL registra após a troca do host e o Vulkan registra o retorno de `vkQueuePresentKHR`, esses números medem a cadência do aplicativo.
+
+O worker passou a confirmar uploads persistentes antes de desenhar o quadro quando o cache não precisa expulsar recursos. A geometria Vulkan passou a compartilhar os uniformes entre os passes de cor e profundidade, com seleção do passe por constante de especialização. A fixture de geometria cobre duas instâncias da mesma malha com transformações e limites de alfa diferentes.
+
+Em um ensaio descartado, o worker esperava até 7 ms antes de chamar `vkQueuePresentKHR`. A próxima entrega do jogo depende da conclusão do worker. A espera reduziu as submissões do jogo e as apresentações para 38,45/s, com p95 de 52,41 ms e p99 de 67,83 ms. Um controle separado com o mesmo binário e a espera desligada marcou 59,95/s, p95 de 21,12 ms e p99 de 23,95 ms. As duas passagens isolam a opção dentro do mesmo build, mas continuam sujeitas à variação entre execuções.
+
+No build com uniformes compartilhados e confirmação antecipada dos uploads, repetimos a matriz BAAB em janela oculta, com as mesmas configurações e o mesmo trecho USA.
+
+| Passagem | API | Quadros novos/s | Intervalo p95 | Intervalo p99 |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Vulkan | 53,18 | 31,35 ms | 43,00 ms |
+| 2 | OpenGL | 59,92 | 16,69 ms | 16,94 ms |
+| 3 | OpenGL | 59,82 | 16,69 ms | 16,89 ms |
+| 4 | Vulkan | 57,68 | 24,91 ms | 32,95 ms |
+| Mediana | OpenGL | 59,87 | 16,69 ms | 16,91 ms |
+| Mediana | Vulkan | 55,43 | 28,13 ms | 37,97 ms |
+
+A matriz falhou na verificação de FPS e cadência. O laboratório Vulkan do Windows passou nos dez testes, incluindo comparação de pixels nos casos de alfa e profundidade, composição de sombras e redimensionamento da swapchain. O executável de campanha foi vinculado com 284 objetos já compilados. A medição a frio continua pendente.
+
+Em seguida, o agrupamento de alfa passou a reunir triângulos rígidos com cobertura comprovadamente disjunta. O caminho pareado preserva o tratamento de triângulos sobrepostos e próximos do corte. A espera de até 7 ms passou a ocorrer numa thread de apresentação. O worker entrega a imagem já adquirida, e o contador avança após o retorno bem-sucedido de `vkQueuePresentKHR`. Se a fila ainda contém uma imagem quando chega a próxima, o worker envia a anterior imediatamente. A troca de VSync, a troca de swapchain e as operações de estado drenam a apresentação pendente.
+
+| Ensaio Vulkan no mesmo executável | Quadros novos/s | Intervalo p95 | Intervalo p99 |
+| --- | ---: | ---: | ---: |
+| Agrupamento disjunto, apresentação imediata | 59,57 | 21,31 ms | 25,51 ms |
+| Agrupamento disjunto, espera em thread separada | 59,90 | 17,54 ms | 21,58 ms |
+
+Cada opção teve uma passagem preliminar. O laboratório Windows passou nos 13 testes, incluindo comparação exata de pixels para grupos de alfa, a cadência do temporizador e a conclusão de apresentações pendentes no teste de swapchain. Para repetir o caminho experimental, acrescente `--alpha-groups --paced-vulkan` ao comando da matriz BAAB acima. Ambas as opções são opt-in. A espera exige modo `immediate` no benchmark. A verificação exige ganho de FPS e ausência de aumento nos dois percentis.

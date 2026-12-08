@@ -1,5 +1,6 @@
 // ROM-free pixel checks for the native Vulkan renderer. No surface or window is needed.
 #include "vulkan/vk_backend.h"
+#include "vulkan/vk_alpha_groups.h"
 #include "native_history_state.h"
 
 #include <algorithm>
@@ -276,6 +277,82 @@ void testAlphaPhasePairing(Backend &backend)
         }
     }
 }
+
+void testDisjointAlphaGroups(Backend &backend)
+{
+    using namespace native_renderer::vulkan;
+    using Phase = std::array<uint32_t, 3>; // depth-only, first vertex, vertex count
+    constexpr std::array<uint32_t, 9> indices = {2, 0, 1, 5, 3, 4, 8, 6, 7};
+    constexpr std::array mergedPhases = {Phase{0, 0, 9}, Phase{1, 0, 9}};
+    constexpr std::array pairedPhases = {Phase{0, 0, 3}, Phase{1, 0, 6}, Phase{0, 3, 6}, Phase{1, 6, 3}};
+    constexpr std::array partialPhases = {Phase{0, 0, 6}, Phase{1, 0, 9}, Phase{0, 6, 3}};
+    const auto fixture = [](std::array<float, 3> centers) {
+        constexpr std::array colors = {Pixel{255, 0, 0, 128}, Pixel{0, 255, 0, 128}, Pixel{0, 0, 255, 128}};
+        std::array<Vertex, 9> vertices;
+        for (uint32_t face = 0; face < centers.size(); ++face)
+        {
+            const float w = 1.4f - face * 0.2f;
+            auto tri = triangle(w, colors[face]);
+            for (auto &v : tri)
+            {
+                v.x = centers[face] * w + (v.x - w) * 0.08f;
+                v.y = (v.y - w) * 0.3f;
+            }
+            tri[0].a = 24;
+            tri[1].a = 96;
+            std::copy(tri.begin(), tri.end(), vertices.begin() + face * 3);
+        }
+        return vertices;
+    };
+    const auto verify = [&](const std::array<Vertex, 9> &vertices, uint32_t saved, std::span<const Phase> expected) {
+        for (bool indexed : {false, true})
+        {
+            std::vector<AlphaGroup> groups;
+            require(appendDisjointAlphaGroups(reinterpret_cast<const uint8_t *>(vertices.data()),
+                        indexed ? reinterpret_cast<const uint8_t *>(indices.data()) : nullptr,
+                        3, projection, width, height, groups) == saved, "disjoint alpha planner saves the expected draws");
+            std::vector<Phase> phases;
+            recordPairedAlphaPhases(3, groups, [&](bool depth, uint32_t first, uint32_t count) {
+                phases.push_back({depth, first, count});
+            });
+            require(std::equal(phases.begin(), phases.end(), expected.begin(), expected.end()),
+                    "disjoint alpha planner records exactly the expected color and depth phases");
+        }
+
+        backend.uploadMesh(phaseOverlap, vertices.data(), uint32_t(vertices.size()), false);
+        for (uint32_t i = 0; i < 3; ++i)
+            backend.uploadMesh(phaseFirstTriangle + i, vertices.data() + i * 3, 3, false);
+        DrawState opaque, mixed;
+        opaque.blend = Blend::Opaque;
+        mixed.framebufferOnlyAlphaFail = true;
+        mixed.alphaReference = 64;
+
+        Image reference, grouped;
+        for (bool batch : {false, true})
+        {
+            backend.beginFrame();
+            draw(backend, farBlue, 0, opaque);
+            if (batch)
+                draw(backend, phaseOverlap, 1, mixed);
+            else
+                for (uint32_t i = 0; i < 3; ++i)
+                    draw(backend, phaseFirstTriangle + i, 1, mixed);
+            draw(backend, phaseProbe, 2, opaque);
+            publish(backend, batch ? grouped : reference);
+        }
+        require(grouped.pixels == reference.pixels, "disjoint alpha grouping preserves every color and depth probe pixel");
+    };
+
+    const auto disjoint = fixture({-0.66f, 0.0f, 0.66f});
+    verify(disjoint, 2, mergedPhases);
+    verify(fixture({0.0f, 0.0f, 0.0f}), 0, pairedPhases);
+    auto clipped = disjoint;
+    clipped[3].z = 0.06f;
+    verify(clipped, 0, pairedPhases);
+    clipped = disjoint;
+    clipped[6].z = 0.06f;
+    verify(clipped, 1, partialPhases);
+}
 }
 
 int main()
@@ -312,6 +389,7 @@ int main()
     upload(*backend, farBlendBackground, 4, {128, 0, 255, 128});
     testSkinning(*backend, image);
     testAlphaPhasePairing(*backend);
+    testDisjointAlphaGroups(*backend);
 
     DrawState opaque;
     opaque.blend = Blend::Opaque;
@@ -437,6 +515,27 @@ int main()
     draw(*backend, overlap, 1, blendedDepth);
     publish(*backend, image);
     pixel(image, 31, 23, {191, 0, 64, 191}, "FB_ONLY depth writers below alpha 128 keep farther color for blending");
+
+    // Draw the same mixed mesh twice with different transforms and alpha references.
+    auto adjacentOverlap = translucentOverlap;
+    for (auto &vertex : adjacentOverlap)
+        vertex.x = std::min(vertex.x, vertex.z);
+    backend->uploadMesh(overlap, adjacentOverlap.data(), uint32_t(adjacentOverlap.size()), false);
+    auto adjacent = blendedDepth;
+    adjacent.order = 1;
+    std::array<float, 16> halfProjection;
+    std::copy_n(projection, halfProjection.size(), halfProjection.begin());
+    halfProjection[0] = 0.5f;
+    halfProjection[8] = -0.5f;
+    backend->beginFrame();
+    backend->draw(overlap, halfProjection.data(), adjacent);
+    halfProjection[8] = 0.5f;
+    adjacent.alphaReference = 112;
+    backend->draw(overlap, halfProjection.data(), adjacent);
+    draw(*backend, farGreen, 2, opaque);
+    publish(*backend, image);
+    pixel(image, 15, 23, {191, 0, 64, 191}, "the first FB_ONLY draw uses its own transform and alpha reference");
+    pixel(image, 46, 23, green, "the second FB_ONLY draw leaves near depth untouched at its higher alpha reference");
 
     blendedDepth.alphaReference = 128;
     const auto equalDepth = triangle(1, {0, 255, 0, 64});

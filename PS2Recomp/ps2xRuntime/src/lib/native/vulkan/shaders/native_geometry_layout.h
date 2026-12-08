@@ -11,7 +11,6 @@ namespace native_renderer::vulkan_shaders
 
     inline constexpr uint32_t kAlphaCutout = 0;
     inline constexpr uint32_t kAlphaFramebufferOnly = 1;
-    inline constexpr uint32_t kAlphaDepthOnly = 2;
 
     inline constexpr uint32_t kTextureNone = 0;
     inline constexpr uint32_t kTextureModel = 1;

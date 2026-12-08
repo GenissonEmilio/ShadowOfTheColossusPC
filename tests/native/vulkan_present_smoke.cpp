@@ -7,6 +7,7 @@
 #include <GLFW/glfw3.h>
 
 #include <cstdio>
+#include <string_view>
 
 namespace
 {
@@ -20,6 +21,9 @@ struct GlfwSession
 struct PresentationState
 {
     unsigned presented = 0;
+    unsigned accepted = 0;
+    unsigned paced = 0;
+    unsigned flushes = 0;
     bool vsync = true;
     VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
     std::string failure;
@@ -28,12 +32,31 @@ struct PresentationState
 class SurfaceSink final : public vulkan::FrameSink
 {
 public:
-    SurfaceSink(const vulkan::DesktopSurface &surface, PresentationState &state)
-        : surface_(surface), state_(state) {}
+    SurfaceSink(const vulkan::DesktopSurface &surface, PresentationState &state, bool pace)
+        : surface_(surface), state_(state), pace_(pace) {}
+    ~SurfaceSink() override { presenter_.shutdown(); }
 
     bool initialize(vulkan::Context &context, std::string &error) override
     {
-        return presenter_.initialize(context, error);
+        if (!presenter_.initialize(context, error))
+            return false;
+        if (!pace_)
+            return true;
+        return presenter_.enableDesktopPacing([this](vulkan::PresentResult result, VkPresentModeKHR mode) {
+            if (result == vulkan::PresentResult::Presented)
+            {
+                ++state_.presented;
+                ++state_.paced;
+                state_.mode = mode;
+            }
+        }, error);
+    }
+
+    bool flushPresentations() override
+    {
+        presenter_.flushPresentations();
+        ++state_.flushes;
+        return state_.failure.empty();
     }
 
     bool present(const vulkan::GeometryFrame &frame, std::string &error) override
@@ -49,8 +72,14 @@ public:
         const auto result = presenter_.present(image, surface_.framebufferExtent(), error);
         if (result == vulkan::PresentResult::Presented)
         {
+            ++state_.accepted;
             ++state_.presented;
             state_.mode = presenter_.presentMode();
+        }
+        if (result == vulkan::PresentResult::Queued)
+        {
+            ++state_.accepted;
+            return true;
         }
         if (result == vulkan::PresentResult::Presented || result == vulkan::PresentResult::Deferred)
             return true;
@@ -61,6 +90,7 @@ public:
 private:
     const vulkan::DesktopSurface &surface_;
     PresentationState &state_;
+    bool pace_;
     vulkan::Presenter presenter_;
 };
 
@@ -77,8 +107,9 @@ int fail(const std::string &error)
 }
 }
 
-int main()
+int main(int argc, char **argv)
 {
+    const bool pace = argc == 2 && std::string_view(argv[1]) == "--pace";
     if (!glfwInit())
         return skip("GLFW is unavailable");
     const GlfwSession glfw;
@@ -92,7 +123,7 @@ int main()
         return skip(error);
 
     PresentationState state;
-    auto sink = std::make_unique<SurfaceSink>(surface, state);
+    auto sink = std::make_unique<SurfaceSink>(surface, state, pace);
     std::unique_ptr<detail::Backend> backend(detail::createVulkanBackend(options, std::move(sink), error));
     if (!backend)
         return fail(error);
@@ -110,8 +141,9 @@ int main()
 
     const auto presentFrames = [&](uint32_t width, uint32_t height)
     {
-        const auto start = state.presented;
-        for (unsigned attempt = 0; attempt < 8 && state.presented - start < 3 && state.failure.empty(); ++attempt)
+        const auto accepted = state.accepted;
+        const auto presented = state.presented;
+        for (unsigned attempt = 0; attempt < 8 && state.accepted - accepted < 3 && state.failure.empty(); ++attempt)
         {
             glfwPollEvents();
             backend->beginFrame();
@@ -126,8 +158,9 @@ int main()
             backend->draw(mesh, projection, draw);
             backend->endFrame(width, height);
         }
+        const auto flushes = state.flushes;
         backend->finishFrames();
-        return state.presented - start == 3;
+        return state.flushes == flushes + 1 && state.presented - presented == 3;
     };
     if (!presentFrames(160, 120))
         return fail(state.failure.empty() ? "Vulkan swapchain did not present three frames" : state.failure);
@@ -139,6 +172,8 @@ int main()
     if (state.mode != VK_PRESENT_MODE_IMMEDIATE_KHR && state.mode != VK_PRESENT_MODE_MAILBOX_KHR &&
         state.mode != VK_PRESENT_MODE_FIFO_KHR)
         return fail("Unexpected Vulkan present mode for VSync off");
+    if (pace && state.mode == VK_PRESENT_MODE_IMMEDIATE_KHR && state.paced != 3)
+        return fail("Vulkan lost a paced presentation or completed it on the synchronous path");
     state.vsync = true;
     glfwSetWindowSize(surface.window(), 200, 144);
     glfwPollEvents();
@@ -150,5 +185,6 @@ int main()
     if (state.mode != VK_PRESENT_MODE_FIFO_KHR)
         return fail("Vulkan swapchain did not restore VSync after resize");
 
-    std::printf("Vulkan swapchain presented %u frames through VSync changes and a window resize\n", state.presented);
+    std::printf("Vulkan swapchain presented %u frames (%u paced) through VSync changes and a window resize\n",
+                state.presented, state.paced);
 }

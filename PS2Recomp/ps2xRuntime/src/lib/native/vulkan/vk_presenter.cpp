@@ -3,8 +3,25 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
+#include <cstdio>
 #include <cstdint>
 #include <iterator>
+#include <mutex>
+#include <optional>
+#include <system_error>
+#include <thread>
+#include <utility>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace native_renderer::vulkan
 {
@@ -233,6 +250,146 @@ namespace native_renderer::vulkan
         }
     }
 
+    class Presenter::Pacing
+    {
+    public:
+        Pacing(Presenter &presenter, PresentCallback callback)
+            : presenter_(presenter), callback_(std::move(callback)), thread_([this] { run(); }) {}
+
+        ~Pacing()
+        {
+            drain();
+            {
+                const std::lock_guard lock(mutex_);
+                stopping_ = true;
+                wake();
+            }
+            thread_.join();
+#if defined(_WIN32) && defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
+            if (timer_)
+                CloseHandle(timer_);
+            if (wakeEvent_)
+                CloseHandle(wakeEvent_);
+#endif
+        }
+
+        void enqueue(PreparedPresent present)
+        {
+            const std::lock_guard lock(mutex_);
+            pending_ = present;
+            deadline_ = pacer_.deadline(PresentPacer::Clock::now());
+            condition_.notify_one();
+        }
+
+        void drain()
+        {
+            std::unique_lock lock(mutex_);
+            condition_.wait(lock, [this] { return !presenting_; });
+            if (!pending_)
+                return;
+
+            // A following acquire or rebuild needs the swapchain. If the
+            // timer is still armed, send this image now on the caller thread.
+            const PreparedPresent present = *pending_;
+            pending_.reset();
+            wake();
+            lock.unlock();
+            send(present);
+        }
+
+        void reset() { pacer_.reset(); }
+
+    private:
+        void wake()
+        {
+            condition_.notify_all();
+#if defined(_WIN32) && defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
+            if (wakeEvent_)
+                SetEvent(wakeEvent_);
+#endif
+        }
+
+        void waitUntil(std::unique_lock<std::mutex> &lock, PresentPacer::TimePoint deadline)
+        {
+#if defined(_WIN32) && defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
+            if (timer_ && wakeEvent_)
+            {
+                using TimerTick = std::chrono::duration<int64_t, std::ratio<1, 10000000>>;
+                const auto remaining = deadline - PresentPacer::Clock::now();
+                if (remaining <= PresentPacer::Clock::duration::zero())
+                    return;
+                LARGE_INTEGER due{};
+                due.QuadPart = -std::chrono::ceil<TimerTick>(remaining).count();
+                if (SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE))
+                {
+                    const HANDLE handles[] = {wakeEvent_, timer_};
+                    lock.unlock();
+                    const DWORD result = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+                    lock.lock();
+                    if (result != WAIT_FAILED)
+                        return;
+                }
+            }
+#endif
+            condition_.wait_until(lock, deadline);
+        }
+
+        void send(const PreparedPresent &present)
+        {
+            const PresentResult result = presenter_.presentPrepared(present, nullptr);
+            if (result != PresentResult::Presented)
+                pacer_.reset();
+            callback_(result, presenter_.presentMode_);
+        }
+
+        void run()
+        {
+            std::unique_lock lock(mutex_);
+#if defined(_WIN32) && defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
+            wakeEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            timer_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                            TIMER_MODIFY_STATE | SYNCHRONIZE);
+#endif
+            for (;;)
+            {
+                condition_.wait(lock, [this] { return stopping_ || pending_.has_value(); });
+                if (stopping_)
+                    return;
+                if (PresentPacer::Clock::now() < deadline_)
+                {
+                    waitUntil(lock, deadline_);
+                    continue;
+                }
+
+                const PreparedPresent present = *pending_;
+                pending_.reset();
+                presenting_ = true;
+                lock.unlock();
+                send(present);
+                lock.lock();
+                presenting_ = false;
+                condition_.notify_all();
+            }
+        }
+
+        Presenter &presenter_;
+        PresentCallback callback_;
+        std::mutex mutex_;
+        std::condition_variable condition_;
+        PresentPacer pacer_;
+        std::optional<PreparedPresent> pending_;
+        PresentPacer::TimePoint deadline_{};
+        bool presenting_ = false;
+        bool stopping_ = false;
+#if defined(_WIN32) && defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
+        HANDLE wakeEvent_ = nullptr;
+        HANDLE timer_ = nullptr;
+#endif
+        std::thread thread_;
+    };
+
+    Presenter::Presenter() = default;
+
     Presenter::~Presenter()
     {
         shutdown();
@@ -302,9 +459,37 @@ namespace native_renderer::vulkan
         return true;
     }
 
+    bool Presenter::enableDesktopPacing(PresentCallback callback, std::string &error)
+    {
+        if (!context_ || pacing_ || !callback)
+        {
+            error = "Vulkan desktop pacing requires an initialized presenter and a completion callback";
+            return false;
+        }
+        try
+        {
+            pacing_ = std::make_unique<Pacing>(*this, std::move(callback));
+        }
+        catch (const std::system_error &failure)
+        {
+            error = std::string("Creating the Vulkan presentation thread: ") + failure.what();
+            return false;
+        }
+        return true;
+    }
+
+    void Presenter::flushPresentations() const
+    {
+        if (pacing_)
+            pacing_->drain();
+    }
+
     VkResult Presenter::waitIdle() const
     {
-        return context_ ? vkDeviceWaitIdle(context_->device) : VK_SUCCESS;
+        if (!context_)
+            return VK_SUCCESS;
+        flushPresentations();
+        return pacing_ ? context_->waitIdle() : vkDeviceWaitIdle(context_->device);
     }
 
     void Presenter::destroySwapchain()
@@ -326,6 +511,7 @@ namespace native_renderer::vulkan
         if (!context_)
             return;
         waitIdle();
+        pacing_.reset();
         destroySwapchain();
         for (auto &frame : frames_)
         {
@@ -348,6 +534,11 @@ namespace native_renderer::vulkan
     {
         if (vsync_ != enabled)
         {
+            if (pacing_)
+            {
+                pacing_->drain();
+                pacing_->reset();
+            }
             vsync_ = enabled;
             rebuildNeeded_ = true;
         }
@@ -468,6 +659,7 @@ namespace native_renderer::vulkan
 
     PresentResult Presenter::present(const PresentImage &source, VkExtent2D framebufferExtent, std::string &error)
     {
+        flushPresentations();
         error.clear();
         if (!context_)
         {
@@ -581,7 +773,12 @@ namespace native_renderer::vulkan
         // Reacquisition of this image orders reuse of its presentation semaphore.
         submit.signalSemaphoreCount = 1;
         submit.pSignalSemaphores = &image.ready;
-        result = vkQueueSubmit(context_->graphicsQueue, 1, &submit, frame.submitted);
+        {
+            std::unique_lock queueLock(context_->queueMutex, std::defer_lock);
+            if (pacing_)
+                queueLock.lock();
+            result = vkQueueSubmit(context_->graphicsQueue, 1, &submit, frame.submitted);
+        }
         if (result != VK_SUCCESS)
         {
             terminalResult_ = result;
@@ -589,14 +786,31 @@ namespace native_renderer::vulkan
         }
         nextFrame_ = (nextFrame_ + 1) % frames_.size();
 
+        const PreparedPresent prepared{swapchain_, image.ready, index, acquiredSuboptimal};
+        if (pacing_ && !vsync_ && presentMode_ == VK_PRESENT_MODE_IMMEDIATE_KHR)
+        {
+            pacing_->enqueue(prepared);
+            return PresentResult::Queued;
+        }
+        return presentPrepared(prepared, &error);
+    }
+
+    PresentResult Presenter::presentPrepared(const PreparedPresent &frame, std::string *error)
+    {
         VkPresentInfoKHR presentInfo{};
         presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         presentInfo.waitSemaphoreCount = 1;
-        presentInfo.pWaitSemaphores = &image.ready;
+        presentInfo.pWaitSemaphores = &frame.ready;
         presentInfo.swapchainCount = 1;
-        presentInfo.pSwapchains = &swapchain_;
-        presentInfo.pImageIndices = &index;
-        result = vkQueuePresentKHR(context_->presentQueue, &presentInfo);
+        presentInfo.pSwapchains = &frame.swapchain;
+        presentInfo.pImageIndices = &frame.index;
+        VkResult result;
+        {
+            std::unique_lock queueLock(context_->queueMutex, std::defer_lock);
+            if (pacing_)
+                queueLock.lock();
+            result = vkQueuePresentKHR(context_->presentQueue, &presentInfo);
+        }
         if (result == VK_ERROR_OUT_OF_DATE_KHR)
         {
             rebuildNeeded_ = true;
@@ -606,12 +820,16 @@ namespace native_renderer::vulkan
         if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
         {
             terminalResult_ = result;
-            return presentFailure(report(result, "vkQueuePresentKHR", error));
+            if (error)
+                report(result, "vkQueuePresentKHR", *error);
+            else
+                std::fprintf(stderr, "[vulkan] vkQueuePresentKHR: %d\n", static_cast<int>(result));
+            return presentFailure(result);
         }
 
         // Some surfaces can keep reporting suboptimal after a successful
         // rebuild. Recreate only once per run of that status.
-        const bool nowSuboptimal = acquiredSuboptimal || result == VK_SUBOPTIMAL_KHR;
+        const bool nowSuboptimal = frame.acquiredSuboptimal || result == VK_SUBOPTIMAL_KHR;
         rebuildNeeded_ = nowSuboptimal && !suboptimal_;
         suboptimal_ = nowSuboptimal;
         return PresentResult::Presented;

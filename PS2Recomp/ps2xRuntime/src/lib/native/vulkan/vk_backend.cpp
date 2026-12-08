@@ -1,5 +1,6 @@
 #include "vk_backend.h"
 #include "vk_alpha_depth.h"
+#include "vk_alpha_groups.h"
 #include "vk_bloom.h"
 #include "vk_color_image.h"
 #include "vk_fullscreen_effects.h"
@@ -186,10 +187,11 @@ namespace native_renderer::detail
             VkPipeline pipeline;
             VkDescriptorSet texture;
             uint32_t uniformOffset;
-            uint32_t depthOnlyOffset;
             AlphaDepth alphaDepth;
             bool shadowVolume = false;
             float shadowStrength = 0.0f;
+            size_t alphaGroupFirst = 0, alphaGroupCount = 0;
+            uint32_t alphaDrawsSaved = 0;
         };
 
         struct AlphaProbe
@@ -214,6 +216,7 @@ namespace native_renderer::detail
             std::array<AlphaCounters, 2> counters{};
             uint64_t time = 0, vblank = 0, submission = 0;
             uint64_t fenceUs = 0, prepareUs = 0, prepareDrawsUs = 0, recordUs = 0, submitUs = 0;
+            uint64_t alphaDrawsSaved = 0;
 
             void begin()
             {
@@ -222,7 +225,7 @@ namespace native_renderer::detail
                 time = ps2_stats::nowUs();
                 vblank = ps2_stats::vblanks.load(std::memory_order_relaxed);
                 submission = ps2_stats::vif1Chains.load(std::memory_order_relaxed);
-                fenceUs = prepareUs = prepareDrawsUs = recordUs = submitUs = 0;
+                fenceUs = prepareUs = prepareDrawsUs = recordUs = submitUs = alphaDrawsSaved = 0;
             }
 
             void report(uint64_t frame, bool submitted)
@@ -268,12 +271,14 @@ namespace native_renderer::detail
                 std::fprintf(stderr,
                     "[vulkan-alpha] frame=%llu vblank=%llu vif1=%llu time_us=%llu submitted=%u "
                     "fence_us=%llu prepare_us=%llu prepare_draws_us=%llu record_us=%llu submit_us=%llu estimate_us=%llu "
+                    "alpha_draws_saved=%llu "
                     "rigid=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu skinned=%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
                     static_cast<unsigned long long>(frame), static_cast<unsigned long long>(vblank),
                     static_cast<unsigned long long>(submission), static_cast<unsigned long long>(time), unsigned(submitted),
                     static_cast<unsigned long long>(fenceUs), static_cast<unsigned long long>(prepareUs),
                     static_cast<unsigned long long>(prepareDrawsUs), static_cast<unsigned long long>(recordUs),
                     static_cast<unsigned long long>(submitUs), static_cast<unsigned long long>(ps2_stats::nowUs() - start),
+                    static_cast<unsigned long long>(alphaDrawsSaved),
                     rigid.mixedDraws, rigid.mixedTriangles, rigid.replayedDraws, rigid.depthOnlyCalls,
                     rigid.passRuns, rigid.failRuns, rigid.remainingMixed, rigid.colorCalls,
                     skinned.mixedDraws, skinned.mixedTriangles, skinned.replayedDraws, skinned.depthOnlyCalls,
@@ -464,8 +469,9 @@ namespace native_renderer::detail
             std::array<std::unique_ptr<FullscreenTarget>, 4> m_glowSmall;
             std::vector<Draw> m_draws;
             std::vector<PreparedDraw> m_prepared;
+            std::vector<AlphaGroup> m_alphaGroups;
             std::unique_ptr<AlphaProfile> m_alphaProfile;
-            bool m_pairAlphaPhases = false;
+            bool m_pairAlphaPhases = false, m_groupAlphaPhases = false;
             FrameOutput m_output;
             std::vector<uint8_t> m_readbackScratch;
             Fog m_fog{};
@@ -607,9 +613,16 @@ namespace native_renderer::detail
             if (m_sink && !m_sink->initialize(m_context, error))
                 return false;
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
-            if (const char *pair = std::getenv("SOTC_VULKAN_ALPHA_PAIR"); pair && std::strcmp(pair, "1") == 0)
+            if (const char *group = std::getenv("SOTC_VULKAN_ALPHA_GROUPS"); group && std::strcmp(group, "1") == 0)
             {
+                m_groupAlphaPhases = true;
+                std::fputs("[vulkan] FB_ONLY disjoint alpha groups enabled\n", stderr);
+            }
+            if (const char *pair = std::getenv("SOTC_VULKAN_ALPHA_PAIR"); pair && std::strcmp(pair, "1") == 0)
                 m_pairAlphaPhases = true;
+            m_pairAlphaPhases = m_pairAlphaPhases || m_groupAlphaPhases;
+            if (m_pairAlphaPhases)
+            {
                 std::fputs("[vulkan] FB_ONLY alpha phase pairing enabled\n", stderr);
             }
             if (const char *profile = std::getenv("SOTC_VULKAN_ALPHA_PROFILE"); profile && std::strcmp(profile, "1") == 0)
@@ -831,6 +844,11 @@ namespace native_renderer::detail
             stages[1] = stages[0];
             stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
             stages[1].module = fragment;
+            const VkBool32 depthOnly = VK_TRUE;
+            const VkSpecializationMapEntry depthOnlyEntry{0, 0, sizeof(depthOnly)};
+            const VkSpecializationInfo depthOnlySpecialization{1, &depthOnlyEntry, sizeof(depthOnly), &depthOnly};
+            if (!color && !shadowVolume)
+                stages[1].pSpecializationInfo = &depthOnlySpecialization;
 
             const auto stride = static_cast<uint32_t>(skinned ? sizeof(SkinVertex) : sizeof(Vertex));
             const VkVertexInputBindingDescription binding{0, stride, VK_VERTEX_INPUT_RATE_VERTEX};
@@ -1559,8 +1577,7 @@ namespace native_renderer::detail
         {
             if (m_draws.empty())
                 return true;
-            if (m_draws.size() > std::numeric_limits<size_t>::max() / 2 || !ensureUniformStorage(m_draws.size() * 2) ||
-                !ensureTexturePool(m_draws.size()) || !uploadSkinPalettes())
+            if (!ensureUniformStorage(m_draws.size()) || !ensureTexturePool(m_draws.size()) || !uploadSkinPalettes())
                 return false;
             std::stable_sort(m_draws.begin(), m_draws.end(), [](const Draw &left, const Draw &right) { return left.state.order < right.state.order; });
             m_prepared.reserve(m_draws.size());
@@ -1693,17 +1710,24 @@ namespace native_renderer::detail
                 const auto &pipelines = mesh->skinned ? m_skinnedPipelines : m_pipelines;
                 const auto pipeline = state.shadowVolume ? m_shadowPipeline :
                     pipelines[static_cast<size_t>(blend)][static_cast<size_t>(depth)];
-                PreparedDraw prepared{mesh, state.order, state.background, state.reflectionSource, pipeline, set, offset, 0, alphaDepth};
+                PreparedDraw prepared{mesh, state.order, state.background, state.reflectionSource, pipeline, set, offset, alphaDepth};
                 prepared.shadowVolume = state.shadowVolume;
                 prepared.shadowStrength = state.shadow;
+                if (m_groupAlphaPhases && alphaDepth == AlphaDepth::PerPrimitive && !mesh->skinned &&
+                    !state.reflectionSource && !state.shadowVolume && mesh->count > 3)
+                {
+                    // Main geometry and glow use the same extent. Compute the
+                    // grouping once even when the draw is replayed for glow.
+                    prepared.alphaGroupFirst = m_alphaGroups.size();
+                    const auto *vertices = mesh->vertices.storage->data + mesh->vertices.offset;
+                    const auto *indices = mesh->indices.storage ? mesh->indices.storage->data + mesh->indices.offset : nullptr;
+                    const auto extent = m_target->extent;
+                    prepared.alphaDrawsSaved = appendDisjointAlphaGroups(vertices, indices, mesh->count / 3u, draw.clip,
+                                                                         extent.width, extent.height, m_alphaGroups);
+                    prepared.alphaGroupCount = m_alphaGroups.size() - prepared.alphaGroupFirst;
+                }
                 writeUniform(draw, offset, textureMode, conditionalAlpha ? kAlphaFramebufferOnly : kAlphaCutout, paletteOffset);
                 offset += static_cast<uint32_t>(m_uniformStride);
-                if (alphaDepth != AlphaDepth::None)
-                {
-                    prepared.depthOnlyOffset = offset;
-                    writeUniform(draw, offset, textureMode, kAlphaDepthOnly, paletteOffset);
-                    offset += static_cast<uint32_t>(m_uniformStride);
-                }
                 m_prepared.push_back(prepared);
             }
             return check(m_uniforms->flush(), "flush geometry uniforms");
@@ -1717,10 +1741,11 @@ namespace native_renderer::detail
             if (mesh.indices.storage)
                 vkCmdBindIndexBuffer(m_cmd, mesh.indices.storage->buffer, mesh.indices.offset, VK_INDEX_TYPE_UINT32);
 
+            // The depth-only fragment specialization uses the same draw uniforms and layout.
             const VkDescriptorSet sets[] = {draw.texture, m_uniformSets[useBackground ? 1 : 0]};
-            const auto phase = [&](VkPipeline pipeline, uint32_t offset, uint32_t first, uint32_t count) {
+            vkCmdBindDescriptorSets(m_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipelineLayout, 0, 2, sets, 1, &draw.uniformOffset);
+            const auto phase = [&](VkPipeline pipeline, uint32_t first, uint32_t count) {
                 vkCmdBindPipeline(m_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-                vkCmdBindDescriptorSets(m_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipelineLayout, 0, 2, sets, 1, &offset);
                 if (mesh.indices.storage)
                     vkCmdDrawIndexed(m_cmd, count, 1, first, 0, 0);
                 else
@@ -1732,41 +1757,39 @@ namespace native_renderer::detail
                 // reject by writing its depth first. LEQUAL keeps equal-depth
                 // fragments in the original primitive order in the color pass.
                 if (draw.alphaDepth == AlphaDepth::Prepass)
-                    phase(depthOnly, draw.depthOnlyOffset, 0, mesh.count);
-                phase(draw.pipeline, draw.uniformOffset, 0, mesh.count);
+                    phase(depthOnly, 0, mesh.count);
+                phase(draw.pipeline, 0, mesh.count);
                 return;
             }
             // FB_ONLY sends all passing depth-test fragments to the colour
             // attachment, and only alpha-test passes to the depth attachment.
             const uint32_t triangles = mesh.count / 3u;
+            const uint32_t groups = triangles - draw.alphaDrawsSaved;
             const bool pair = m_pairAlphaPhases && triangles > 1;
             if (m_alphaProfile)
             {
                 auto &counts = m_alphaProfile->counters[mesh.skinned];
                 ++counts.replayedDraws;
-                counts.depthOnlyCalls += pair ? (triangles + 1u) / 2u : triangles;
-                counts.colorCalls += pair ? triangles / 2u + 1u : triangles;
+                counts.depthOnlyCalls += pair ? (groups + 1u) / 2u : triangles;
+                counts.colorCalls += pair ? groups / 2u + 1u : triangles;
+                m_alphaProfile->alphaDrawsSaved += draw.alphaDrawsSaved;
             }
             if (pair)
             {
                 const auto drawPhase = [&](bool depth, uint32_t first, uint32_t count) {
-                    phase(depth ? depthOnly : draw.pipeline, depth ? draw.depthOnlyOffset : draw.uniformOffset, first, count);
+                    phase(depth ? depthOnly : draw.pipeline, first, count);
                 };
-                // LEQUAL accepts a fragment against its own depth and an
-                // alpha failure leaves depth alone. Only each primitive's own
-                // phases may swap. Vulkan preserves primitive order inside a
-                // draw, so C(A), Z(A+B), C(B+C), Z(C+D) keeps inter-primitive Z
-                // and blending order, including when their coverage overlaps.
-                drawPhase(false, 0, 3);
-                for (uint32_t triangle = 1; triangle < triangles; ++triangle)
-                    drawPhase((triangle & 1u) != 0, (triangle - 1u) * 3u, 6);
-                drawPhase((triangles & 1u) != 0, mesh.count - 3u, 3);
+                // Within a group, disjoint sample coverage lets the phases
+                // commute. Between groups the paired sequence preserves depth
+                // and blending order even when their coverage overlaps.
+                const auto merged = std::span<const AlphaGroup>(m_alphaGroups).subspan(draw.alphaGroupFirst, draw.alphaGroupCount);
+                recordPairedAlphaPhases(triangles, merged, drawPhase);
                 return;
             }
             for (uint32_t first = 0; first < mesh.count; first += 3)
             {
-                phase(draw.pipeline, draw.uniformOffset, first, 3);
-                phase(depthOnly, draw.depthOnlyOffset, first, 3);
+                phase(draw.pipeline, first, 3);
+                phase(depthOnly, first, 3);
             }
         }
 
@@ -2196,6 +2219,7 @@ namespace native_renderer::detail
         {
             m_draws.clear();
             m_prepared.clear();
+            m_alphaGroups.clear();
             m_skinPalettes.clear();
             m_skinColumns.clear();
             m_frameMeshes.clear();
@@ -2283,10 +2307,12 @@ namespace native_renderer::detail
                                 if (!m_sink->present({m_target->color.image, m_target->extent, kColorFormat}, error))
                                 {
                                     std::fprintf(stderr, "[vulkan] geometry frame sink: %s\n", error.c_str());
+                                    bool failed = !m_sink->flushPresentations();
 #if defined(SOTC_DESKTOP_VULKAN_WORKER)
-                                    if (DesktopVulkanRenderWorker::frameTuning())
-                                        deviceFailed();
+                                    failed = failed || DesktopVulkanRenderWorker::frameTuning();
 #endif
+                                    if (failed)
+                                        deviceFailed();
                                 }
                             }
                         }
@@ -2325,7 +2351,11 @@ namespace native_renderer::detail
 
         void VulkanBackend::finishFrames()
         {
-            if (m_sink && retireGeometry())
+            if (!m_sink)
+                return;
+            if (!m_sink->flushPresentations())
+                deviceFailed();
+            if (retireGeometry())
                 check(m_context.waitIdle(), "finish Vulkan presentation");
         }
 

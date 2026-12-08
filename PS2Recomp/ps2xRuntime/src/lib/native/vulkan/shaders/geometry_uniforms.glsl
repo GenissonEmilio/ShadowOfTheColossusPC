@@ -2,7 +2,6 @@
 const uint LightDiffuse = 1u;
 const uint LightFresnel = 2u;
 const uint AlphaCutout = 0u;
-const uint AlphaDepthOnly = 2u;
 const uint TextureReflection = 2u;
 const uint TextureRefraction = 3u;
 const uint TextureScreenCopy = 4u;
