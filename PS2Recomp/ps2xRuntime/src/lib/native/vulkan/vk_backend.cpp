@@ -270,6 +270,7 @@ namespace native_renderer::detail
             std::array<AlphaCounters, 2> counters{};
             uint64_t time = 0, vblank = 0, submission = 0;
             uint64_t fenceUs = 0, prepareUs = 0, prepareDrawsUs = 0, recordUs = 0, submitUs = 0;
+            uint64_t submitEndResetUs = 0, submitQueueWaitUs = 0, submitDriverUs = 0;
             uint64_t sortUs = 0;
             uint64_t alphaDrawsSaved = 0;
             uint64_t textureSetHits = 0, textureSetWrites = 0, textureSetRecycled = 0, transientTextureSetWrites = 0;
@@ -284,6 +285,7 @@ namespace native_renderer::detail
                 vblank = ps2_stats::vblanks.load(std::memory_order_relaxed);
                 submission = ps2_stats::vif1Chains.load(std::memory_order_relaxed);
                 fenceUs = prepareUs = prepareDrawsUs = recordUs = submitUs = alphaDrawsSaved = 0;
+                submitEndResetUs = submitQueueWaitUs = submitDriverUs = 0;
                 sortUs = 0;
                 textureSetHits = textureSetWrites = textureSetRecycled = transientTextureSetWrites = 0;
                 pipelineBindsSkipped = vertexBindsSkipped = indexBindsSkipped = textureRebindsSkipped = 0;
@@ -340,7 +342,8 @@ namespace native_renderer::detail
                      "texture_upload_count=%llu texture_upload_bytes=%llu texture_image_us=%llu texture_staging_us=%llu "
                     "texture_copy_us=%llu texture_alpha_us=%llu draw_prep_sample=%llu draw_prep_draws=%llu "
                     "draw_prep_group_calls=%llu draw_prep_cached_group_calls=%llu draw_prep_triangles=%llu draw_prep_setup_us=%llu "
-                    "draw_prep_group_us=%llu draw_prep_uniform_us=%llu\n",
+                    "draw_prep_group_us=%llu draw_prep_uniform_us=%llu "
+                    "submit_end_reset_us=%llu submit_queue_wait_us=%llu submit_driver_us=%llu\n",
                     static_cast<unsigned long long>(frame), static_cast<unsigned long long>(vblank),
                     static_cast<unsigned long long>(submission), static_cast<unsigned long long>(time), unsigned(submitted),
                     static_cast<unsigned long long>(fenceUs), static_cast<unsigned long long>(prepareUs),
@@ -359,7 +362,9 @@ namespace native_renderer::detail
                      textureUploads.vif1, textureUploads.count, textureUploads.bytes, textureUploads.imageUs,
                      textureUploads.stagingUs, textureUploads.copyUs, textureUploads.alphaUs,
                     drawPrep.samples, drawPrep.draws, drawPrep.groupCalls, drawPrep.cachedGroupCalls, drawPrep.triangles,
-                    drawPrep.setupUs, drawPrep.groupUs, drawPrep.uniformUs);
+                    drawPrep.setupUs, drawPrep.groupUs, drawPrep.uniformUs,
+                    static_cast<unsigned long long>(submitEndResetUs), static_cast<unsigned long long>(submitQueueWaitUs),
+                    static_cast<unsigned long long>(submitDriverUs));
                 // Texture uploads are prepared before endFrame calls begin().
                 textureUploads = {};
                 probes.clear();
@@ -490,6 +495,8 @@ namespace native_renderer::detail
             void recordUploads();
             bool submitCommands();
             bool retireGeometry(uint64_t *fenceUs = nullptr);
+            void initializeGeometryTimestamps();
+            void reportGeometryTimestamps();
             bool makeMesh(Mesh &mesh, HostArena &arena, const void *vertices, uint32_t count,
                           const uint32_t *indices, uint32_t indexCount, size_t stride = sizeof(Vertex));
             bool skipEffectDraw(const DrawState &state);
@@ -516,6 +523,8 @@ namespace native_renderer::detail
             VkCommandPool m_commandPool = VK_NULL_HANDLE;
             VkCommandBuffer m_cmd = VK_NULL_HANDLE;
             VkFence m_finished = VK_NULL_HANDLE;
+            VkQueryPool m_geometryTimestamps = VK_NULL_HANDLE;
+            uint64_t m_timestampFrame = 0, m_timestampMask = 0;
             bool m_geometryInFlight = false;
             bool m_commitHistory = false, m_commitBloom = false, m_commitGsBloom = false;
             VkRenderPass m_renderPass = VK_NULL_HANDLE, m_resumePass = VK_NULL_HANDLE, m_glowPass = VK_NULL_HANDLE;
@@ -570,8 +579,10 @@ namespace native_renderer::detail
             bool m_pairAlphaPhases = false, m_groupAlphaPhases = false;
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
             bool m_cacheGeometryBindings = false;
+            bool m_bindVertexPages = false;
             bool m_bucketDrawOrder = false;
 #else
+            static constexpr bool m_bindVertexPages = false;
             static constexpr bool m_bucketDrawOrder = false;
 #endif
             FrameOutput m_output;
@@ -632,6 +643,8 @@ namespace native_renderer::detail
                 vkDestroyRenderPass(device, m_renderPass, nullptr);
             if (m_finished)
                 vkDestroyFence(device, m_finished, nullptr);
+            if (m_geometryTimestamps)
+                vkDestroyQueryPool(device, m_geometryTimestamps, nullptr);
             if (m_commandPool)
                 vkDestroyCommandPool(device, m_commandPool, nullptr);
         }
@@ -715,6 +728,13 @@ namespace native_renderer::detail
             if (m_sink && !m_sink->initialize(m_context, error))
                 return false;
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+            if (const char *profileGpu = std::getenv("SOTC_VULKAN_GEOMETRY_TIMESTAMPS"); profileGpu && std::strcmp(profileGpu, "1") == 0)
+                initializeGeometryTimestamps();
+            if (const char *pages = std::getenv("SOTC_VULKAN_VERTEX_PAGES"); pages && std::strcmp(pages, "1") == 0)
+            {
+                m_bindVertexPages = true;
+                std::fputs("[vulkan] vertex page bindings enabled\n", stderr);
+            }
             if (const char *cache = std::getenv("SOTC_VULKAN_CACHED_MESH_MEMORY"); cache && std::strcmp(cache, "1") == 0)
             {
                 m_staticArena.preferCachedReads();
@@ -1456,7 +1476,7 @@ namespace native_renderer::detail
             if (indexCount && std::any_of(indices, indices + indexCount, [&](uint32_t i) { return i >= count; }))
                 return false;
 
-            if (!check(arena.allocate(bytes, mesh.vertices), "allocate geometry vertex slice"))
+            if (!check(arena.allocate(bytes, mesh.vertices, m_bindVertexPages ? stride : 0), "allocate geometry vertex slice"))
                 return false;
             std::memcpy(mesh.vertices.storage->data + mesh.vertices.offset, vertices, static_cast<size_t>(bytes));
             mesh.vertices.storage->dirty = true;
@@ -2128,18 +2148,32 @@ namespace native_renderer::detail
             const auto &mesh = *draw.mesh;
             const auto depthOnly = mesh.skinned ? m_skinnedDepthPipeline : m_depthPipeline;
             const VkBuffer vertex = mesh.vertices.storage->buffer;
-            if (cache && bindings.vertex == vertex && bindings.vertexOffset == mesh.vertices.offset)
+            auto vertexOffset = mesh.vertices.offset;
+            uint32_t firstVertex = 0;
+            if (m_bindVertexPages)
+            {
+                // makeMesh aligns each slice to its pipeline stride. Indexed
+                // draws take a signed base vertex, including alpha replays.
+                const auto base = mesh.skinned ? vertexOffset / sizeof(SkinVertex) : vertexOffset / sizeof(Vertex);
+                if (base + mesh.vertexCount <= std::numeric_limits<int32_t>::max())
+                {
+                    firstVertex = static_cast<uint32_t>(base);
+                    vertexOffset = 0;
+                }
+            }
+            const bool cacheVertex = cache || m_bindVertexPages;
+            if (cacheVertex && bindings.vertex == vertex && bindings.vertexOffset == vertexOffset)
             {
                 if (profile)
                     ++profile->vertexBindsSkipped;
             }
             else
             {
-                vkCmdBindVertexBuffers(m_cmd, 0, 1, &vertex, &mesh.vertices.offset);
-                if (cache)
+                vkCmdBindVertexBuffers(m_cmd, 0, 1, &vertex, &vertexOffset);
+                if (cacheVertex)
                 {
                     bindings.vertex = vertex;
-                    bindings.vertexOffset = mesh.vertices.offset;
+                    bindings.vertexOffset = vertexOffset;
                 }
             }
 
@@ -2205,9 +2239,9 @@ namespace native_renderer::detail
                         bindings.pipeline = pipeline;
                 }
                 if (indexed)
-                    vkCmdDrawIndexed(m_cmd, count, 1, firstIndex + first, 0, 0);
+                    vkCmdDrawIndexed(m_cmd, count, 1, firstIndex + first, static_cast<int32_t>(firstVertex), 0);
                 else
-                    vkCmdDraw(m_cmd, count, 1, first, 0);
+                    vkCmdDraw(m_cmd, count, 1, firstVertex + first, 0);
             };
             if (draw.alphaDepth != AlphaDepth::PerPrimitive)
             {
@@ -2621,19 +2655,78 @@ namespace native_renderer::detail
             return true;
         }
 
+        void VulkanBackend::initializeGeometryTimestamps()
+        {
+            uint32_t count = 0;
+            vkGetPhysicalDeviceQueueFamilyProperties(m_context.physicalDevice, &count, nullptr);
+            std::vector<VkQueueFamilyProperties> families(count);
+            vkGetPhysicalDeviceQueueFamilyProperties(m_context.physicalDevice, &count, families.data());
+            if (m_context.graphicsQueueFamily >= count)
+                return;
+            const uint32_t bits = families[m_context.graphicsQueueFamily].timestampValidBits;
+            if (!bits || !(m_context.properties.limits.timestampPeriod > 0.0f))
+                return;
+
+            VkQueryPoolCreateInfo info{};
+            info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+            info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            info.queryCount = 2;
+            VkQueryPool pool = VK_NULL_HANDLE;
+            if (vkCreateQueryPool(m_context.device, &info, nullptr, &pool) != VK_SUCCESS)
+                return;
+            m_geometryTimestamps = pool;
+            m_timestampMask = bits >= 64 ? UINT64_MAX : (uint64_t{1} << bits) - 1;
+            std::fputs("[vulkan] geometry GPU timestamps enabled\n", stderr);
+        }
+
+        void VulkanBackend::reportGeometryTimestamps()
+        {
+            const uint64_t frame = std::exchange(m_timestampFrame, 0);
+            if (!frame)
+                return;
+            // The submission's existing fence has completed. Never wait for a
+            // query or read it on the frame production path before that fence.
+            std::array<uint64_t, 2> ticks{};
+            if (vkGetQueryPoolResults(m_context.device, m_geometryTimestamps, 0, 2, sizeof(ticks), ticks.data(),
+                                      sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+            {
+                const uint64_t elapsed = (ticks[1] - ticks[0]) & m_timestampMask;
+                const double durationUs = double(elapsed) * m_context.properties.limits.timestampPeriod / 1000.0;
+                std::fprintf(stderr, "[vulkan-gpu] frame=%llu geometry_us=%.3f\n",
+                             static_cast<unsigned long long>(frame), durationUs);
+            }
+        }
+
         bool VulkanBackend::submitCommands()
         {
             VkSubmitInfo submit{};
             submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
             submit.commandBufferCount = 1;
             submit.pCommandBuffers = &m_cmd;
-            if (!check(vkEndCommandBuffer(m_cmd), "finish geometry commands") ||
-                !check(vkResetFences(m_context.device, 1, &m_finished), "reset geometry fence"))
+            auto *profile = m_alphaProfile.get();
+            const uint64_t endStart = profile ? ps2_stats::nowUs() : 0;
+            const bool finalized = check(vkEndCommandBuffer(m_cmd), "finish geometry commands") &&
+                check(vkResetFences(m_context.device, 1, &m_finished), "reset geometry fence");
+            if (profile)
+                profile->submitEndResetUs = ps2_stats::nowUs() - endStart;
+            if (!finalized)
                 return false;
+
+            const uint64_t waitStart = profile ? ps2_stats::nowUs() : 0;
+            uint64_t driverStart = 0, driverEnd = 0;
             VkResult result;
             {
                 const std::lock_guard lock(m_context.queueMutex);
+                if (profile)
+                    driverStart = ps2_stats::nowUs();
                 result = vkQueueSubmit(m_context.graphicsQueue, 1, &submit, m_finished);
+                if (profile)
+                    driverEnd = ps2_stats::nowUs();
+            }
+            if (profile)
+            {
+                profile->submitQueueWaitUs = driverStart - waitStart;
+                profile->submitDriverUs = driverEnd - driverStart;
             }
             if (!check(result, "submit geometry work"))
                 return false;
@@ -2657,6 +2750,8 @@ namespace native_renderer::detail
                 return false;
             }
             m_geometryInFlight = false;
+            if (m_timestampFrame)
+                reportGeometryTimestamps();
             if (std::exchange(m_commitHistory, false))
                 m_history.commitPrevious(m_commitBloom, m_commitGsBloom);
             m_submittedUploads.clear();
@@ -2745,8 +2840,16 @@ namespace native_renderer::detail
                 if (check(vkBeginCommandBuffer(m_cmd, &begin), "start geometry commands"))
                 {
                     const uint64_t recordStart = profile ? ps2_stats::nowUs() : 0;
+                    const bool timestamp = render && m_geometryTimestamps;
+                    if (timestamp)
+                    {
+                        vkCmdResetQueryPool(m_cmd, m_geometryTimestamps, 0, 2);
+                        vkCmdWriteTimestamp(m_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_geometryTimestamps, 0);
+                    }
                     recordUploads();
                     const bool recorded = !render || recordFrame();
+                    if (timestamp && recorded)
+                        vkCmdWriteTimestamp(m_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_geometryTimestamps, 1);
                     const uint64_t submitStart = profile ? ps2_stats::nowUs() : 0;
                     submitted = recorded && submitCommands();
                     if (profile)
@@ -2757,6 +2860,8 @@ namespace native_renderer::detail
                     }
                     if (submitted)
                     {
+                        if (timestamp)
+                            m_timestampFrame = m_frame;
                         m_commitHistory = render;
                         m_commitBloom = m_bloom.enabled;
                         m_commitGsBloom = m_bloomQuality.gs;
@@ -2769,7 +2874,7 @@ namespace native_renderer::detail
                                 // Presentation reads the image on the same
                                 // queue, after the geometry's transfer barrier.
                                 std::string error;
-                                if (!m_sink->present({m_target->color.image, m_target->extent, kColorFormat}, error))
+                                if (!m_sink->present({m_target->color.image, m_target->extent, kColorFormat, m_frame}, error))
                                 {
                                     std::fprintf(stderr, "[vulkan] geometry frame sink: %s\n", error.c_str());
                                     bool failed = !m_sink->flushPresentations();

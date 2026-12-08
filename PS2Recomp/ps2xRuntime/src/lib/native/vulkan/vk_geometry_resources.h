@@ -149,14 +149,18 @@ namespace native_renderer::vulkan
         void keepRetiredPages() { m_keepRetiredPages = true; }
         void preferCachedReads() { m_preferCachedReads = true; }
 
-        VkResult allocate(VkDeviceSize bytes, BufferSlice &slice)
+        VkResult allocate(VkDeviceSize bytes, BufferSlice &slice, VkDeviceSize vertexStride = 0)
         {
             if (m_page && m_page.use_count() == 1)
                 m_tail = 0;
             // Keep concurrently written and GPU-read slices in different
             // atoms on devices with non-coherent host memory.
             const VkDeviceSize alignment = std::max<VkDeviceSize>(4, m_context.properties.limits.nonCoherentAtomSize);
-            const auto aligned = (m_tail + alignment - 1) & ~(alignment - 1);
+            auto aligned = (m_tail + alignment - 1) & ~(alignment - 1);
+            // Round forward from the first free atom. Vertex strides need
+            // not be powers of two, and the preceding slice can be indices.
+            if (vertexStride)
+                aligned = ((aligned + vertexStride - 1) / vertexStride) * vertexStride;
             if (m_page && aligned <= m_page->size && bytes <= m_page->size - aligned)
             {
                 slice = {m_page, aligned};

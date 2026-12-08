@@ -12,6 +12,7 @@ namespace native_renderer::vulkan
         VkImage image;
         VkExtent2D extent;
         VkFormat format;
+        uint64_t frameId = 0;
     };
 
     class FrameSink

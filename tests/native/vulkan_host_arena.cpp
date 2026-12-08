@@ -1,4 +1,5 @@
 #include "vulkan/vk_geometry_resources.h"
+#include "runtime/native_renderer.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -52,4 +53,20 @@ int main()
     arena.reset();
     require(retired.expired(), "arena reset retained a released page");
     require(third.storage && third.storage->data, "arena reset invalidated an outstanding slice");
+
+    constexpr auto rigidStride = sizeof(native_renderer::Vertex);
+    constexpr auto skinStride = sizeof(native_renderer::SkinVertex);
+    const auto atom = std::max<VkDeviceSize>(4, context.properties.limits.nonCoherentAtomSize);
+    BufferSlice indices, rigid, skinned;
+    require(arena.allocate(3 * sizeof(uint32_t), indices) == VK_SUCCESS &&
+                arena.allocate(3 * rigidStride, rigid, rigidStride) == VK_SUCCESS &&
+                arena.allocate(3 * skinStride, skinned, skinStride) == VK_SUCCESS,
+            "cannot allocate mixed geometry slices");
+    require(indices.storage == rigid.storage && rigid.storage == skinned.storage,
+            "small geometry slices should share a page");
+    require(rigid.offset % rigidStride == 0 && skinned.offset % skinStride == 0,
+            "vertex offsets must be whole multiples of their own stride");
+    require(rigid.offset / atom > (3 * sizeof(uint32_t) - 1) / atom &&
+                skinned.offset / atom > (rigid.offset + 3 * rigidStride - 1) / atom,
+            "stride rounding must keep adjacent slices in separate atoms");
 }

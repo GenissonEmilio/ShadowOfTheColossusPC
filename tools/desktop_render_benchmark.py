@@ -40,6 +40,14 @@ VULKAN_EXPERIMENTS = {
                                  "Sample Vulkan draw preparation substeps"),
     "vulkan_cached_mesh_memory": ("SOTC_VULKAN_CACHED_MESH_MEMORY", "[vulkan] CPU-cached mesh memory preferred",
                                   "Prefer CPU-cached memory for Vulkan geometry when available on the same heap"),
+    "vulkan_vertex_pages": ("SOTC_VULKAN_VERTEX_PAGES", "[vulkan] vertex page bindings enabled",
+                            "Reuse Vulkan vertex bindings across slices of the same page"),
+    "vulkan_geometry_timestamps": ("SOTC_VULKAN_GEOMETRY_TIMESTAMPS", "[vulkan] geometry GPU timestamps enabled",
+                                   "Record GPU geometry duration without waiting for timestamp queries"),
+    "vulkan_present_stages": ("SOTC_VULKAN_PRESENT_STAGES", "[vulkan] presentation stages trace enabled",
+                              "Record Vulkan fences, acquire, command recording, queue waits and driver calls"),
+    "vulkan_pacing_recover": ("SOTC_VULKAN_PACING_RECOVER", "[vulkan] immediate pacing recovery enabled",
+                              "Avoid restarting the pacing lead after a late Vulkan frame"),
 }
 
 
@@ -293,6 +301,11 @@ def run_game(directory, args, route, renderer, campaign, settings):
                 require(option in result["vulkan_experiments"], f"{option} did not activate in {directory}")
         if args.vulkan_pacing_trace:
             require((directory / "vulkan-pacing.csv").is_file(), f"Pacing trace missing in {directory}")
+        if args.vulkan_present_stages:
+            require((directory / "vulkan-present-stages.csv").is_file(), f"Presentation stage trace missing in {directory}")
+        if args.vulkan_geometry_timestamps:
+            require("[vulkan-gpu] frame=" in (directory / "last-game.log").read_text(encoding="utf-8", errors="replace"),
+                    f"GPU timestamp results missing in {directory}")
     if renderer == "vulkan" and args.render_worker:
         require("[graphics] Vulkan desktop render worker enabled" in
                 (directory / "last-game.log").read_text(encoding="utf-8", errors="replace"),
@@ -333,10 +346,11 @@ def main():
         require(not args.paced_vulkan or args.render_worker, "--paced-vulkan requires --render-worker")
         require(not args.vulkan_worker_queue or args.render_worker, "--vulkan-worker-queue requires --render-worker")
         require(not args.vulkan_pacing_trace or args.paced_vulkan, "--vulkan-pacing-trace requires --paced-vulkan")
+        require(not args.vulkan_pacing_recover or args.paced_vulkan, "--vulkan-pacing-recover requires --paced-vulkan")
         if args.require_vulkan_gain:
             require(args.sequence.count("A") >= 2 and args.sequence.count("B") >= 2 and
                     not (args.profile or args.alpha_profile or args.vulkan_pacing_trace or args.vulkan_production_profile or
-                         args.vulkan_draw_prep_profile),
+                         args.vulkan_draw_prep_profile or args.vulkan_geometry_timestamps or args.vulkan_present_stages),
                     "The Vulkan gain check requires two runs per renderer without profiling")
         require(args.gpu.strip(), "--gpu must name the intended adapter")
         require(math.isfinite(args.timeout) and args.timeout > 0 and math.isfinite(args.cooldown) and
