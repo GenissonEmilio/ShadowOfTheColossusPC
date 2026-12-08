@@ -269,6 +269,7 @@ namespace native_renderer::vulkan
             result = vkAllocateMemory(m_context.device, &allocation, nullptr, &m_memory);
             if (result != VK_SUCCESS)
                 return result;
+            m_allocationBytes = requirements.size;
 
             result = vkBindImageMemory(m_context.device, image, m_memory, 0);
             if (result != VK_SUCCESS)
@@ -287,9 +288,11 @@ namespace native_renderer::vulkan
         VkImage image = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
         VkImageSubresourceRange range{};
+        VkDeviceSize allocationBytes() const { return m_allocationBytes; }
 
     private:
         const Context &m_context;
         VkDeviceMemory m_memory = VK_NULL_HANDLE;
+        VkDeviceSize m_allocationBytes = 0;
     };
 }

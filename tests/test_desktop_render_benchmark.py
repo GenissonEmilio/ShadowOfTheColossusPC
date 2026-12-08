@@ -92,6 +92,7 @@ class DesktopRendererBenchmarkTest(unittest.TestCase):
                                 "[graphics] Vulkan draw ownership transfer enabled\n"
                                 "[graphics] Vulkan worker above-normal priority enabled\n"
                                 "[vulkan] Windows render thread cycle profile enabled\n"
+                                "[vulkan] bounded deferred texture release enabled\n"
                                 "[vulkan] geometry prototype on Test GPU (vendor=0x10de)\n", encoding="utf-8")
         vulkan = benchmark.summarize_run(self.run_directory, route, "vulkan", "Test GPU", "SCUS-97472")
         self.assertEqual(vulkan["vulkan_present_modes"], ["immediate"])

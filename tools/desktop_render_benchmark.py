@@ -56,6 +56,8 @@ VULKAN_EXPERIMENTS = {
                                 "Test above-normal priority for the Windows Vulkan render worker"),
     "vulkan_cpu_cycles": ("SOTC_VULKAN_CPU_CYCLES", "[vulkan] Windows render thread cycle profile enabled",
                            "Measure scheduled CPU cycles in the Windows render worker"),
+    "vulkan_defer_texture_release": ("SOTC_VULKAN_DEFER_TEXTURE_RELEASE", "[vulkan] bounded deferred texture release enabled",
+                                    "Spread texture destruction over frames after Vulkan has retired their GPU use"),
 }
 
 

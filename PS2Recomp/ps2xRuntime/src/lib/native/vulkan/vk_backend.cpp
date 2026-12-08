@@ -153,7 +153,9 @@ namespace native_renderer::detail
         struct Texture : Image
         {
             using Image::Image;
-            ~Texture()
+            ~Texture() { releasePersistentSets(); }
+
+            void releasePersistentSets()
             {
                 if (!persistentSets)
                     return;
@@ -162,6 +164,7 @@ namespace native_renderer::detail
                 for (uint32_t clamp = 0; clamp < sets.size(); ++clamp)
                     if (persistentMask & (1u << clamp))
                         persistentSets->available[persistentSets->freeCount++] = sets[clamp];
+                persistentSets = nullptr;
             }
 
             std::array<VkDescriptorSet, 4> sets{};
@@ -294,6 +297,7 @@ namespace native_renderer::detail
             uint64_t time = 0, vblank = 0, submission = 0;
             uint64_t fenceUs = 0, prepareUs = 0, prepareDrawsUs = 0, recordUs = 0, submitUs = 0;
             uint64_t retireUs = 0, evictUs = 0, stagingFlushUs = 0, recordSetupUs = 0;
+            unsigned long long evictedMeshes = 0, evictedTextures = 0, pendingTextureBytes = 0, releaseTexturesUs = 0;
             uint64_t submitEndResetUs = 0, submitQueueWaitUs = 0, submitDriverUs = 0;
             uint64_t submitDriverBeginUs = 0;
             uint64_t sortUs = 0;
@@ -311,6 +315,7 @@ namespace native_renderer::detail
                 submission = ps2_stats::vif1Chains.load(std::memory_order_relaxed);
                 fenceUs = prepareUs = prepareDrawsUs = recordUs = submitUs = alphaDrawsSaved = 0;
                 retireUs = evictUs = stagingFlushUs = recordSetupUs = 0;
+                evictedMeshes = evictedTextures = pendingTextureBytes = releaseTexturesUs = 0;
                 submitEndResetUs = submitQueueWaitUs = submitDriverUs = 0;
                 submitDriverBeginUs = 0;
 #if defined(_WIN32)
@@ -377,6 +382,7 @@ namespace native_renderer::detail
                     "draw_prep_group_us=%llu draw_prep_uniform_us=%llu "
                     "submit_end_reset_us=%llu submit_queue_wait_us=%llu submit_driver_us=%llu submit_driver_begin_us=%llu"
                     " retire_us=%llu evict_us=%llu staging_flush_us=%llu record_setup_us=%llu"
+                    " evicted_meshes=%llu evicted_textures=%llu pending_texture_bytes=%llu release_textures_us=%llu"
 #if defined(_WIN32)
                     " render_tid=%llu record_cycles=%llu submit_cycles=%llu"
 #endif
@@ -403,7 +409,8 @@ namespace native_renderer::detail
                     static_cast<unsigned long long>(submitEndResetUs), static_cast<unsigned long long>(submitQueueWaitUs),
                     static_cast<unsigned long long>(submitDriverUs), static_cast<unsigned long long>(submitDriverBeginUs),
                     static_cast<unsigned long long>(retireUs), static_cast<unsigned long long>(evictUs),
-                    static_cast<unsigned long long>(stagingFlushUs), static_cast<unsigned long long>(recordSetupUs)
+                    static_cast<unsigned long long>(stagingFlushUs), static_cast<unsigned long long>(recordSetupUs),
+                    evictedMeshes, evictedTextures, pendingTextureBytes, releaseTexturesUs
 #if defined(_WIN32)
                     , static_cast<unsigned long long>(threadId), static_cast<unsigned long long>(recordCycles),
                     static_cast<unsigned long long>(submitCycles)
@@ -557,6 +564,8 @@ namespace native_renderer::detail
             void publishReadback();
             void clearRecording();
             void evictUnused();
+            void deferTextureRelease(std::shared_ptr<Texture> &texture);
+            void releaseDeferredTextures(size_t limit);
 
             Context m_context;
             FullscreenEffects m_effects{m_context};
@@ -598,6 +607,13 @@ namespace native_renderer::detail
             std::unordered_map<uint64_t, Mesh> m_meshes, m_frameMeshes;
             // Declared before all texture owners so their slots can be returned during teardown.
             std::unique_ptr<PersistentTextureSets> m_persistentTextureSets;
+            // Only resources already detached from the caches may enter this
+            // queue. Keep their allocations bounded across sweeps.
+            static constexpr VkDeviceSize kDeferredTextureBytes = 32u * 1024u * 1024u;
+            std::array<std::shared_ptr<Texture>, 64> m_deferredTextures;
+            size_t m_deferredTextureHead = 0, m_deferredTextureCount = 0;
+            VkDeviceSize m_deferredTextureBytes = 0;
+            bool m_deferTextureRelease = false;
             std::unordered_map<uint64_t, std::shared_ptr<Texture>> m_textures;
             std::shared_ptr<Texture> m_white;
             std::vector<TextureUpload> m_uploads;
@@ -777,6 +793,13 @@ namespace native_renderer::detail
             if (m_sink && !m_sink->initialize(m_context, error))
                 return false;
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+            if (m_sink)
+            {
+                const char *defer = std::getenv("SOTC_VULKAN_DEFER_TEXTURE_RELEASE");
+                m_deferTextureRelease = defer && std::strcmp(defer, "1") == 0;
+                if (m_deferTextureRelease)
+                    std::fputs("[vulkan] bounded deferred texture release enabled\n", stderr);
+            }
             if (const char *profileGpu = std::getenv("SOTC_VULKAN_GEOMETRY_TIMESTAMPS"); profileGpu && std::strcmp(profileGpu, "1") == 0)
                 initializeGeometryTimestamps();
             if (const char *pages = std::getenv("SOTC_VULKAN_VERTEX_PAGES"); pages && std::strcmp(pages, "1") == 0)
@@ -2850,6 +2873,9 @@ namespace native_renderer::detail
             m_submittedUploads.clear();
             m_submittedFrameMeshes.clear();
             m_replacedMeshes.clear();
+            if (m_deferTextureRelease)
+                for (auto &texture : m_replacedTextures)
+                    deferTextureRelease(texture);
             m_replacedTextures.clear();
             return true;
         }
@@ -3009,6 +3035,16 @@ namespace native_renderer::detail
                     }
                 }
             }
+            if (m_deferredTextureCount && !m_deviceFailed)
+            {
+                const uint64_t start = profile ? ps2_stats::nowUs() : 0;
+                releaseDeferredTextures(2);
+                if (profile)
+                {
+                    profile->releaseTexturesUs = ps2_stats::nowUs() - start;
+                    profile->pendingTextureBytes = m_deferredTextureBytes;
+                }
+            }
             if (profile)
                 profile->report(m_frame, submitted);
             // If the submission wait fails, keep command resources alive
@@ -3027,10 +3063,55 @@ namespace native_renderer::detail
             if (!cacheEvictionDue())
                 return;
             const uint64_t before = m_frame - kUnusedFrames;
-            for (auto it = m_meshes.begin(); it != m_meshes.end();)
-                it = it->second.used < before ? m_meshes.erase(it) : std::next(it);
-            for (auto it = m_textures.begin(); it != m_textures.end();)
-                it = it->second->used < before ? m_textures.erase(it) : std::next(it);
+            const auto sweep = [before](auto &cache, auto used, auto release) {
+                for (auto it = cache.begin(); it != cache.end();)
+                {
+                    if (used(it->second) < before)
+                    {
+                        release(it->second);
+                        it = cache.erase(it);
+                    }
+                    else
+                        ++it;
+                }
+            };
+            sweep(m_meshes, [](const Mesh &mesh) { return mesh.used; }, [this](const Mesh &) {
+                if (m_alphaProfile)
+                    ++m_alphaProfile->evictedMeshes;
+            });
+            sweep(m_textures, [](const auto &texture) { return texture->used; }, [this](auto &texture) {
+                if (m_deferTextureRelease)
+                    deferTextureRelease(texture);
+                if (m_alphaProfile)
+                    ++m_alphaProfile->evictedTextures;
+            });
+        }
+
+        void VulkanBackend::deferTextureRelease(std::shared_ptr<Texture> &texture)
+        {
+            const auto bytes = texture->allocationBytes();
+            if (m_deferredTextureCount == m_deferredTextures.size() || bytes > kDeferredTextureBytes - m_deferredTextureBytes)
+                return;
+            // Eligibility is checked only after retirement of the last GPU use.
+            // Keep descriptor slots available even while image destruction waits.
+            texture->releasePersistentSets();
+            const size_t tail = (m_deferredTextureHead + m_deferredTextureCount) % m_deferredTextures.size();
+            m_deferredTextures[tail] = std::move(texture);
+            ++m_deferredTextureCount;
+            m_deferredTextureBytes += bytes;
+        }
+
+        void VulkanBackend::releaseDeferredTextures(size_t limit)
+        {
+            const size_t count = std::min(limit, m_deferredTextureCount);
+            for (size_t i = 0; i < count; ++i)
+            {
+                auto &texture = m_deferredTextures[m_deferredTextureHead];
+                m_deferredTextureBytes -= texture->allocationBytes();
+                texture.reset();
+                m_deferredTextureHead = (m_deferredTextureHead + 1) % m_deferredTextures.size();
+            }
+            m_deferredTextureCount -= count;
         }
 
         void VulkanBackend::finishFrames()
@@ -3051,6 +3132,7 @@ namespace native_renderer::detail
             clearRecording();
             m_meshes.clear();
             m_textures.clear();
+            releaseDeferredTextures(m_deferredTextures.size());
             m_staticArena.reset();
             m_uploads.erase(std::remove_if(m_uploads.begin(), m_uploads.end(), [this](const auto &upload) {
                 return upload.texture != m_white;
