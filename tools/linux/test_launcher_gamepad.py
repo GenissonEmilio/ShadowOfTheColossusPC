@@ -231,19 +231,27 @@ pad.poll(True);assert len(pad.device_names)==2
 # Dispatch a real GTK action from the second device with the first still attached.
 launcher.poll_gamepad()
 launcher.gamepad_timer = GLib.timeout_add(33, launcher.poll_gamepad)
-sdl.SDL_JoystickSetVirtualButton(stick,10,1)
-settle(lambda: launcher.stack.get_visible_child_name()=='graphics', 'second pad could not change tabs via the GTK timer')
-sdl.SDL_JoystickSetVirtualButton(stick,10,0)
 previous_focus = launcher.window.get_focus()
+visible_rail = [name for name, button in launcher.nav.items() if button.get_visible()]
+sdl.SDL_JoystickSetVirtualButton(stick,10,1)
+settle(lambda: launcher.menu_page is not None and launcher.menu_page[0] == 'graphics',
+       'second pad could not open graphics in the popup via the GTK timer')
+assert launcher.stack.get_visible_child_name() == 'home'
+assert [name for name, button in launcher.nav.items() if button.get_visible()] == visible_rail
+sdl.SDL_JoystickSetVirtualButton(stick,10,0)
+assert sdl.SDL_JoystickSetVirtualButton(stick,1,1) == 0
+settle(lambda: not launcher.menu_open, 'B did not close the popup via the GTK timer')
+assert launcher.window.get_focus() == previous_focus
+assert sdl.SDL_JoystickSetVirtualButton(stick,1,0) == 0
 assert sdl.SDL_JoystickSetVirtualButton(stick,4,1) == 0
 settle(lambda: launcher.menu_open and launcher.menu_revealer.get_child_revealed(),
        'Select did not open the menu via the GTK timer')
-assert launcher.window.get_focus() == launcher.menu_buttons['graphics']
+assert launcher.window.get_focus() == launcher.menu_buttons['home']
 assert sdl.SDL_JoystickSetVirtualButton(stick,4,0) == 0
 assert sdl.SDL_JoystickSetVirtualButton(stick,1,1) == 0
 settle(lambda: not launcher.menu_open and not launcher.menu_revealer.get_child_revealed(),
        'B did not close the menu via the GTK timer')
-assert launcher.window.get_focus() == previous_focus and launcher.stack.get_visible_child_name() == 'graphics'
+assert launcher.window.get_focus() == previous_focus and launcher.stack.get_visible_child_name() == 'home'
 assert sdl.SDL_JoystickSetVirtualButton(stick,1,0) == 0
 GLib.source_remove(launcher.gamepad_timer)
 sdl.SDL_JoystickClose(first_stick)
@@ -313,18 +321,17 @@ launcher.gamepad_action(launcher.window, 'back')
 assert not launcher.more_open and launcher.stack.get_visible_child_name() == 'home'
 assert launcher.window.get_focus() == launcher.more_button
 launcher.gamepad_action(launcher.window,'next')
-assert launcher.stack.get_visible_child_name()=='graphics'
+assert launcher.menu_page[0] == 'graphics' and launcher.stack.get_visible_child_name() == 'home'
 launcher.fullscreen.grab_focus();launcher.fullscreen.set_active(0)
 launcher.gamepad_action(launcher.window,'right');assert launcher.fullscreen.get_active()==1
 launcher.gamepad_action(launcher.window,'left');assert launcher.fullscreen.get_active()==0
-page = launcher.stack.get_visible_child()
+page = launcher.menu_page[1]
 scroll_probe = Gtk.Button(label='Off-screen controller test')
 scroll_probe.set_margin_top(950)
 page.pack_end(scroll_probe, False, False, 0)
 scroll_probe.show()
-adjustment = launcher.page_scroller.get_vadjustment()
-settle(lambda: not launcher.stack.get_transition_running()
-       and adjustment.get_upper() > adjustment.get_page_size() + 500
+adjustment = launcher.menu_page_scroll.get_vadjustment()
+settle(lambda: adjustment.get_upper() > adjustment.get_page_size() + 500
        and scroll_probe.get_allocated_height() > 1, 'graphics overflow fixture did not settle')
 adjustment.set_value(0)
 for _ in range(30):
@@ -332,23 +339,26 @@ for _ in range(30):
         break
     launcher.gamepad_action(launcher.window,'down')
 assert launcher.window.get_focus() == scroll_probe, launcher.window.get_focus()
-viewport = launcher.page_scroller.get_child()
+viewport = launcher.menu_page_scroll.get_child()
 visible = scroll_probe.translate_coordinates(viewport, 0, 0)
 assert adjustment.get_value() > 0 and visible is not None
 assert 0 <= visible[1] <= viewport.get_allocated_height() - scroll_probe.get_allocated_height(), visible
 page.remove(scroll_probe)
 launcher.gamepad_action(launcher.window, 'next')
-assert launcher.stack.get_visible_child_name() == 'textures'
-settle(lambda: not launcher.stack.get_transition_running(), 'textures layout did not settle')
-assert launcher.window.get_focus().is_ancestor(launcher.texture_panel)
+assert launcher.menu_page[0] == 'textures'
+assert launcher.window.get_focus() == launcher.menu_tab_buttons['textures']
 launcher.texture_export.grab_focus()
 export_before = launcher.texture_export.get_active()
 launcher.gamepad_action(launcher.window, 'confirm')
 assert launcher.texture_mods.preferences()[1] == (not export_before)
 launcher.gamepad_action(launcher.window, 'confirm')
 assert launcher.texture_mods.preferences()[1] == export_before
-launcher.gamepad_action(launcher.window,'next');assert launcher.stack.get_visible_child_name()=='controls'
-launcher.gamepad_action(launcher.window,'back');assert launcher.stack.get_visible_child_name()=='home'
+launcher.gamepad_action(launcher.window,'next');assert launcher.menu_page[0] == 'controls'
+launcher.gamepad_action(launcher.window,'next');assert launcher.menu_page[0] == 'settings'
+launcher.gamepad_action(launcher.window,'previous');assert launcher.menu_page[0] == 'controls'
+launcher.gamepad_action(launcher.window,'back')
+assert not launcher.menu_open and launcher.stack.get_visible_child_name() == 'home'
+assert launcher.window.get_focus() == launcher.more_button
 called=[];launcher.play_button.set_sensitive(True)
 class FakeGame:
     def poll(self): return None
