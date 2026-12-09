@@ -81,6 +81,7 @@ PAGES = (
     ("settings", "Configurações", "⚙"),
     ("about", "Sobre o port", "i"),
 )
+SETTINGS_PAGES = ("settings", "graphics", "textures", "controls")
 
 
 def label(text, *names, wrap=False):
@@ -163,6 +164,7 @@ class Launcher:
         self.menu_open = False
         self.menu_restore_focus = None
         self.menu_page = None
+        self.menu_page_origin = None
         self.menu_page_direct = False
         self.more_open = False
         self.more_restore_focus = None
@@ -411,6 +413,14 @@ class Launcher:
         self.menu_page_back = style(FocusButton(label=tr("Voltar")), "secondary")
         self.menu_page_back.connect("clicked", lambda *_: self.close_menu_page())
         heading.pack_start(self.menu_page_back, False, False, 0)
+        self.menu_tabs = box(Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.menu_tab_buttons = {}
+        for page in SETTINGS_PAGES:
+            button = style(FocusButton(label=self.menu_buttons[page].get_label()), "secondary")
+            button.connect("clicked", lambda _, name=page: self.menu_navigate(name))
+            self.menu_tabs.pack_start(button, True, True, 0)
+            self.menu_tab_buttons[page] = button
+        heading.pack_start(self.menu_tabs, True, True, 16)
         heading.pack_start(self.menu_page_title, True, True, 0)
         content.pack_start(heading, False, False, 0)
         self.menu_page_scroll = Gtk.ScrolledWindow()
@@ -470,6 +480,14 @@ class Launcher:
             self.navigate(page)
             self.focus_gamepad_page()
             return
+        switching = self.menu_page is not None
+        if switching:
+            if page == self.menu_page[0]:
+                controller_focus.grab(self.menu_tab_buttons[page])
+                return
+            self.restore_menu_page()
+        else:
+            self.menu_page_origin = self.menu_buttons[page]
         if page == "graphics":
             self.refresh_graphics()
         if page == "achievements":
@@ -483,6 +501,10 @@ class Launcher:
             self.connect_feedback(widget)
             widget.show_all()
         self.menu_page = page, widget, holder
+        self.menu_tabs.set_visible(page in SETTINGS_PAGES)
+        for name, button in self.menu_tab_buttons.items():
+            context = button.get_style_context()
+            (context.add_class if name == page else context.remove_class)("active")
         self.menu_page_title.set_visible(page == "saves")
         self.menu_page_title.set_text(self.menu_buttons[page].get_label())
         # Reset the inherited insensitive state from the dimmed main content
@@ -495,7 +517,7 @@ class Launcher:
         adjustment = self.menu_page_scroll.get_vadjustment()
         adjustment.set_value(adjustment.get_lower())
         self.window.set_focus_visible(True)
-        controller_focus.grab(self.menu_page_back)
+        controller_focus.grab(self.menu_tab_buttons[page] if switching else self.menu_page_back)
         self.feedback.play("confirm")
 
     def open_rail_page(self, button, page):
@@ -508,25 +530,29 @@ class Launcher:
         self.content_root.set_sensitive(False)
         self.menu_navigate(page)
 
+    def restore_menu_page(self):
+        _, widget, holder = self.menu_page
+        self.menu_page = None
+        self.menu_page_body.remove(widget)
+        if holder is not None:
+            holder.pack_start(widget, True, True, 0)
+        else:
+            widget.destroy()
+
     def close_menu_page(self, *, restore_focus=True):
         if self.menu_page is None:
             return False
         if restore_focus and self.menu_page_direct:
             self.set_menu_open(False)
             return True
-        page, widget, holder = self.menu_page
-        self.menu_page = None
         self.menu_page_direct = False
         self.menu_popup.hide()
-        self.menu_page_body.remove(widget)
-        if holder is not None:
-            holder.pack_start(widget, True, True, 0)
-        else:
-            widget.destroy()
+        self.restore_menu_page()
         self.menu_revealer.set_sensitive(True)
         if restore_focus:
-            controller_focus.grab(self.menu_buttons[page])
+            controller_focus.grab(self.menu_page_origin)
             self.feedback.play("back")
+        self.menu_page_origin = None
         return True
 
     def toggle_presentation(self, *_):
@@ -638,19 +664,21 @@ class Launcher:
             if action == "back":
                 if not self.close_menu_page():
                     self.set_menu_open(False)
+            elif action in ("previous", "next"):
+                if self.menu_page is not None and self.menu_page[0] in SETTINGS_PAGES:
+                    index = SETTINGS_PAGES.index(self.menu_page[0])
+                    step = 1 if action == "next" else -1
+                    self.menu_navigate(SETTINGS_PAGES[(index + step) % len(SETTINGS_PAGES)])
             else:
                 scope = self.menu_popup if self.menu_page is not None else self.menu_panel
                 if focus is not None and focus.is_ancestor(scope):
                     if action == "confirm":
                         self.confirm_gamepad_focus(target, focus)
                     elif action in ("up", "down", "left", "right"):
-                        controller_focus.move(target, focus, action, scope=scope)
+                        self.move_gamepad_focus(target, focus, action, scope=scope)
             return
         if is_main and action in ("previous", "next"):
-            pages = list(self.nav)
-            index = pages.index(self.stack.get_visible_child_name())
-            self.navigate(pages[(index + (1 if action == "next" else -1)) % len(pages)])
-            self.focus_gamepad_page()
+            self.open_rail_page(focus, "graphics" if action == "next" else "controls")
         elif action == "back":
             if is_main:
                 page = self.stack.get_visible_child_name()
@@ -718,7 +746,7 @@ class Launcher:
         elif focus.activate():
             self.feedback.play("confirm")
 
-    def move_gamepad_focus(self, target, focus, action):
+    def move_gamepad_focus(self, target, focus, action, *, scope=None):
         if isinstance(focus, Gtk.ComboBox) and action in ("left", "right"):
             current = focus.get_active()
             index = current + (1 if action == "right" else -1)
@@ -739,9 +767,9 @@ class Launcher:
             if str(focus.get_cursor()[index]) != str(previous):
                 self.feedback.play("focus")
         else:
-            self.move_gamepad_widget(target, focus, action)
+            self.move_gamepad_widget(target, focus, action, scope=scope)
 
-    def move_gamepad_widget(self, target, focus, action):
+    def move_gamepad_widget(self, target, focus, action, *, scope=None):
         viewport = focus.get_ancestor(Gtk.Viewport)
         vertical = action in ("up", "down")
         if vertical and viewport is not None:
@@ -755,7 +783,7 @@ class Launcher:
             adjustment.set_value(previous + (delta if action == "down" else -delta))
             if adjustment.get_value() != previous:
                 return
-        controller_focus.move(target, focus, action)
+        controller_focus.move(target, focus, action, scope=scope)
 
     def choose_combo_option(self, target, combo):
         model = combo.get_model()
@@ -1672,7 +1700,7 @@ class Launcher:
                 adjustment = scroll.get_vadjustment()
                 adjustment.set_value(adjustment.get_lower())
         for key, button in self.nav.items():
-            button.set_visible(not at_home or key in ("achievements", "settings", "about"))
+            button.set_visible(key in ("achievements", "settings", "about"))
             context = button.get_style_context()
             (context.add_class if key == name else context.remove_class)("active")
 

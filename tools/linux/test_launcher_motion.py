@@ -206,6 +206,9 @@ def probe(out):
         assert app.aspect.is_ancestor(app.menu_popup)
         assert window.get_focus() == app.menu_page_back
         assert not set(app.menu_buttons.values()).intersection(controller_focus.focusables(window))
+        assert key(window, Gdk.KEY_Page_Down)
+        assert app.menu_page[0] == 'textures'
+        assert window.get_focus() == app.menu_tab_buttons['textures']
         app.gamepad_action(window, 'back')
         assert app.menu_open and not app.menu_popup.get_mapped()
         assert window.get_focus() == app.menu_buttons['graphics']
@@ -286,6 +289,17 @@ def probe(out):
         assert [name for name, button in app.nav.items() if button.get_visible()] == visible_rail
         assert set(Gtk.Window.list_toplevels()) == toplevels
         assert window.get_size() == launcher_size
+        assert tuple(app.menu_tab_buttons) == ('settings', 'graphics', 'textures', 'controls')
+        assert all(button.get_mapped() for button in app.menu_tab_buttons.values())
+        click(window, app.menu_tab_buttons['graphics'])
+        assert app.menu_page[0] == 'graphics' and app.aspect.is_ancestor(app.menu_popup)
+        assert key(window, Gdk.KEY_Page_Down)
+        assert app.menu_page[0] == 'textures' and app.texture_panel.is_ancestor(app.menu_popup)
+        assert key(window, Gdk.KEY_Page_Down)
+        assert app.menu_page[0] == 'controls' and app.controller_detection.is_ancestor(app.menu_popup)
+        assert key(window, Gdk.KEY_Page_Down)
+        assert app.menu_page[0] == 'settings' and app.health_choice.is_ancestor(app.menu_popup)
+        assert [name for name, button in app.nav.items() if button.get_visible()] == visible_rail
         assert key(window, Gdk.KEY_Escape)
         assert not app.menu_open and window.get_focus() == app.nav['settings']
 
