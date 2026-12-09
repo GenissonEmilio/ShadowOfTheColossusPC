@@ -34,7 +34,7 @@
     {
       "id": "graphics_api",
       "label": "Graphics API",
-      "help": "Automatic uses OpenGL. Changes apply on the next launch. The game uses OpenGL if Vulkan cannot start.",
+      "help": "Automatic uses OpenGL. Vulkan requires the USA edition in windowed mode and a compatible driver. The game uses OpenGL if Vulkan cannot start. Changes apply on the next launch.",
       "in": "launcher",
       "defaults": { "graphics_api": "\"auto\"" },
       "choices": [

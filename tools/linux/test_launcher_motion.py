@@ -201,10 +201,15 @@ def probe(out):
         settle(app.menu_revealer.get_child_revealed, 'Side menu did not reopen')
         assert key(window, Gdk.KEY_Down)
         assert key(window, Gdk.KEY_Return), 'The launcher did not handle Enter in the menu'
-        settle(lambda: not app.menu_open and app.stack.get_visible_child_name() == 'graphics',
-               'Enter did not open the selected page and dismiss the menu')
-        assert window.get_focus() not in app.menu_buttons.values(), 'Focus remained on a hidden menu item'
-        assert key(window, Gdk.KEY_Escape), 'The launcher did not handle Escape on the graphics page'
+        assert app.menu_open and app.menu_popup.get_mapped()
+        assert app.menu_page[0] == 'graphics'
+        assert app.aspect.is_ancestor(app.menu_popup)
+        assert window.get_focus() == app.menu_page_back
+        assert not set(app.menu_buttons.values()).intersection(controller_focus.focusables(window))
+        app.gamepad_action(window, 'back')
+        assert app.menu_open and not app.menu_popup.get_mapped()
+        assert window.get_focus() == app.menu_buttons['graphics']
+        assert key(window, Gdk.KEY_Escape), 'The launcher did not handle Escape after returning to the menu'
         assert app.stack.get_visible_child_name() == 'home'
         assert app.gamepad_hint.get_text(), 'The launcher did not show input hints'
 
@@ -234,6 +239,27 @@ def probe(out):
         assert key(window, Gdk.KEY_Escape)
         assert not app.more_popup.get_mapped() and window.get_focus() == app.more_button
         click(window, app.more_button)
+        toplevels = set(Gtk.Window.list_toplevels())
+        launcher_size = window.get_size()
+        more = app.more_options
+        controller_focus.grab(more.saves_button)
+        settled_allocation(more.saves_button)
+        click(window, more.saves_button)
+        assert more.saves_panel.is_ancestor(more.page)
+        settled_allocation(more.saves_panel)
+        assert app.more_open and app.more_popup.get_mapped()
+        assert set(Gtk.Window.list_toplevels()) == toplevels, 'My saves opened a separate window'
+        assert window.get_size() == launcher_size, 'My saves changed the launcher size'
+        assert window.get_focus() == more.back_button
+        assert not app.content_root.is_sensitive()
+        assert key(window, Gdk.KEY_Escape)
+        assert app.more_open and more.views.get_visible_child() == more.actions
+        assert window.get_focus() == more.saves_button
+        assert key(window, Gdk.KEY_Return)
+        settled_allocation(more.back_button)
+        click(window, more.back_button)
+        assert app.more_open and more.views.get_visible_child() == more.actions
+        assert window.get_focus() == more.saves_button
         settled_allocation(app.more_options.close_button)
         click(window, app.more_options.close_button)
         settle(lambda: not app.more_popup.get_mapped(), 'Closed pop-up is still mapped')
@@ -243,12 +269,38 @@ def probe(out):
         # toggles below a scroll boundary. Verify the resulting game process
         # environment rather than only the selected widgets.
         settled_allocation(app.nav['settings'])
+        visible_rail = [name for name, button in app.nav.items() if button.get_visible()]
+        toplevels = set(Gtk.Window.list_toplevels())
+        launcher_size = window.get_size()
         click(window, app.nav['settings'])
+        settled_allocation(app.menu_page_scroll)
+        assert app.stack.get_visible_child_name() == 'home'
+        assert app.menu_page[0] == 'settings'
+        assert app.health_choice.is_ancestor(app.menu_popup)
+        assert not app.menu_revealer.get_mapped()
+        assert window.get_focus() == app.menu_page_back
+        assert key(window, Gdk.KEY_ISO_Left_Tab, Gdk.ModifierType.SHIFT_MASK)
+        assert controller_focus.focus_widget(window) == list(controller_focus.focusables(app.menu_popup))[-1]
+        assert key(window, Gdk.KEY_Tab)
+        assert window.get_focus() == app.menu_page_back
+        assert [name for name, button in app.nav.items() if button.get_visible()] == visible_rail
+        assert set(Gtk.Window.list_toplevels()) == toplevels
+        assert window.get_size() == launcher_size
+        assert key(window, Gdk.KEY_Escape)
+        assert not app.menu_open and window.get_focus() == app.nav['settings']
+
+        # More Options still opens over pages reached through the tab shortcuts.
+        app.navigate('settings')
         settled_allocation(app.more_button)
         click(window, app.more_button)
         assert app.more_open and app.stack.get_visible_child_name() == 'settings'
         assert key(window, Gdk.KEY_Escape)
         assert app.stack.get_visible_child_name() == 'settings'
+        assert key(window, Gdk.KEY_F1)
+        assert key(window, Gdk.KEY_Return)
+        assert app.menu_page[0] == 'settings'
+        assert app.stack.get_visible_child_name() == 'settings'
+        settled_allocation(app.menu_page_scroll)
         assert app.preferences['button_prompts'] == 'auto'
         app.last_input_style = 'xbox'
         assert 'LB/RB' in app.controller_hint_text()
@@ -270,7 +322,7 @@ def probe(out):
         controller_focus.grab(app.grip_choice)
         settled_allocation(app.grip_choice)
         click(window, app.grip_choice)
-        apply = next(w for w in controller_focus.focusables(app.stack.get_visible_child())
+        apply = next(w for w in controller_focus.focusables(app.menu_page_body)
                      if isinstance(w, Gtk.Button) and w.get_label() == 'Apply')
         controller_focus.grab(apply)
         settled_allocation(apply)

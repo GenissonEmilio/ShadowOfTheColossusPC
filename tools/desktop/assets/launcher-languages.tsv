@@ -151,6 +151,7 @@ O jogo encerrou com um erro.	The game exited with an error.	El juego se cerró c
 O jogo foi encerrado	The game closed	El juego se cerró	ゲームが終了しました
 Código de saída {code}.\n\nDetalhes em {path}	Exit code {code}.\n\nDetails in {path}	Código de salida {code}.\n\nDetalles en {path}	終了コード {code}。\n\n詳細: {path}
 Meus saves	My saves	Mis partidas	セーブデータ
+Voltar	Back	Volver	戻る
 Fechar	Close	Cerrar	閉じる
 Leve sua aventura para outro PC	Move your save to another PC	Lleva tu partida a otro PC	別の PC にセーブデータを移す
 Importe seu cartão ou exporte uma cópia para usar em outro computador.\nDepois, escolha Carregar jogo no menu do próprio jogo.	Import your memory card or export a copy for another computer.\nThen choose Load Game from the game's menu.	Importa tu tarjeta de memoria o exporta una copia para otro equipo.\nDespués, elige Cargar partida en el menú del juego.	メモリーカードを読み込むか、別の PC 用にコピーを書き出します。\nその後、ゲームのメニューで「ロード」を選択します。
@@ -312,7 +313,7 @@ Widescreen 16:9 · indisponível no PAL	Widescreen 16:9 · unavailable in PAL	Pa
 Renderizador PAL	PAL renderer	Renderizador PAL	PAL レンダラー
 API gráfica	Graphics API	API gráfica	グラフィックス API
 Vulkan · experimental	Vulkan · experimental	Vulkan · experimental	Vulkan · 試験的
-Automático usa OpenGL. A API é aplicada ao iniciar o jogo.	Automatic uses OpenGL. Changes apply on the next game launch.	Automático usa OpenGL. Los cambios se aplican al volver a iniciar el juego.	「自動」では OpenGL を使用します。変更は次回ゲーム起動時に適用されます。
+Automático usa OpenGL. Vulkan requer a edição USA em janela e um driver compatível. Se Vulkan não puder iniciar, o jogo usa OpenGL.	Automatic uses OpenGL. Vulkan requires the USA edition in windowed mode and a compatible driver. The game uses OpenGL if Vulkan cannot start.	Automático usa OpenGL. Vulkan requiere la edición USA en modo ventana y un controlador compatible. Si Vulkan no puede iniciarse, el juego usa OpenGL.	「自動」では OpenGL を使用します。Vulkan には USA 版のウィンドウモードと対応ドライバーが必要です。Vulkan で起動できない場合は OpenGL を使用します。
 Vulkan indisponível nesta sessão. O jogo iniciou com OpenGL.	Vulkan was unavailable for this session. The game started with OpenGL.	Vulkan no estaba disponible para esta sesión. El juego se inició con OpenGL.	このセッションでは Vulkan を使用できなかったため、ゲームを OpenGL で起動しました。
 GS · compatibilidade	GS · compatibility	GS · compatibilidad	GS · 互換モード
 Nativo · experimental	Native · experimental	Nativo · experimental	ネイティブ · 試験版

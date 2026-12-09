@@ -1070,6 +1070,31 @@ namespace sotc_native
     // texTransResolve builds TEST_1/2 from the selected NTO2 +0x80..8c.
     // With AFAIL FB_ONLY, DATE off, and Z GEQUAL, an alpha comparison of
     // NEVER disables depth writes and GEQUAL makes them conditional.
+    void textureAlphaTest(uint32_t nto2, native_renderer::DrawState &state)
+    {
+        const uint32_t atst = word(nto2 + 0x80u), reference = word(nto2 + 0x84u);
+        const uint32_t afail = word(nto2 + 0x88u), forceAlways = word(nto2 + 0x8Cu);
+        // Requiring the complete raw fields also excludes malformed values
+        // that would leak bits into DATE/DATM or neighboring TEST fields.
+        if (reference > 255u || afail != 1u || forceAlways != 0u)
+            return;
+        if (atst == 0u)
+        {
+            // The FB_ONLY colour path also preserves fragments below the
+            // legacy alpha cutoff. With Z masked, AREF is unused.
+            state.framebufferOnlyAlphaFail = true;
+            state.noDepthWrite = true;
+            return;
+        }
+        // The SCUS opening sky and boss clouds use EQUAL 255. The GS
+        // clamps source alpha to a byte, so only 255 also passes GEQUAL 255.
+        const bool equalMax = !g_palNativeCompare && atst == 4u && reference == 255u;
+        if (atst != 5u && !equalMax)
+            return;
+        state.framebufferOnlyAlphaFail = true;
+        state.alphaReference = static_cast<uint8_t>(reference);
+    }
+
     void surfaceAlphaTest(uint32_t header, uint32_t surface, native_renderer::DrawState &state, uint32_t field = 0x2Cu)
     {
         state.framebufferOnlyAlphaFail = false;
@@ -1098,29 +1123,8 @@ namespace sotc_native
         if (!range(object, 0x24u))
             return;
         const uint32_t nto2 = word(object + 0x20u);
-        if (!range(nto2, 0x90u) || word(nto2) != 0x324F544Eu)
-            return;
-        const uint32_t atst = word(nto2 + 0x80u), reference = word(nto2 + 0x84u);
-        const uint32_t afail = word(nto2 + 0x88u), forceAlways = word(nto2 + 0x8Cu);
-        // Requiring the complete raw fields also excludes malformed values
-        // that would leak bits into DATE/DATM or neighboring TEST fields.
-        if (reference > 255u || afail != 1u || forceAlways != 0u)
-            return;
-        if (atst == 0u)
-        {
-            // The FB_ONLY colour path also preserves fragments below the
-            // legacy alpha cutoff. With Z masked, AREF is unused.
-            state.framebufferOnlyAlphaFail = true;
-            state.noDepthWrite = true;
-            return;
-        }
-        // The SCUS opening sky and boss clouds use EQUAL 255. The GS
-        // clamps source alpha to a byte, so only 255 also passes GEQUAL 255.
-        const bool equalMax = !g_palNativeCompare && atst == 4u && reference == 255u;
-        if (atst != 5u && !equalMax)
-            return;
-        state.framebufferOnlyAlphaFail = true;
-        state.alphaReference = static_cast<uint8_t>(reference);
+        if (range(nto2, 0x90u) && word(nto2) == 0x324F544Eu)
+            textureAlphaTest(nto2, state);
     }
 
     // modelGetDlLayer (0x1096a80): the display list layer of a surface; the
@@ -3377,33 +3381,60 @@ namespace sotc_native
     float g_viewLights[32];
     bool g_haveViewLights = false;
     constexpr uint32_t kMeshDisp = 0x0109AB80u, kPalMeshDisp = 0x01095FD8u;
+    constexpr uint32_t kMeshSetSurface = 0x01099768u, kMeshSetSurfaceReturn = 0x0113822Cu;
+    constexpr uint32_t kClothMeshReturn = 0x01138274u;
     constexpr uint32_t kPalMeshSetSurface = 0x01094B88u, kPalMeshSetSurfaceReturn = 0x01135884u;
     constexpr uint32_t kPalClothMeshReturn = 0x011358CCu, kPalTendrilMeshReturn = 0x01393514u;
     PS2Runtime::RecompiledFunction g_meshDisp = nullptr;
-    PS2Runtime::RecompiledFunction g_palMeshSetSurface = nullptr;
+    PS2Runtime::RecompiledFunction g_meshSetSurface = nullptr;
 
-    struct PalMeshMaterial
+    struct MeshMaterial
     {
         uint32_t header = 0, surface = 0;
         uint64_t frame = ~0ull;
-    } g_palMeshMaterial;
+    } g_meshMaterial;
 
-    void palMeshSetSurfaceHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    void meshSetSurfaceHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         // The cloth caller selects its model material just before meshDisp.
         // Capture the arguments even if modelSetSurface already cached the
         // selection and does not call texTransRequest again.
-        if (ctx->pc == kPalMeshSetSurface && GPR_U32(ctx, 31) == kPalMeshSetSurfaceReturn)
+        const uint32_t entry = g_palNativePreview ? kPalMeshSetSurface : kMeshSetSurface;
+        const uint32_t caller = g_palNativePreview ? kPalMeshSetSurfaceReturn : kMeshSetSurfaceReturn;
+        if (ctx->pc == entry && GPR_U32(ctx, 31) == caller)
         {
             syncFrame(rdram, runtime);
-            g_palMeshMaterial = {GPR_U32(ctx, 4), GPR_U32(ctx, 5), g_frame};
+            g_meshMaterial = {GPR_U32(ctx, 4), GPR_U32(ctx, 5), g_frame};
         }
-        g_palMeshSetSurface(rdram, ctx, runtime);
+        g_meshSetSurface(rdram, ctx, runtime);
     }
 
-    bool applyPalMeshMaterial(native_renderer::DrawState &state, bool textured)
+    uint32_t horseManeTexture(uint32_t model, uint32_t surface, uint32_t material)
     {
-        const uint32_t model = g_palMeshMaterial.header, surface = g_palMeshMaterial.surface;
+        // USA mane grids on surfaces 3 and 4 still set GIF TME with
+        // texture mode zero. They share Agro's hair atlas with the tail.
+        // The last global transfer can belong to another layer (bird feathers).
+        if ((surface != 3u && surface != 4u) || word(material + 0x18u) != 0x2000009Du)
+            return 0;
+        constexpr uint32_t hairIndex = 7u;
+        const uint32_t table = word(model + 0x40u);
+        if (word(model + 0x44u) <= hairIndex || !palComparisonSpan(table, (hairIndex + 1u) * 0x20u))
+            return 0;
+        const uint32_t object = word(table + hairIndex * 0x20u + 0x10u);
+        if (!palComparisonSpan(object, 0x24u))
+            return 0;
+        const uint32_t nto2 = word(object + 0x20u);
+        const uint32_t physical = nto2 & 0x1FFFFFFFu;
+        constexpr char name[] = "horse_hair_mip";
+        if (!palComparisonSpan(nto2, 0x90u) || physical < 0x1Eu || word(nto2) != 0x324F544Eu ||
+            std::memcmp(g_ram + physical - 0x1Eu, name, sizeof(name)) != 0)
+            return 0;
+        return nto2;
+    }
+
+    bool applyMeshMaterial(native_renderer::DrawState &state, bool textured)
+    {
+        const uint32_t model = g_meshMaterial.header, surface = g_meshMaterial.surface;
         if (!palComparisonSpan(model, 0x64u) || surface >= word(model + 0x54u))
             return false;
         const uint32_t base = word(model + 0x50u);
@@ -3411,11 +3442,23 @@ namespace sotc_native
         if (offset >= PS2_RAM_SIZE || !palComparisonSpan(base, static_cast<uint32_t>(offset) + 0x120u))
             return false;
         const uint32_t material = base + static_cast<uint32_t>(offset);
+        const uint32_t mode = word(material + 0x1Cu);
+        uint32_t mane = 0;
+        if (textured && mode != 1u && mode != 2u && !g_palNativePreview)
+        {
+            if (mode != 0u || !(mane = horseManeTexture(model, surface, material)))
+                return false;
+        }
         if (state.blend != native_renderer::Blend::Opaque)
             state.blend = surfaceBlend(material);
         state.clamp = surfaceClamp(material);
-        const uint32_t mode = word(material + 0x1Cu);
-        if (textured && (mode == 1u || mode == 2u))
+        if (mane)
+        {
+            state.texture = texture(mane);
+            if (state.texture)
+                textureAlphaTest(mane, state);
+        }
+        else if (textured && (mode == 1u || mode == 2u))
         {
             state.texture = surfaceTexture(model, surface);
             if (state.texture)
@@ -3534,17 +3577,18 @@ namespace sotc_native
         const float *camera = diff > scale * 1e-3f ? product : worldClip;
         native_renderer::DrawState state;
         state.order = layer;
-        if (g_palNativePreview)
+        const bool clothMaterial = caller == (g_palNativePreview ? kPalClothMeshReturn : kClothMeshReturn) &&
+                                   g_meshMaterial.frame == g_frame;
+        if (g_palNativePreview || clothMaterial)
         {
             const uint32_t prim = word(buffer + 0x24u) >> 15u; // PRIM in the GIFtag
             const bool textured = (prim & 0x10u) != 0u;
             if ((prim & 0x40u) == 0u)
                 state.blend = native_renderer::Blend::Opaque;
-            const bool material = caller == kPalClothMeshReturn && g_palMeshMaterial.frame == g_frame &&
-                                  applyPalMeshMaterial(state, textured);
+            const bool material = clothMaterial && applyMeshMaterial(state, textured);
             if (textured && !material)
                 state.texture = texture(header);
-            if (caller == kPalTendrilMeshReturn)
+            if (g_palNativePreview && caller == kPalTendrilMeshReturn)
             {
                 // The tendril caller emits TEST_1=0x51001: alpha NEVER with
                 // FB_ONLY on failure, and depth GEQUAL.
@@ -3555,8 +3599,9 @@ namespace sotc_native
         else
         {
             state.texture = texture(header);
-            state.fogged = layer == 2u || layer == 3u;
         }
+        if (!g_palNativePreview)
+            state.fogged = layer == 2u || layer == 3u;
         if (g_haveViewLights)
         {
             state.lit = true;
@@ -3566,16 +3611,18 @@ namespace sotc_native
         ++g_frameDraws;
     }
 
-    void installPalMeshHooks(PS2Runtime &runtime)
+    void installMeshHooks(PS2Runtime &runtime)
     {
-        if (!runtime.hasFunction(kPalMeshDisp))
+        const uint32_t meshDisp = g_palNativePreview ? kPalMeshDisp : kMeshDisp;
+        if (!runtime.hasFunction(meshDisp))
             return;
-        g_meshDisp = runtime.lookupFunction(kPalMeshDisp);
-        runtime.registerFunction(kPalMeshDisp, meshDispHook);
-        if (runtime.hasFunction(kPalMeshSetSurface))
+        g_meshDisp = runtime.lookupFunction(meshDisp);
+        runtime.registerFunction(meshDisp, meshDispHook);
+        const uint32_t setSurface = g_palNativePreview ? kPalMeshSetSurface : kMeshSetSurface;
+        if (runtime.hasFunction(setSurface))
         {
-            g_palMeshSetSurface = runtime.lookupFunction(kPalMeshSetSurface);
-            runtime.registerFunction(kPalMeshSetSurface, palMeshSetSurfaceHook);
+            g_meshSetSurface = runtime.lookupFunction(setSurface);
+            runtime.registerFunction(setSurface, meshSetSurfaceHook);
         }
     }
 
@@ -5229,6 +5276,7 @@ namespace sotc_native {
             ps2_stats::vif1Chains.store(s.counter);
             g_ram=runtime.memory().getRDRAM(); g_cameraContext=s.camera; g_frame=s.frame; g_frameDraws=s.frameDraws; g_modelDraws=s.modelDraws;
             g_skinnedDraws=s.skinnedDraws; g_bloomRan=s.bloom; g_requested=s.requested; g_haveViewLights=s.haveLights;
+            g_meshMaterial = {};
             std::memcpy(g_viewLights,s.lights,sizeof(g_viewLights)); g_ptclEnvState=s.particles; g_ptclBlend=s.blend; g_ptclClamp=s.clamp;
             g_fog=s.fog; g_layers.swap(s.layers); g_2d=std::move(s.assembler); g_volume.swap(s.volume);
             native_renderer::noteFrontendMemory(0);
@@ -5288,7 +5336,7 @@ bool installSotcPalNativePreview(PS2Runtime &runtime)
     samplePalViewport(runtime);
     g_palNativePreview = true;
     g_palPreviewFrameSubmitted = onSotcPalNativePreviewFrame;
-    installPalMeshHooks(runtime);
+    installMeshHooks(runtime);
     installPalFontHooks(runtime);
     installPalShadowHook(runtime);
     if (runtime.hasFunction(kPalSolarSprite))
@@ -5361,11 +5409,7 @@ void installSotcNative(PS2Runtime &runtime)
         g_screenBlur = runtime.lookupFunction(kScreenBlur);
         runtime.registerFunction(kScreenBlur, screenBlurHook);
     }
-    if (runtime.hasFunction(kMeshDisp))
-    {
-        g_meshDisp = runtime.lookupFunction(kMeshDisp);
-        runtime.registerFunction(kMeshDisp, meshDispHook);
-    }
+    installMeshHooks(runtime);
     if (runtime.hasFunction(kZFog))
     {
         g_zFog = runtime.lookupFunction(kZFog);

@@ -3,6 +3,7 @@ import threading
 
 from gi.repository import GLib, Gtk
 
+import controller_focus
 from language import PREFERENCES, translate as tr
 from model import atomic_json
 from motion import FocusButton
@@ -15,14 +16,25 @@ class MoreOptions:
         self.verification_disc = None
         self.page = box(spacing=9, classes=("more-options-page",))
         heading = box(Gtk.Orientation.HORIZONTAL, spacing=16, classes=("more-options-heading",))
-        heading.pack_start(label(tr("Mais opções"), "section-title"), True, True, 0)
+        self.title = label(tr("Mais opções"), "section-title")
+        heading.pack_start(self.title, True, True, 0)
+        self.back_button = style(FocusButton(label=tr("Voltar")), "secondary")
+        self.back_button.set_valign(Gtk.Align.CENTER)
+        self.back_button.set_no_show_all(True)
+        self.back_button.connect("clicked", lambda *_: self.close_saves())
+        heading.pack_start(self.back_button, False, False, 0)
         self.close_button = style(FocusButton(label=tr("Fechar")), "secondary")
         self.close_button.set_valign(Gtk.Align.CENTER)
         self.close_button.connect("clicked", lambda *_: launcher.set_more_options_open(False))
         heading.pack_start(self.close_button, False, False, 0)
         self.page.pack_start(heading, False, False, 0)
+        self.views = Gtk.Stack()
+        self.views.set_hhomogeneous(False)
+        self.views.set_vhomogeneous(False)
+        self.page.pack_start(self.views, False, False, 0)
         panel = self.actions = box(classes=("more-options-panel",))
-        self.page.pack_start(panel, False, False, 0)
+        self.views.add_named(panel, "actions")
+        self.saves_panel = None
         actions = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
 
         def add_row(icon, title, description, button):
@@ -74,9 +86,10 @@ class MoreOptions:
             add_row("≡", title, description, button)
             self.logs.append((path, button))
 
+        self.saves_button = action("Meus saves", self.open_saves)
         add_row("▣", "Cartão de memória",
                 "Importe seu cartão de PS2 ou exporte uma cópia.",
-                action("Meus saves", launcher.open_saves))
+                self.saves_button)
         self.reset_button = action("Restaurar padrão", self.reset_preferences)
         reset_info = add_row("↻", "Preferências da interface",
                              "Restaura os sons e o modo de exibição do launcher.",
@@ -85,6 +98,32 @@ class MoreOptions:
         self.reset_status.set_no_show_all(True)
         reset_info.pack_start(self.reset_status, False, False, 0)
         self.refresh()
+
+    def open_saves(self, *_):
+        if self.saves_panel is not None:
+            return
+        self.saves_panel = self.launcher.build_saves_panel(self.launcher.window)
+        self.launcher.connect_feedback(self.saves_panel)
+        self.views.add_named(self.saves_panel, "saves")
+        self.saves_panel.show_all()
+        self.views.set_visible_child(self.saves_panel)
+        self.title.set_text(tr("Meus saves"))
+        self.back_button.show()
+        adjustment = self.launcher.more_scroller.get_vadjustment()
+        adjustment.set_value(adjustment.get_lower())
+        controller_focus.grab(self.back_button)
+
+    def close_saves(self, *, restore_focus=True):
+        if self.saves_panel is None:
+            return False
+        self.views.set_visible_child(self.actions)
+        self.saves_panel.destroy()
+        self.saves_panel = None
+        self.back_button.hide()
+        self.title.set_text(tr("Mais opções"))
+        if restore_focus:
+            controller_focus.grab(self.saves_button)
+        return True
 
     def refresh(self):
         launcher = self.launcher
