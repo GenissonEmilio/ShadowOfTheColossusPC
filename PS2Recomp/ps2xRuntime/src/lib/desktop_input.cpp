@@ -1,4 +1,5 @@
 #include "runtime/desktop_input.h"
+#include "desktop_camera.h"
 #include <cstdlib>
 #include <optional>
 #include <string_view>
@@ -203,7 +204,7 @@ void poll(bool menuBlocked)
                 // Subpixel motion and the capture transition leave prompts alone.
                 desktopActivity |= delta.x * delta.x + delta.y * delta.y >= 4.0f;
             }
-            next.rx = axis(x); next.ry = axis(y);
+            next.rx = axis(cameraStickX(x)); next.ry = axis(y);
         }
         previous = current;
     }

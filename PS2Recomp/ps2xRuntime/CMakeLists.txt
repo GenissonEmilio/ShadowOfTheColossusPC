@@ -530,6 +530,13 @@ endif()
 
 if(WIN32)
     target_sources(ps2_runtime PRIVATE src/lib/ps2_thread_load_windows.cpp src/lib/ps2_runtime_state_windows.cpp)
+    # Run manually on a Windows desktop with a working OpenGL 3.3 driver.
+    add_executable(sotc-windows-desktop-fullscreen-test EXCLUDE_FROM_ALL
+        src/lib/desktop_video.cpp
+        ../../tests/native/windows_desktop_fullscreen.cpp)
+    target_include_directories(sotc-windows-desktop-fullscreen-test PRIVATE include
+        "${raylib_SOURCE_DIR}/src/external/glfw/include")
+    target_link_libraries(sotc-windows-desktop-fullscreen-test PRIVATE raylib user32)
     add_executable(sotc-thread-load-test EXCLUDE_FROM_ALL
         src/lib/ps2_thread_load_windows.cpp
         ../../tests/native/windows_thread_load.cpp)
