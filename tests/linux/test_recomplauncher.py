@@ -209,6 +209,25 @@ class RecompLauncherTests(unittest.TestCase):
                 self.assertIn(line + "\n", contents)
             self.assertEqual(game.read_bytes(), b"previously compiled fixture")
 
+    def test_burst_credit_defaults_only_for_native_guest_clock_streams(self):
+        credit = "PS2X_AUDIO_STREAM_BURST_CREDIT"
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {}, clear=True):
+            root = Path(folder)
+            library = Library(root / "data", root / "program")
+            usa = root / BOOT
+            self.assertNotIn(credit, library.game_environment())
+            self.assertNotIn(credit, library.game_environment(boot=root / PAL_BOOT))
+            self.assertEqual(library.game_environment(boot=usa)[credit], "1")
+            with patch.dict("os.environ", {credit: "0"}):
+                self.assertEqual(library.game_environment(boot=usa)[credit], "0")
+            for key in ("PS2X_AUDIO_STREAM_GUEST_CLOCK", "PS2X_NATIVE_SG2", "PS2X_AUDIO_PULL"):
+                with self.subTest(key=key), patch.dict("os.environ", {key: "0"}):
+                    self.assertNotIn(credit, library.game_environment(boot=usa))
+            with patch.dict("os.environ", {"PS2X_SPU2_WAV": "capture.wav"}):
+                self.assertNotIn(credit, library.game_environment(boot=usa))
+                with patch.dict("os.environ", {"PS2X_AUDIO_PULL": "1"}):
+                    self.assertEqual(library.game_environment(boot=usa)[credit], "1")
+
     def test_pal_and_usa_keep_distinct_cached_games(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
