@@ -129,6 +129,36 @@ class GraphicsTests(unittest.TestCase):
         self.assertNotIn("VK_LOADER_DRIVERS_SELECT", environment)
         probe.assert_called_once()
 
+    def test_summoning_profile_leaves_campaign_saves_separate(self):
+        boot = self.folder / "SCUS_974.72"
+        boot.touch()
+        self.library.state["disc"] = str(boot)
+        with patch.dict(os.environ, {"SOTC_FREE_ROAM_BOSS": "2"}, clear=True), \
+                patch.object(self.library, "prepare_game", return_value=self.folder / "game"), \
+                patch("gpu.prefer_discrete_gpu"), patch("model.subprocess.Popen") as launch:
+            self.library.launch(roam_boss=3)
+            preview_env = launch.call_args.kwargs["env"]
+            self.library.launch()
+            campaign_env = launch.call_args.kwargs["env"]
+        player = self.library.player_directory
+        profile = player / "free-roam" / "3"
+        self.assertEqual(preview_env["SOTC_FREE_ROAM_BOSS"], "3")
+        self.assertEqual(preview_env["PS2X_MEMCARD_DIR"], str(profile / "memcards"))
+        self.assertEqual(preview_env["PS2X_STATE_DIR"], str(profile / "savestates"))
+        self.assertNotIn("SOTC_FREE_ROAM_BOSS", campaign_env)
+        self.assertEqual(campaign_env["PS2X_MEMCARD_DIR"], str(player / "memcards"))
+        self.assertEqual(campaign_env["PS2X_STATE_DIR"], str(player / "savestates"))
+
+    def test_summoning_rejects_invalid_selection_and_pal_before_preparation(self):
+        boot = self.folder / "SCES_533.26"
+        boot.touch()
+        self.library.state["disc"] = str(boot)
+        with patch.object(self.library, "prepare_game") as prepare:
+            for selection in (0, 17, True, "3", 3):
+                with self.subTest(selection=selection), self.assertRaises(ValueError):
+                    self.library.launch(roam_boss=selection)
+            prepare.assert_not_called()
+
     def test_explicit_vulkan_launch_uses_tuned_defaults_and_keeps_overrides(self):
         disc = self.folder / "SCUS_974.72"
         disc.touch()

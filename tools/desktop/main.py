@@ -21,10 +21,11 @@ import argparse
 import ctypes
 import json
 import os
+import random
 import subprocess
 import threading
 
-from model import Library, SAVE_STATES_AVAILABLE, VERSION, assets_directory, atomic_json, program_directory
+from model import COLOSSI, Library, SAVE_STATES_AVAILABLE, VERSION, assets_directory, atomic_json, program_directory
 from graphics import (GRAPHICS_PROFILES, LEGACY_PROFILES, MENU_LANGUAGES, VULKAN_FALLBACK,
                       WINDOW_RESOLUTIONS, GameGraphics, Graphics)
 from gamepad import Gamepad
@@ -77,7 +78,8 @@ def style(widget, *names):
 
 PAGES = (
     ("home", "Início", "⌂"), ("graphics", "Gráficos", "▥"), ("textures", "Texturas", "▧"),
-    ("controls", "Controles", "⌘"), ("achievements", "Conquistas", "✦"),
+    ("controls", "Controles", "⌘"), ("summoning", "Invocação", "◈"),
+    ("achievements", "Conquistas", "✦"),
     ("settings", "Configurações", "⚙"),
     ("about", "Sobre o port", "i"),
 )
@@ -229,7 +231,8 @@ class Launcher:
         self.achievements = AchievementsPage(self.library, self.preferences["language"])
         pages = {
             "home": Gtk.Box(), "graphics": self.graphics_page(), "textures": self.textures_page(),
-            "controls": self.controls(), "achievements": self.achievements,
+            "controls": self.controls(), "summoning": self.summoning_page(),
+            "achievements": self.achievements,
             "settings": self.settings_page(), "about": style(self.about(), "about-page"),
         }
         for name, page in pages.items():
@@ -1700,7 +1703,7 @@ class Launcher:
                 adjustment = scroll.get_vadjustment()
                 adjustment.set_value(adjustment.get_lower())
         for key, button in self.nav.items():
-            button.set_visible(key in ("achievements", "settings", "about"))
+            button.set_visible(key in ("summoning", "achievements", "settings", "about"))
             context = button.get_style_context()
             (context.add_class if key == name else context.remove_class)("active")
 
@@ -1795,6 +1798,9 @@ class Launcher:
     def refresh_prepare_controls(self):
         idle = not (self.busy or self.process or self.controller_process)
         self.compile_button.set_sensitive(bool(self.library.disc) and idle)
+        can_summon = idle and bool(self.library.disc) and not self.library.is_pal
+        self.summoning_picker.set_sensitive(can_summon)
+        self.summoning_start.set_sensitive(can_summon)
         self.texture_panel.set_sensitive(idle)
         self.campaign_language_choice.set_sensitive(idle and bool(self.library.disc))
         assists_available = idle and bool(self.library.disc) and not self.library.is_pal
@@ -1879,7 +1885,33 @@ class Launcher:
             elif self.args.screenshot: GLib.timeout_add(500,self.capture_and_exit)
         return False
 
-    def play(self,*_):
+    def summoning_page(self):
+        page = box(spacing=12, classes=("panel", "graphics-panel"))
+        page.pack_start(label(tr("Invocação (prévia)"), "section-title"), False, False, 0)
+        page.pack_start(label(tr("Na edição americana, escolha o alvo inicial e selecione Novo Jogo. Você começa no santuário."), "muted", wrap=True),
+                        False, False, 0)
+        picker = self.summoning_picker = style(Gtk.ComboBoxText(), "graphics-select")
+        picker.append_text(tr("Sortear colosso"))
+        for name in COLOSSI:
+            picker.append_text(name)
+        picker.set_active(1)
+        page.pack_start(picker, False, False, 0)
+        page.pack_start(label(tr("A sessão tem cartão de memória próprio e não registra conquistas da campanha."), "small", wrap=True),
+                        False, False, 0)
+        self.summoning_start = style(FocusButton(label=tr("Abrir sessão")), "secondary")
+        self.summoning_start.set_halign(Gtk.Align.START)
+        self.summoning_start.connect("clicked", self.start_summoning)
+        page.pack_start(self.summoning_start, False, False, 0)
+        return page
+
+    def start_summoning(self, *_):
+        if not self.summoning_start.is_sensitive():
+            return
+        boss = self.summoning_picker.get_active() or random.randint(1, len(COLOSSI))
+        self.set_menu_open(False)
+        self.play(roam_boss=boss)
+
+    def play(self, *_, roam_boss=None):
         if self.busy or self.process or self.controller_process: return False
         self.gamepad.suspend()
         self.busy=True; self.play_button.set_sensitive(False); self.choose_button.set_sensitive(False)
@@ -1891,7 +1923,10 @@ class Launcher:
         self.display_panel.set_sensitive(False); self.video_panel.set_sensitive(False)
         def worker():
             try:
-                process=self.library.launch(self.args.test_game,lambda event: GLib.idle_add(self.update_prepare_progress, event))
+                options = {} if roam_boss is None else {"roam_boss": roam_boss}
+                process = self.library.launch(self.args.test_game,
+                                              lambda event: GLib.idle_add(self.update_prepare_progress, event),
+                                              **options)
                 GLib.idle_add(self.game_started,process,None)
             except Exception as exc:
                 GLib.idle_add(self.game_started,None,str(exc))

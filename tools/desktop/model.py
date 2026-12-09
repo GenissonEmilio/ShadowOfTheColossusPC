@@ -27,6 +27,8 @@ SAVE_STATES_AVAILABLE = WINDOWS or sys.platform.startswith("linux")
 SERIAL_BY_BOOT = {profile.boot: profile.serial for profile in PROFILES.values()}
 PAL_CAMPAIGN_LANGUAGES = {"en": "English", "fr": "Français", "de": "Deutsch",
                           "it": "Italiano", "es": "Español"}
+COLOSSI = ("Valus", "Quadratus", "Gaius", "Phaedra", "Avion", "Barba", "Hydrus", "Kuromori",
+           "Basaran", "Dirge", "Celosia", "Pelagia", "Phalanx", "Cenobia", "Argus", "Malus")
 
 
 def assets_directory():
@@ -364,7 +366,7 @@ class Library:
                      "GTK_EXE_PREFIX", "GDK_PIXBUF_MODULE_FILE", "GDK_PIXBUF_MODULEDIR", "GIO_EXTRA_MODULES",
                      "FONTCONFIG_FILE", "DOTNET_ROOT", "DOTNET_ROOT_X64",
                      "SOTC_CAMPAIGN_PT_BR_BOOT", "SOTC_CAMPAIGN_SYSTEM_PT",
-                     "SOTC_CAMPAIGN_PAL_LANGUAGE"):
+                     "SOTC_CAMPAIGN_PAL_LANGUAGE", "SOTC_FREE_ROAM_BOSS"):
             environment.pop(name, None)
         if original_ld:
             environment["LD_LIBRARY_PATH"] = original_ld
@@ -478,14 +480,24 @@ class Library:
         return Pipeline(self.program, self.directory, self.game_environment(boot=boot),
                         progress, boot_name=boot.name).prepare(boot.parent)
 
-    def launch(self, test=False, progress=lambda text: None, *, attached=False):
+    def launch(self, test=False, progress=lambda text: None, *, attached=False, roam_boss=None):
         boot = self.disc
+        if roam_boss is not None:
+            if type(roam_boss) is not int or not 1 <= roam_boss <= len(COLOSSI):
+                raise ValueError("Invalid free roam colossus")
+            if boot is None or boot.name != BOOT:
+                raise ValueError(tr("A prévia de invocação requer a edição americana (SCUS-97472)."))
         executable = self.prepare_game(progress)
         from graphics import Graphics
         graphics = Graphics(self)
         graphics.normalize_external_settings()
         graphics.save_display(*graphics.display())
         environment = self.game_environment(test)
+        if roam_boss is not None:
+            profile = self.player_directory / "free-roam" / str(roam_boss)
+            environment.update(SOTC_FREE_ROAM_BOSS=str(roam_boss),
+                               PS2X_MEMCARD_DIR=str(profile / "memcards"),
+                               PS2X_STATE_DIR=str(profile / "savestates"))
         selected_preferences = preferences(self.directory)
         if environment.get("SOTC_GRAPHICS_API") not in GRAPHICS_APIS:
             environment["SOTC_GRAPHICS_API"] = selected_preferences["graphics_api"]
@@ -542,6 +554,8 @@ class Library:
                   f"campaignLanguage={campaign_language} launcherLanguage={selected_preferences['language']} "
                   f"campaignChoice={campaign_choice} graphicsApiRequested={environment['SOTC_GRAPHICS_API']}",
                   file=output, flush=True)
+            if roam_boss is not None:
+                print(f"[launcher] mode=free-roam colossus={roam_boss}", file=output, flush=True)
             if boot.name == PAL_BOOT:
                 print(f"[launcher] pal_renderer={pal_renderer}", file=output, flush=True)
             if gpu_status:

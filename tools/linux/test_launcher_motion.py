@@ -347,6 +347,23 @@ def probe(out):
         assert not app.library.config.exists(), 'Preferences changed disc/progress state'
         (out / 'adaptive-preferences.json').write_text(json.dumps({'mouse_confirm': True, 'modes': 4,
              'health_and_grip_persisted': True, 'environment_verified': True}))
+
+        app.set_menu_open(False)
+        app.navigate('home')
+        settled_allocation(app.nav['summoning'])
+        click(window, app.nav['summoning'])
+        assert app.menu_page[0] == 'summoning'
+        assert app.summoning_picker.is_ancestor(app.menu_popup)
+        assert len(app.summoning_picker.get_model()) == 17
+        assert not app.menu_tabs.get_visible()
+        assert app.summoning_start.is_sensitive()
+        launches = []
+        app.play = lambda *, roam_boss: launches.append(roam_boss)
+        app.summoning_picker.set_active(3)
+        settled_allocation(app.summoning_start)
+        click(window, app.summoning_start)
+        assert launches == [3] and not app.menu_open
+        assert window.get_focus() == app.nav['summoning']
     finally:
         app.gamepad.suspend()
         app.window.destroy()
