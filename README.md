@@ -1,5 +1,7 @@
 # Shadow of the Colossus PC
 
+![Wander striking Valus in a looping pixel-art animation](docs/shadow-of-the-colossus-banner.gif)
+
 An independent PC port of the **North American SCUS-97472** and
 **European PAL SCES-53326** PS2 editions with a Linux and Windows launcher
 and a local recompiler. See the [PAL compatibility details](docs/PAL-SUPPORT.md).
