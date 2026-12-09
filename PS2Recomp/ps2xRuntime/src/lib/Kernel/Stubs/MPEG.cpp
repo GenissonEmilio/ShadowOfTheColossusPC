@@ -1401,8 +1401,8 @@ namespace ps2_stubs
 
         bool mpegDemuxBackpressured(const MpegPlaybackState &playback)
         {
-            // Let EOF finalization drain any tail that is already in the guest
-            // ring, otherwise bound decode lead to a handful of pictures.
+            // Pending CD EOF can still leave a full ring to decode. Keep the
+            // picture limit until demux consumes the last bytes and commits EOF.
             //
             // Important: do not park sceMpegDemuxPss/Ring here. Code Veronica
             // explicitly wakes its video thread before every demux call and that
@@ -1812,12 +1812,26 @@ namespace ps2_stubs
         }
     }
 
-    void notifyMpegCdStreamEof(PS2Runtime *runtime)
+    static void finishCdStreamFromNotification(PS2Runtime *runtime, bool waitForDemux)
     {
         std::vector<uint32_t> completedMpegIds;
         bool changed = false;
         {
             std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
+            if (waitForDemux)
+            {
+                if (g_mpeg_stub_state.currentCdStreamEofSeen)
+                {
+                    return;
+                }
+
+                if (g_mpeg_stub_state.cdStreamBytesDemuxed < g_mpeg_stub_state.cdStreamBytesProduced)
+                {
+                    g_mpeg_stub_state.cdStreamEofPending = true;
+                    return;
+                }
+            }
+
             finalizeCdStreamEofUnlocked(completedMpegIds, changed);
         }
 
@@ -1839,6 +1853,16 @@ namespace ps2_stubs
                 runtime->eeScheduler().completeExternalWait(kMpegPictureWaitType, mpegAddr, KE_OK);
             }
         }
+    }
+
+    void notifyMpegCdStreamExhausted(PS2Runtime *runtime)
+    {
+        finishCdStreamFromNotification(runtime, true);
+    }
+
+    void notifyMpegCdStreamEof(PS2Runtime *runtime)
+    {
+        finishCdStreamFromNotification(runtime, false);
     }
 
     void sceMpegFlush(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)

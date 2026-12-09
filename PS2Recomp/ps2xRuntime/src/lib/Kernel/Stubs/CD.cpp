@@ -763,13 +763,11 @@ namespace ps2_stubs
             for (;;)
             {
                 uint32_t remaining = state.requestedSectors - state.sectorsRead;
-                bool atEnd = false;
                 if (g_cdStreamingEndLbn != 0xFFFFFFFFu)
                 {
                     if (g_cdStreamingLbn >= g_cdStreamingEndLbn)
                     {
                         remaining = 0u;
-                        atEnd = true;
                     }
                     else
                     {
@@ -777,16 +775,15 @@ namespace ps2_stubs
                         if (remaining > streamRemaining)
                         {
                             remaining = streamRemaining;
-                            atEnd = true;
                         }
                     }
                 }
 
                 if (remaining == 0u)
                 {
-                    if (atEnd || (g_cdStreamingEndLbn != 0xFFFFFFFFu && g_cdStreamingLbn >= g_cdStreamingEndLbn))
+                    if (g_cdStreamingEndLbn != 0xFFFFFFFFu && g_cdStreamingLbn >= g_cdStreamingEndLbn)
                     {
-                        notifyMpegCdStreamEof(runtime);
+                        notifyMpegCdStreamExhausted(runtime);
                     }
                     finishCdStRead(rdram, ctx, state, 0);
                     return;
@@ -927,7 +924,7 @@ namespace ps2_stubs
         {
             if (g_cdStreamingEndLbn != 0xFFFFFFFFu && g_cdStreamingLbn >= g_cdStreamingEndLbn)
             {
-                notifyMpegCdStreamEof(runtime);
+                notifyMpegCdStreamExhausted(runtime);
             }
             setReturnS32(ctx, 0);
             return;
