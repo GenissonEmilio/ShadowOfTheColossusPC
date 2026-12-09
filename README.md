@@ -492,3 +492,5 @@ Full upstream credits are available in the Celosia documentation.
 
 [![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/genissonemilio)
 [![Get it on RecompLauncher](https://recomplauncher.com/assets/press/launcher/badge-dark.svg)](https://recomplauncher.com/game/shadowofthecolossuspc)
+
+[![Architecture diagram of genissonemilio/shadowofthecolossuspc](https://gitdiagram.com/genissonemilio/shadowofthecolossuspc/diagram.png)](https://gitdiagram.com/genissonemilio/shadowofthecolossuspc?utm_source=readme&utm_medium=picture)
