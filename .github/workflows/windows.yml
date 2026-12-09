@@ -93,6 +93,7 @@ jobs:
           fi
           if [[ "$COMPILER_REFRESH_RUNTIME" == true ]]; then
             reuse+=(--refresh-runtime)
+            [[ "$COMPILER_REFRESH_NATIVE" != true ]] || reuse+=(--refresh-native)
           fi
           if [[ "$COMPILER_REFRESH_RECIPE" == true ]]; then
             reuse+=(--refresh-recipe)
@@ -183,8 +184,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$program/compiler/bin/ps2_recomp.exe" --help
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Reuse valid Windows cache fixtures from the prior build ID
-        if: ${{ !cancelled() && steps.relocated.outcome == 'success' && env.COMPILER_VERSION != '' && env.COMPILER_REFRESH_RUNTIME != 'true' }}
+      - name: Check completed Windows executable cache compatibility
+        if: ${{ !cancelled() && steps.relocated.outcome == 'success' && env.COMPILER_VERSION != '' }}
         shell: pwsh
         run: |
           $program = Join-Path $env:SOTC_TEST_ROOT 'ShadowOfTheColossusPC'
@@ -193,7 +194,7 @@ jobs:
           $env:PYTHONHOME = $prefix
           $env:PYTHONDONTWRITEBYTECODE = '1'
           & "$prefix/bin/python.exe" -X utf8 tools/desktop/release/test_compiler_reuse.py $program
-          if ($LASTEXITCODE -ne 0) { throw 'Prior Windows cache reuse failed' }
+          if ($LASTEXITCODE -ne 0) { throw 'Prior Windows executable cache compatibility check failed' }
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

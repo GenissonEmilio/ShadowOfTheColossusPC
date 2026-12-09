@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import runtime_refresh as native
 from compiler_recipe import RECIPE_BASE_COMMIT, RECIPE_BASE_SHA256, RECIPE_BASE_TAG, RECIPE_VERSION, VERSION
 from updates import MAX_METADATA, NAME, REPOSITORY, download, https_context, release_package, release_version
 
@@ -165,13 +166,18 @@ def select(system, archive, *, tag="", digest="", build_id="", force_build=False
     inputs = changed_inputs("FETCH_HEAD", system)
     refresh_runtime = (system == "windows-x86_64" and bool(WINDOWS_RUNTIME_SOURCES & set(inputs))
                        and set(inputs) <= WINDOWS_RUNTIME_SOURCES | {"tools/windows/package.py"})
+    refresh_native = (tag == native.BASE_TAG and native.SOURCES <= set(inputs)
+                      and set(inputs) <= native.SOURCES | native.SUPPORT)
+    if refresh_native and (package.sha256 != native.BASE_SHA256[system]
+                           or git("rev-parse", "FETCH_HEAD^{commit}").strip() != native.BASE_COMMIT):
+        raise ValueError("Runtime refresh requires the published v1.2.29 compiler kit")
     refresh_recipe = allow_recipe_refresh and VERSION == RECIPE_VERSION and tag == RECIPE_BASE_TAG
     if refresh_recipe and (PIPELINE not in inputs or not set(inputs) <= RECIPE_INPUTS):
         raise ValueError("Compiler inputs changed outside the v1.2.26 recipe: " + ", ".join(inputs))
     if refresh_recipe and (package.sha256 != RECIPE_BASE_SHA256[system]
                            or git("rev-parse", "FETCH_HEAD^{commit}").strip() != RECIPE_BASE_COMMIT):
         raise ValueError("The recipe refresh requires the exact published v1.2.25 compiler kit")
-    if inputs and not (refresh_runtime or refresh_recipe):
+    if inputs and not (refresh_native or refresh_runtime or refresh_recipe):
         reason = "Compiler inputs changed since " + tag + ": " + ", ".join(inputs)
         if manual:
             raise ValueError(reason)
@@ -182,12 +188,16 @@ def select(system, archive, *, tag="", digest="", build_id="", force_build=False
         prior = Path(folder) / package.name
         download(package, prior, lambda _progress: None)
         previous_id = archived_build_id(prior, tag, system)
+        if refresh_native and previous_id != native.BASE_IDS[system]:
+            raise ValueError("Unexpected v1.2.29 runtime build_id")
         if manual and build_id != previous_id:
             raise ValueError("Requested build_id differs from the verified package manifest")
         prior.rename(archive)
     print(f"Selected {tag} {system} compiler kit {previous_id}")
     result = {"COMPILER_VERSION": tag, "COMPILER_SHA256": package.sha256, "COMPILER_BUILD_ID": previous_id}
-    if refresh_runtime:
+    if refresh_native:
+        result["COMPILER_REFRESH_NATIVE"] = "true"
+    if refresh_native or refresh_runtime:
         result["COMPILER_REFRESH_RUNTIME"] = "true"
     if refresh_recipe:
         result["COMPILER_REFRESH_RECIPE"] = "true"

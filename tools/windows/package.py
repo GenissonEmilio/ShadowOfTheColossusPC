@@ -27,6 +27,7 @@ RUNTIME_REFRESH = {
 sys.path[:0] = [str(ROOT / "tools" / part) for part in ("desktop", "desktop/release", "linux")]
 from compiler_manifest import enable_utf8
 from compiler_recipe import refresh_recipe
+import runtime_refresh as native
 from compile_inputs import guest_compile_inputs, guest_generator_metadata
 from model import VERSION
 from stage_source import stage_source
@@ -209,14 +210,19 @@ def refresh_runtime(root, build, prefix):
     print(f"Refreshed Windows runtime {manifest['build_id']}, guest input fingerprint {expected}", flush=True)
 
 
-def package(build, prefix, destination, previous=None, *, refresh=False, recipe_refresh=False):
+def package(build, prefix, destination, previous=None, *, refresh=False, recipe_refresh=False, native_refresh=False):
     destination.mkdir(parents=True, exist_ok=True)
     root = destination / PRODUCT
     root.mkdir()
     stage_launcher(root, build)
     if previous:
         reuse_compiler(root, *previous, recipe_refresh=recipe_refresh)
-        if refresh:
+        if native_refresh:
+            if previous[1] != native.BASE_SHA256[PLATFORM]:
+                raise ValueError("Runtime refresh requires the published v1.2.29 Windows kit")
+            native.refresh_runtime(root / "compiler", build, PLATFORM, prefix=prefix)
+            copy(exactly_one(build, "sotc-video-tool.exe"), root / "compiler/bin/sotc-video-tool.exe")
+        elif refresh:
             refresh_runtime(root, build, prefix)
     else:
         stage_compiler(build, prefix, root)
@@ -393,13 +399,16 @@ if __name__ == "__main__":
     parser.add_argument("--compiler-build-id")
     parser.add_argument("--refresh-runtime", action="store_true")
     parser.add_argument("--refresh-recipe", action="store_true")
+    parser.add_argument("--refresh-native", action="store_true")
     args = parser.parse_args()
     previous = (args.reuse_compiler, args.compiler_sha256, args.compiler_build_id)
     if any(previous) and not all(previous):
         parser.error("--reuse-compiler, --compiler-sha256 and --compiler-build-id must be supplied together")
+    if args.refresh_native and not args.refresh_runtime:
+        parser.error("--refresh-native requires --refresh-runtime")
     if args.refresh_runtime and not all(previous):
         parser.error("--refresh-runtime requires a verified previous Windows compiler kit")
     if args.refresh_recipe and (args.refresh_runtime or not all(previous)):
         parser.error("--refresh-recipe requires a verified previous compiler kit with unchanged runtime")
     package(args.build.resolve(), args.prefix.resolve(), args.destination.resolve(), previous if all(previous) else None,
-            refresh=args.refresh_runtime, recipe_refresh=args.refresh_recipe)
+            refresh=args.refresh_runtime, recipe_refresh=args.refresh_recipe, native_refresh=args.refresh_native)

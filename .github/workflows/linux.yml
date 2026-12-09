@@ -58,6 +58,9 @@ jobs:
           [[ "$COMPILER_REFRESH_RECIPE" != true ]] || options+=(--refresh-recipe)
           python3 tools/linux/reuse_compiler.py "$RUNNER_TEMP/sotc-previous-linux.tar.gz" "$COMPILER_VERSION" \
             "$COMPILER_SHA256" "$COMPILER_BUILD_ID" artifacts "${options[@]}"
+          if [[ "$COMPILER_REFRESH_RUNTIME" == true ]]; then
+            exec tools/linux/build.sh --refresh-runtime
+          fi
           docker build -t sotc-linux-builder -f tools/linux/Dockerfile .
           docker build -t sotc-desktop-builder -f tools/desktop/release/Dockerfile .
           docker run --rm --init --cpus=2 --memory=1600m --memory-swap=1600m \
@@ -84,7 +87,7 @@ jobs:
           test -f artifacts/compiler/manifest.json
           python3 tools/desktop/release/test_recomplauncher.py --program dist/ShadowOfTheColossusPC
           python3 tools/linux/test_guest_object_cache.py --program dist/ShadowOfTheColossusPC
-      - name: Reuse valid Linux cache fixtures from the prior build ID
+      - name: Check completed Linux executable cache compatibility
         if: ${{ env.COMPILER_VERSION != '' }}
         run: python3 tools/desktop/release/test_compiler_reuse.py dist/ShadowOfTheColossusPC
       - name: Execute EE codegen, video timing and IOP audio checks (no ROM)
@@ -193,6 +196,11 @@ jobs:
           docker run --rm --init --cpus=2 --memory=1000m --memory-swap=1000m --network=none \
             -u "$(id -u):$(id -g)" -e HOME=/tmp -e LP_NUM_THREADS=2 -v "$PWD:/src:z" \
             sotc-linux-builder bash tools/linux/test_renderer_colours.sh
+      - name: Drain the last MPEG stream frames from the packaged runtime (no ROM)
+        run: |
+          docker run --rm --init --cpus=2 --memory=1600m --memory-swap=1600m --network=none \
+            -u "$(id -u):$(id -g)" -v "$PWD:/src:z" \
+            sotc-linux-builder bash tools/linux/test_mpeg_cd_drain.sh
       - name: Skinned material normals and both texture passes (no ROM)
         run: |
           docker run --rm --init --cpus=2 --memory=1600m --memory-swap=1600m --network=none \

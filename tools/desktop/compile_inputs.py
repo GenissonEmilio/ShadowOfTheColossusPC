@@ -23,6 +23,20 @@ TOOLCHAIN_HEADERS = (
 COMPILE_DRIVERS = {"g++", "clang++", "as", "g++.exe", "clang++.exe", "as.exe"}
 GUEST_HEADER_LAYOUT = "quoted-local-v1"
 
+# Full kit digests after replacing only Kernel/Stubs/{CD.cpp,MPEG.cpp,MPEG.h}
+# in the v1.2.29 kits. Generated units and their headers include none of these
+# files. MPEG.h only adds a host function declaration. Keep hashing every file
+# so any further edit (including to a stub or the toolchain) gets a new key.
+# This mapping is for guest objects only. The runtime still needs a new link.
+MPEG_OBJECT_COMPATIBILITY = {
+    # Windows
+    "54864ef6dd576c6e610824fa5c4d3ffb19819d2d1b66695b94ecb30386abc219":
+        "fff4dfc42e89511dffeb5af7ebfe2b9a7edaed22bd67b986ed33b15fed7be604",
+    # Linux
+    "8b91785dc1aa7662fcee23f42b8d0605970346feaa8d6c9418182514097d514e":
+        "90fa69302b16a724531acd12a603374b58cccc4d6d7a61a7c54ea6f21ff77a81",
+}
+
 
 def file_sha256(path):
     digest = hashlib.sha256()
@@ -62,6 +76,11 @@ def input_tree(root):
 
 
 def guest_compile_inputs(bundle):
+    digest = raw_guest_compile_inputs(bundle)
+    return MPEG_OBJECT_COMPATIBILITY.get(digest, digest)
+
+
+def raw_guest_compile_inputs(bundle):
     source_paths = {path for root in INCLUDE_ROOTS for path in input_tree(bundle / "source" / root)}
     toolchain = bundle / "toolchain"
     header_paths = {path for root in TOOLCHAIN_HEADERS for path in input_tree(toolchain / root)}

@@ -145,6 +145,101 @@ class StableCompilerTests(unittest.TestCase):
             paths.append("PS2Recomp/ps2xRuntime/include/runtime/native_renderer.h")
             self.assertIsNone(selector.select(WINDOWS, Path(folder) / "unsupported.zip"))
 
+    def test_native_refresh_pins_both_kits_and_rejects_unrelated_changes(self):
+        native = selector.native
+        for platform in (LINUX, WINDOWS):
+            payload = package_bytes(platform, native.BASE_TAG)
+            paths = [*native.SOURCES, "tools/desktop/compile_inputs.py"]
+            with (self.subTest(platform=platform), tempfile.TemporaryDirectory() as folder,
+                  patch.object(selector, "official_release", return_value=release(platform, payload, native.BASE_TAG)),
+                  patch.object(selector, "git", return_value=native.BASE_COMMIT) as git,
+                  patch.object(selector, "changed_inputs", return_value=paths),
+                  patch("updates.urlopen", return_value=Download(payload)) as download):
+                archive = Path(folder) / "kit"
+                with self.assertRaisesRegex(ValueError, "published v1.2.29"):
+                    selector.select(platform, archive)
+                with (patch.dict(native.BASE_SHA256, {platform: hashlib.sha256(payload).hexdigest()}),
+                      patch.dict(native.BASE_IDS, {platform: BUILD_ID})):
+                    git.return_value = "0" * 40
+                    with self.assertRaisesRegex(ValueError, "published v1.2.29"):
+                        selector.select(platform, archive)
+                    git.return_value = native.BASE_COMMIT
+                    paths.append(selector.PIPELINE)
+                    self.assertIsNone(selector.select(platform, archive))
+                    paths.pop()
+                    download.assert_not_called()
+                    result = selector.select(platform, archive)
+                    self.assertEqual(result["COMPILER_REFRESH_NATIVE"], "true")
+                    self.assertEqual(result["COMPILER_REFRESH_RUNTIME"], "true")
+                    self.assertNotIn("COMPILER_REFRESH_RECIPE", result)
+
+    def test_runtime_refresh_preserves_guest_inputs_and_invalidates_executable(self):
+        native = selector.native
+        for platform in (LINUX, WINDOWS):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as folder:
+                kit = Path(folder)
+                library = kit / native.RUNTIME
+                library.parent.mkdir()
+                library.write_bytes(b"old runtime")
+                updated = kit / "production.a"
+                updated.write_bytes(b"new runtime")
+                generator = kit / "bin" / ("ps2_recomp.exe" if platform == WINDOWS else "ps2_recomp")
+                generator.parent.mkdir()
+                generator.write_bytes(b"original generator")
+                old = native.BASE_IDS[platform]
+                manifest = dict(build_id=old, link_inputs=[native.RUNTIME], compatible_build_ids=[old],
+                                guest_compile_inputs="verified", guest_generator=native.guest_generator_metadata(generator))
+                metadata = kit / "manifest.json"
+                metadata.write_text(json.dumps(manifest))
+                with (patch.object(native, "production_runtime", return_value=updated),
+                      patch.object(native, "raw_guest_compile_inputs", return_value="wrong") as raw,
+                      patch.object(native, "guest_compile_inputs", return_value="changed") as guest):
+                    with self.assertRaisesRegex(ValueError, "Prior guest"):
+                        native.refresh_runtime(kit, kit, platform)
+                    raw.return_value = "verified"
+                    with self.assertRaisesRegex(ValueError, "changed guest"):
+                        native.refresh_runtime(kit, kit, platform)
+                    self.assertEqual(library.read_bytes(), b"old runtime")
+                    self.assertEqual(json.loads(metadata.read_bytes()), manifest)
+                    guest.return_value = "verified"
+                    native.refresh_runtime(kit, kit, platform)
+                refreshed = json.loads(metadata.read_bytes())
+                self.assertNotEqual(refreshed["build_id"], old)
+                self.assertNotIn("compatible_build_ids", refreshed)
+                self.assertEqual(refreshed["guest_compile_inputs"], "verified")
+                self.assertEqual(library.read_bytes(), b"new runtime")
+                self.assertEqual(generator.read_bytes(), b"original generator")
+
+    def test_linux_production_archive_requires_matching_ffmpeg_and_raylib(self):
+        native = selector.native
+        with tempfile.TemporaryDirectory() as folder:
+            kit = Path(folder)
+            target = kit / "ps2xRuntime"
+            raylib = kit / "source/raylib"
+            raylib.mkdir(parents=True)
+            for header in ("raylib.h", "raymath.h", "rlgl.h"):
+                (raylib / header).write_text("v1")
+            lines = ["CMAKE_BUILD_TYPE:STRING=Release", "PS2X_ENABLE_VULKAN:BOOL=ON",
+                     "PS2X_ENABLE_FFMPEG:BOOL=ON", "PS2X_ENABLE_IOP_RPC_TRACE:BOOL=OFF",
+                     "PS2X_ENABLE_DEBUG_UI:BOOL=OFF", "PS2X_ENABLE_AGRESSIVE_LOGS:BOOL=OFF",
+                     "CMAKE_CXX_FLAGS:STRING=-msse4.1", f"raylib_SOURCE_DIR:STATIC={raylib}",
+                     f"PS2Runtime_BINARY_DIR:STATIC={target}",
+                     f"PS2Runtime_SOURCE_DIR:STATIC={native.ROOT / 'PS2Recomp/ps2xRuntime'}"]
+            (kit / "lib").mkdir()
+            for lib in ("avcodec", "avformat", "avutil", "swresample", "swscale"):
+                lines.append(f"FFMPEG_lib{lib}_VERSION:INTERNAL=60.1.2")
+                (kit / "lib" / f"lib{lib}.so.60").touch()
+            cache = kit / "CMakeCache.txt"
+            cache.write_text("\n".join(lines))
+            self.assertEqual(native.production_runtime(kit, kit, LINUX, None), target.resolve() / "libps2_runtime.a")
+            (kit / "lib/libavcodec.so.60").unlink()
+            with self.assertRaisesRegex(ValueError, "FFmpeg ABI"):
+                native.production_runtime(kit, kit, LINUX, None)
+            cache.write_text("\n".join(lines + [f"raylib_SOURCE_DIR:STATIC={kit}"]))
+            (kit / "raylib.h").write_text("v2")
+            with self.assertRaisesRegex(ValueError, "raylib header"):
+                native.production_runtime(kit, kit, LINUX, None)
+
     def test_dispatch_requires_all_inputs_and_verifies_digest_and_build_id(self):
         payload = package_bytes(WINDOWS)
         with (tempfile.TemporaryDirectory() as folder,
