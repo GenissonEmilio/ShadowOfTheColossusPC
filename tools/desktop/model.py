@@ -382,9 +382,10 @@ class Library:
         elif boot is not None:
             # Native SG2 streams follow the scene when a slow frame stalls EE progress.
             environment.setdefault("PS2X_AUDIO_STREAM_GUEST_CLOCK", "1")
-            # Preserve earned stream time across large, continuous device buffers.
+            # Linux audio devices can request more than the guest-clock window.
             pull_default = "0" if "PS2X_SPU2_WAV" in environment else "1"
-            if (environment["PS2X_AUDIO_STREAM_GUEST_CLOCK"] == "1"
+            if (sys.platform.startswith("linux")
+                    and environment["PS2X_AUDIO_STREAM_GUEST_CLOCK"] == "1"
                     and environment.get("PS2X_NATIVE_SG2", "1") == "1"
                     and environment.get("PS2X_AUDIO_PULL", pull_default) == "1"):
                 environment.setdefault("PS2X_AUDIO_STREAM_BURST_CREDIT", "1")
