@@ -240,6 +240,42 @@ class StableCompilerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "raylib header"):
                 native.production_runtime(kit, kit, LINUX, None)
 
+    def test_windows_production_archive_accepts_cmake_ucrt64_driver_alias(self):
+        native = selector.native
+        with tempfile.TemporaryDirectory() as folder:
+            kit = Path(folder)
+            target = kit / "ps2xRuntime"
+            raylib = kit / "source/raylib"
+            raylib.mkdir(parents=True)
+            for header in ("raylib.h", "raymath.h", "rlgl.h"):
+                (raylib / header).touch()
+            prefix = kit / "ucrt64"
+            driver = (prefix / "bin/c++.exe").resolve()
+            archived_driver = kit / "toolchain/bin/g++.exe"
+            archived_driver.parent.mkdir(parents=True)
+            lines = ["CMAKE_BUILD_TYPE:STRING=Release", "PS2X_ENABLE_VULKAN:BOOL=ON",
+                     "PS2X_ENABLE_FFMPEG:BOOL=ON", "PS2X_ENABLE_IOP_RPC_TRACE:BOOL=OFF",
+                     "PS2X_ENABLE_DEBUG_UI:BOOL=OFF", "PS2X_ENABLE_AGRESSIVE_LOGS:BOOL=OFF",
+                     "CMAKE_CXX_FLAGS:STRING=-msse4.1", f"raylib_SOURCE_DIR:STATIC={raylib}",
+                     f"PS2Runtime_BINARY_DIR:STATIC={target}",
+                     f"PS2Runtime_SOURCE_DIR:STATIC={native.ROOT / 'PS2Recomp/ps2xRuntime'}"]
+            for lib in ("avcodec", "avformat", "avutil", "swresample", "swscale"):
+                lines.append(f"FFMPEG_lib{lib}_VERSION:INTERNAL=60.1.2")
+                (archived_driver.parent / f"lib{lib}-60.dll").touch()
+            cache = kit / "CMakeCache.txt"
+            cache.write_text("\n".join(lines + [f"CMAKE_CXX_COMPILER:FILEPATH={driver}"]))
+            with patch.object(native.subprocess, "check_output") as check_output:
+                check_output.side_effect = [b"c++.exe (MSYS2 16.2.0-1) 16.2.0\n", b"g++.exe (MSYS2 16.2.0-1) 16.2.0\n"]
+                self.assertEqual(native.production_runtime(kit, kit, WINDOWS, prefix), target.resolve() / "libps2_runtime.a")
+                self.assertEqual([args[0] for args, _ in check_output.call_args_list],
+                                 [[str(driver), "--version"], [str(archived_driver), "--version"]])
+                check_output.side_effect = [b"c++.exe (MSYS2 16.2.0-2) 16.2.0\n", b"g++.exe (MSYS2 16.2.0-1) 16.2.0\n"]
+                with self.assertRaisesRegex(ValueError, "MSYS2 revision mismatch"):
+                    native.production_runtime(kit, kit, WINDOWS, prefix)
+            cache.write_text("\n".join(lines + [f"CMAKE_CXX_COMPILER:FILEPATH={kit / 'bin/c++.exe'}"]))
+            with self.assertRaisesRegex(ValueError, "Expected the configured UCRT64 compiler"):
+                native.production_runtime(kit, kit, WINDOWS, prefix)
+
     def test_dispatch_requires_all_inputs_and_verifies_digest_and_build_id(self):
         payload = package_bytes(WINDOWS)
         with (tempfile.TemporaryDirectory() as folder,

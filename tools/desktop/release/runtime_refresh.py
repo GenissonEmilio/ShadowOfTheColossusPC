@@ -22,6 +22,8 @@ RUNTIME = "lib/libps2_runtime.a"
 SOURCES = {"PS2Recomp/ps2xRuntime/src/lib/" + name for name in (
     "Kernel/Stubs/CD.cpp", "Kernel/Stubs/MPEG.cpp", "Kernel/Stubs/MPEG.h",
     "desktop_video.cpp", "native/native_renderer_gl.cpp", "native/vulkan/vk_backend.cpp",
+    "native/vulkan/shaders/geometry.vert", "native/vulkan/shaders/geometry.frag",
+    "native/vulkan/shaders/native_geometry_spv.h",
 )}
 SUPPORT = {"tools/desktop/compile_inputs.py", "tools/desktop/release/runtime_refresh.py",
            "tools/desktop/release/select_compiler.py", "tools/windows/package.py",
@@ -51,11 +53,16 @@ def production_runtime(compiler, build, system, prefix):
             raise ValueError(f"Runtime raylib header mismatch: {name}")
     windows = system == "windows-x86_64"
     if windows:
-        if prefix is None or Path(cache["CMAKE_CXX_COMPILER"]).resolve() != prefix.resolve() / "bin/g++.exe":
+        driver = Path(cache["CMAKE_CXX_COMPILER"]).resolve()
+        if (prefix is None or driver.parent != (prefix / "bin").resolve()
+                or driver.name.lower() not in ("c++.exe", "g++.exe")):
             raise ValueError("Expected the configured UCRT64 compiler")
-        def gcc_version(root):
-            return subprocess.check_output([str(root / "bin/g++.exe"), "--version"]).splitlines()[0]
-        if gcc_version(prefix) != gcc_version(compiler / "toolchain"):
+
+        def gcc_version(executable):
+            banner = subprocess.check_output([str(executable), "--version"]).splitlines()[0]
+            return banner.split(maxsplit=1)[1:]
+
+        if gcc_version(driver) != gcc_version(compiler / "toolchain/bin/g++.exe"):
             raise ValueError("Runtime GCC version or MSYS2 revision mismatch")
     for name in ("avcodec", "avformat", "avutil", "swresample", "swscale"):
         major = cache[f"FFMPEG_lib{name}_VERSION"].split(".")[0]

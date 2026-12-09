@@ -270,6 +270,20 @@ void testEyeClipping(Backend &backend, Image &image)
         pixel(image, 31, 34, red, "the lower face occludes the background");
         pixel(image, 31, 43, blue, "the face ends at its original base");
     }
+
+    backend.beginFrame();
+    Fog fog;
+    fog.vertexFog = true;
+    fog.base = 159.0f;
+    fog.scale = 0.096f;
+    backend.setFog(fog);
+    DrawState model;
+    model.blend = Blend::Opaque;
+    draw(backend, eyeRigid, 1, model);
+    publish(backend, image);
+    // The projected tip and base are at rows 69 and 41.4, with fog
+    // factors 255 and 159.096. The sample at y=19.5 interpolates to 83.
+    pixel(image, 31, 19, {83, 0, 0, 255}, "vertex fog stays screen-linear through the near-plane cut");
 }
 
 void testAlphaPhasePairing(Backend &backend)
