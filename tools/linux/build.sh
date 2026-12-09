@@ -3,10 +3,13 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$root"
 docker build --cpuset-cpus=0,1 -t sotc-linux-builder -f tools/linux/Dockerfile .
+native='./celosia configure && nice -n 10 cmake --build build/cmake --target ps2_runtime ps2_recomp -j2 && nice -n 10 python3 tools/linux/prepare_compiler.py && python3 tools/linux/collect_licenses.py --kind native'
+if [[ "${1:-}" == --refresh-runtime ]]; then
+  native='./celosia configure && nice -n 10 cmake --build build/cmake --target ps2_runtime -j2 && python3 tools/desktop/release/runtime_refresh.py artifacts/compiler build/cmake linux-x86_64'
+fi
 docker run --rm --init --cpus=2 -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -e CELOSIA_CMAKE_ARGS='-DPS2X_ENABLE_DEBUG_UI=OFF -DPS2X_ENABLE_IOP_RPC_TRACE=OFF -DCMAKE_CXX_FLAGS=-msse4.1 -DPS2X_ENABLE_VULKAN=ON -DPS2X_VULKAN_INCLUDE_DIR=/opt/sotc-vulkan-headers/usr/include' \
-  -v "$root:/src:z" sotc-linux-builder bash -c \
-  './celosia configure && nice -n 10 cmake --build build/cmake --target ps2_runtime ps2_recomp -j2 && nice -n 10 python3 tools/linux/prepare_compiler.py && python3 tools/linux/collect_licenses.py --kind native'
+  -v "$root:/src:z" sotc-linux-builder bash -c "$native"
 # The GTK packager is intentionally separate from the C++ compilation kit.
 docker build --cpuset-cpus=0,1 -t sotc-desktop-builder -f tools/desktop/release/Dockerfile .
 docker run --rm --init --cpus=2 -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$root:/src:z" \

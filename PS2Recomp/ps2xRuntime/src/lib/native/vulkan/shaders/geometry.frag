@@ -10,7 +10,7 @@ layout(constant_id = 0) const bool depthOnly = false;
 layout(location = 0) in vec2 uv;
 layout(location = 1) in vec4 colour;
 layout(location = 2) in float depth;
-layout(location = 3) noperspective in float fog;
+layout(location = 3) in float fogTimesW;
 
 layout(location = 0) out vec4 outColour;
 
@@ -82,7 +82,8 @@ void main()
     }
 
     vec3 rgb = clamp(texel.rgb * colour.rgb, vec3(0.0), vec3(1.0));
-    rgb = mix(draw.fog.rgb, rgb, fog);
+    if (draw.state.z != 0u)
+        rgb = mix(draw.fog.rgb, rgb, fogTimesW * gl_FragCoord.w);
     if (draw.depthFog.w > 0.0)
     {
         float amount = clamp((depth - draw.depthFog.x) / draw.depthFog.y, 0.0, 1.0);

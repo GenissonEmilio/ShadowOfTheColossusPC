@@ -1309,7 +1309,17 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #if defined(__ANDROID__)
         static constexpr bool bufferPresentation = false;
 #else
-        const bool bufferPresentation = [] {
+#if defined(__linux__)
+        // Keep slot history ready across cap changes. In this opt-in mode
+        // the presenter can still wait when there is no new frame.
+        const bool bufferAt30 = [] {
+            const char *value = std::getenv("SOTC_NATIVE_SHARED_BUFFER");
+            return value && std::strcmp(value, "cap30") == 0;
+        }();
+#else
+        static constexpr bool bufferAt30 = false;
+#endif
+        const bool bufferPresentation = bufferAt30 || [] {
             if (const char *value = std::getenv("SOTC_NATIVE_SHARED_BUFFER"))
                 return std::strcmp(value, "1") == 0;
 #if defined(_WIN32)
@@ -3102,10 +3112,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     ++texStats.missing;
                 const int textured = d.state.previousFrame ? 5 : d.state.reflectionSample ? 2 : (d.state.refractionSample ? 3 : (d.state.screenCopy ? 4 : (tex != textures.end() ? 1 : 0)));
 #if !defined(PS2X_NATIVE_VITA) && !defined(SOTC_ALPHA_LEGACY_TEST)
-                const bool conditionalAlpha = d.state.framebufferOnlyAlphaFail && !backdrop && !d.state.fresnel && textured <= 1 && !d.state.debugColour;
+                const bool framebufferOnlyAlpha = d.state.framebufferOnlyAlphaFail &&
+                    !d.state.fresnel && textured <= 1 && !d.state.debugColour;
 #else
-                constexpr bool conditionalAlpha = false;
+                constexpr bool framebufferOnlyAlpha = false;
 #endif
+                const bool conditionalAlpha = framebufferOnlyAlpha && !backdrop;
                 const auto setDepthMask = [&](int mask) {
                     if (mask != cache.depthMask)
                     {
@@ -3469,7 +3481,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 }
                 else
                 {
-                    uniform4(uAlphaTest, noAlphaTest, 1);
+                    // Backdrops have no depth phase, but FB_ONLY still keeps their colour.
+                    const float framebufferColour[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+                    uniform4(uAlphaTest, framebufferOnlyAlpha ? framebufferColour : noAlphaTest, 1);
                     drawMesh(mesh->second, firstVertex);
                 }
 #else
@@ -4433,6 +4447,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 return true;
 #endif
             }();
+            const bool useBuffer = r->bufferPresentation && waitForFreshFrame &&
+                                   (!r->bufferAt30 || native_renderer::tuning().frameCap30);
 #else
             (void)waitForFreshFrame;
 #endif
@@ -4443,7 +4459,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #if !defined(__ANDROID__)
                 // Both loops can run at 60 Hz with slightly different phases.
                 // Give an imminent frame time to arrive before repeating one.
-                if (allowWait && !r->bufferPresentation && waitForFreshFrame && r->sharedLatest >= 0 && r->output.revision == revision)
+                if (allowWait && (!r->bufferPresentation || r->bufferAt30) && waitForFreshFrame &&
+                    r->sharedLatest >= 0 && r->output.revision == revision)
                 {
                     const auto start = native_renderer::nowUs();
                     const bool arrived = r->sharedFramePublished.wait_for(lock, std::chrono::milliseconds(2), [&] {
@@ -4458,7 +4475,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     return r->output.readLocked(rgba, frame.width, frame.height, &revision);
                 auto *slot = &r->sharedSlots[r->sharedLatest];
 #if !defined(__ANDROID__)
-                if (r->bufferPresentation && waitForFreshFrame && revision != 0 &&
+                if (useBuffer && revision != 0 &&
                     slot->revision - 1 > std::max(revision, r->bufferedAfter))
                 {
                     // Preserve one fresh frame when two arrived between host

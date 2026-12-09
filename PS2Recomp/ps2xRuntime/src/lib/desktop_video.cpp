@@ -14,6 +14,24 @@
 #include <fstream>
 #include <iterator>
 #include <optional>
+#if defined(_WIN32) && !defined(__linux__) // Linux also tests the Windows fullscreen path with raylib stubs.
+#include <cstdio>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#define CloseWindow Win32CloseWindow
+#define Rectangle Win32Rectangle
+#define ShowCursor Win32ShowCursor
+#include <windows.h>
+#undef CloseWindow
+#undef Rectangle
+#undef ShowCursor
+#undef DrawText
+#undef LoadImage
+#endif
 #if defined(__ANDROID__)
 #include <EGL/egl.h>
 #include "runtime/ps2_android_runtime.h"
@@ -232,6 +250,47 @@ namespace
 #endif
     }
 
+#if defined(_WIN32) && !defined(__linux__)
+    struct WindowTraceState
+    {
+        bool foreground, focused, visible, minimized, vsync;
+        int targetFps;
+
+        bool operator==(const WindowTraceState &) const = default;
+    };
+    std::optional<WindowTraceState> lastWindowTrace;
+
+    bool traceWindowEnabled()
+    {
+        static const bool enabled = std::getenv("SOTC_PRESENT_STALL_TRACE") != nullptr;
+        return enabled;
+    }
+
+    void traceWindowState(const char *phase, bool transition = false)
+    {
+        const auto window = static_cast<HWND>(GetWindowHandle());
+        if (!window) return;
+        const WindowTraceState state{GetForegroundWindow() == window, IsWindowFocused(), IsWindowVisible(window) != FALSE,
+                                     IsIconic(window) != FALSE, IsWindowState(FLAG_VSYNC_HINT), frameLimit};
+        if (!transition && lastWindowTrace == state) return;
+        lastWindowTrace = state;
+
+        MONITORINFOEXW monitor{};
+        monitor.cbSize = sizeof(monitor);
+        DEVMODEW mode{};
+        mode.dmSize = sizeof(mode);
+        const bool modeKnown = GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor) &&
+                               EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode);
+        std::fprintf(stderr, "[present-window] t=%.3f phase=%s borderless=%d foreground=%d focused=%d visible=%d "
+                             "minimized=%d window=%dx%d render=%dx%d monitorOrigin=%ld,%ld modeKnown=%d "
+                             "mode=%lux%lu@%lu vsyncHint=%d targetFps=%d\n",
+                     GetTime(), phase, fullscreenActive(), state.foreground, state.focused, state.visible,
+                     state.minimized, GetScreenWidth(), GetScreenHeight(), GetRenderWidth(), GetRenderHeight(),
+                     monitor.rcMonitor.left, monitor.rcMonitor.top, modeKnown, mode.dmPelsWidth, mode.dmPelsHeight,
+                     mode.dmDisplayFrequency, state.vsync, state.targetFps);
+    }
+#endif
+
 }
 
 Rectangle destination(int width, int height, int sourceWidth, int sourceHeight, int mode)
@@ -295,6 +354,9 @@ void setFullscreen(bool enabled)
     return;
 #endif
     if (enabled == fullscreenActive()) return;
+#if defined(_WIN32) && !defined(__linux__)
+    if (traceWindowEnabled()) traceWindowState(enabled ? "before-enter" : "before-exit", true);
+#endif
     nextRefreshCheck = 0.0;
     const double start = GetTime();
     if (enabled)
@@ -342,6 +404,9 @@ void setFullscreen(bool enabled)
     TraceLog(LOG_INFO, "VIDEO: fullscreen %s (window %dx%d, render %dx%d, %.2f ms)",
              fullscreenActive() ? "enabled" : "disabled", GetScreenWidth(), GetScreenHeight(),
              GetRenderWidth(), GetRenderHeight(), (GetTime() - start) * 1000.0);
+#if defined(_WIN32) && !defined(__linux__)
+    if (traceWindowEnabled()) traceWindowState(enabled ? "after-enter" : "after-exit", true);
+#endif
 }
 
 void updatePresentation(bool vsync, bool cap30, bool frameGeneration)
@@ -406,6 +471,9 @@ void updatePresentation(bool vsync, bool cap30, bool frameGeneration)
         frameLimit = limit;
         SetTargetFPS(limit);
     }
+#if defined(_WIN32) && !defined(__linux__)
+    if (traceWindowEnabled()) traceWindowState("state");
+#endif
 }
 
 Texture2D interpolate(Texture2D previous, Texture2D current)
@@ -646,6 +714,9 @@ void shutdown()
     windowResolution = 0;
     restoreFrames = frameLimit = 0;
     nextRefreshCheck = 0.0;
+#if defined(_WIN32) && !defined(__linux__)
+    lastWindowTrace.reset();
+#endif
 #if defined(__ANDROID__)
     swapSurface = EGL_NO_SURFACE;
     swapInterval = -1;

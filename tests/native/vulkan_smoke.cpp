@@ -28,7 +28,7 @@ enum : uint64_t
     texture = 1, halfAlphaTexture, mipAlphaTexture, lateTexture,
     textured, nearRed, farBlue, farGreen, halfAlphaRed, transparentRed, farBlendBackground, overlap, transient, skinned,
     skyTop, skyBottom, fogNear, fogMiddle, fogFar, fogLate, focusLeft, focusRight, glowLayer, bloomNear, bloomLeft, bloomLate,
-    drawPreparationMesh, phaseOverlap, phaseProbe, phaseFirstTriangle
+    drawPreparationMesh, eyeRigid, eyeSkinned, phaseOverlap, phaseProbe, phaseFirstTriangle, skyCloud, skyAlphaTexture
 };
 
 struct Image
@@ -219,6 +219,71 @@ void testSkinning(Backend &backend, Image &image)
     require(!backend.canSkin(), "non-desktop Vulkan retains CPU posing");
     (void)image;
 #endif
+}
+
+void testEyeClipping(Backend &backend, Image &image)
+{
+    // Projection maps Z to W. From the behind-eye tip to either base
+    // corner, W reaches .1 at t=2/11. The clipped top is at Y/W=2/11,
+    // between rows 18 and 19. The base remains at Y/W=-.8.
+    const std::array<Vertex, 3> vertices = {{
+        {0, .2f, -.1f, 0, 0, 1, 0, 0, 255, 0, 0, 128},
+        {-.8f, -.8f, 1, 0, 0, 1, 0, 0, 255, 0, 0, 128},
+        {.8f, -.8f, 1, 0, 0, 1, 0, 0, 255, 0, 0, 128},
+    }};
+    backend.uploadMesh(eyeRigid, vertices.data(), 3, false);
+    std::array<float, 16> pose{};
+    std::copy_n(identity, 16, pose.begin());
+    pose[14] = -.5f;
+    if (backend.canSkin())
+    {
+        std::array<SkinVertex, 3> skin{};
+        for (size_t i = 0; i < skin.size(); ++i)
+        {
+            const auto &v = vertices[i];
+            skin[i] = {v.x, v.y, v.z + .5f, 0, 0, 1, 0, 0, v.r, v.g, v.b, v.a, {0, 0, 0}, {1, 0, 0}};
+        }
+        const uint32_t indices[] = {1, 2, 0};
+        backend.uploadSkinnedMesh(eyeSkinned, skin.data(), 3, indices, 3);
+    }
+    for (const auto mesh : {eyeRigid, eyeSkinned})
+    {
+        if (mesh == eyeSkinned && !backend.canSkin())
+            continue;
+        backend.beginFrame();
+        DrawState model;
+        model.blend = Blend::Opaque;
+        model.writeDepth = true;
+        if (mesh == eyeSkinned)
+        {
+            model.skinPaletteCount = 4;
+            model.skinPalette = backend.framePalette(pose.data(), model.skinPaletteCount);
+            require(model.skinPalette != 0, "eye-crossing pose allocated");
+        }
+        draw(backend, mesh, 1, model);
+        DrawState background;
+        background.blend = Blend::Opaque;
+        draw(backend, farBlue, 2, background);
+        publish(backend, image);
+        pixel(image, 31, 18, blue, "no stretched tip above the near-plane cut");
+        pixel(image, 31, 19, red, "the visible edge survives clipping behind the eye");
+        pixel(image, 31, 34, red, "the lower face occludes the background");
+        pixel(image, 31, 43, blue, "the face ends at its original base");
+    }
+
+    backend.beginFrame();
+    Fog fog;
+    fog.vertexFog = true;
+    fog.base = 159.0f;
+    fog.scale = 0.096f;
+    backend.setFog(fog);
+    DrawState model;
+    model.blend = Blend::Opaque;
+    draw(backend, eyeRigid, 1, model);
+    publish(backend, image);
+    // The projected tip and base are at rows 69 and 41.4, with fog
+    // factors 255 and 159.096. The sample at y=19.5 interpolates to 83.
+    pixel(image, 31, 19, {83, 0, 0, 255}, "vertex fog stays screen-linear through the near-plane cut");
 }
 
 void testAlphaPhasePairing(Backend &backend)
@@ -455,6 +520,7 @@ int main()
     pixel(image, 31, 23, red, "the first frame can bind the transient reflection descriptor");
 
     testSkinning(*backend, image);
+    testEyeClipping(*backend, image);
     testDrawPreparation(*backend, image);
     testAlphaPhasePairing(*backend);
     testDisjointAlphaGroups(*backend);
@@ -747,6 +813,34 @@ int main()
     publish(*backend, image, 48, 40);
     pixel(image, 24, 4, {102, 0, 153, 255}, "explicitly fogged draws sample the backdrop after resizing");
     pixel(image, 4, 34, green, "the backdrop fills untouched pixels");
+
+    constexpr uint8_t transparentCloud[] = {0, 255, 255, 0};
+    backend->uploadTexture(skyAlphaTexture, 1, 1, transparentCloud, 1);
+    upload(*backend, skyCloud, 0.5f, {128, 128, 128, 128});
+    DrawState cloud = backdrop;
+    cloud.screen = false;
+    cloud.texture = skyAlphaTexture;
+    cloud.framebufferOnlyAlphaFail = true;
+    cloud.alphaReference = 255;
+    const auto renderCloud = [&](bool fogEnabled, const Pixel &expected, const char *message) {
+        Fog cloudFog = fog;
+        cloudFog.enabled = fogEnabled;
+        backend->beginFrame();
+        backend->setFog(cloudFog);
+        draw(*backend, skyTop, 1, backdrop);
+        draw(*backend, skyCloud, 1, cloud);
+        draw(*backend, fogFar, 2, opaque);
+        publish(*backend, image);
+        pixel(image, 5, 6, expected, message);
+        pixel(image, 56, 6, red, "cloud alpha processing leaves foreground depth intact");
+    };
+    renderCloud(true, {0, 255, 255, 255}, "the fog backdrop retains cloud color on FB_ONLY alpha failure");
+    renderCloud(false, {0, 255, 255, 0}, "the main picture retains cloud color on FB_ONLY alpha failure");
+    cloud.blend = Blend::Normal;
+    renderCloud(true, blue, "FB_ONLY clouds still use source alpha for normal blending");
+    cloud.blend = Blend::Opaque;
+    cloud.framebufferOnlyAlphaFail = false;
+    renderCloud(true, blue, "sky materials without FB_ONLY still discard transparent cutouts");
 
     uploadRect(*backend, focusLeft, 0.5f, {255, 0, 0, 128}, -1, 0);
     uploadRect(*backend, focusRight, 4.0f, {0, 0, 255, 128}, 0, 1);

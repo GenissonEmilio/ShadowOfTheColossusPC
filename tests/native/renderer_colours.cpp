@@ -20,7 +20,7 @@ namespace {
         constexpr uint32_t side = 512;
         using Vertex = native_renderer::Vertex;
         using RGB = std::array<uint8_t, 3>;
-        constexpr RGB red{255, 0, 0}, blue{0, 0, 255}, green{0, 255, 0};
+        constexpr RGB red{255, 0, 0}, blue{0, 0, 255}, green{0, 255, 0}, cyan{0, 255, 255};
 
         auto appendQuad = [](std::vector<Vertex> &mesh, float left, float right, const RGB &rgb, uint8_t alpha) {
             const Vertex lowerLeft{left, -1, 0, 0, 0, 1, 0, 0, rgb[0], rgb[1], rgb[2], alpha};
@@ -29,7 +29,7 @@ namespace {
             const Vertex upperLeft{left, 1, 0, 0, 0, 1, 0, 0, rgb[0], rgb[1], rgb[2], alpha};
             mesh.insert(mesh.end(), {lowerLeft, lowerRight, upperRight, lowerLeft, upperRight, upperLeft});
         };
-        std::vector<Vertex> stripes, nearPatch, farPatch;
+        std::vector<Vertex> stripes, nearPatch, farPatch, clouds;
         stripes.reserve(6u * side);
         for (uint32_t x = 0; x < side; ++x) {
             const float left = -1.0f + 2.0f * x / side;
@@ -37,9 +37,13 @@ namespace {
         }
         appendQuad(nearPatch, -0.25f, 0.25f, green, 64);
         appendQuad(farPatch, -0.25f, 0.25f, red, 128);
+        appendQuad(clouds, -1.0f, 1.0f, cyan, 128);
         native_renderer::uploadMesh(3, stripes.data(), static_cast<uint32_t>(stripes.size()));
         native_renderer::uploadMesh(4, nearPatch.data(), static_cast<uint32_t>(nearPatch.size()));
         native_renderer::uploadMesh(5, farPatch.data(), static_cast<uint32_t>(farPatch.size()));
+        native_renderer::uploadMesh(6, clouds.data(), static_cast<uint32_t>(clouds.size()));
+        constexpr uint8_t transparentTexel[] = {128, 128, 128, 0};
+        native_renderer::uploadTexture(2, 1, 1, transparentTexel);
 
         float backgroundMatrix[16], farMatrix[16];
         std::copy_n(nearMatrix, 16, backgroundMatrix);
@@ -48,7 +52,8 @@ namespace {
         backgroundMatrix[0] = backgroundMatrix[5] = backgroundMatrix[15] = 0.5f;
         farMatrix[0] = farMatrix[5] = farMatrix[15] = 4.0f;
 
-        auto render = [&](bool fogEnabled, int fogSteps, bool skyImage = true) {
+        auto render = [&](bool fogEnabled, int fogSteps, bool skyImage = true,
+                          const native_renderer::DrawState *cloud = nullptr) {
             native_renderer::tuning().skyImage = skyImage;
             native_renderer::beginFrame();
             native_renderer::Fog fog;
@@ -62,6 +67,8 @@ namespace {
             background.background = true;
             background.blend = native_renderer::Blend::Opaque;
             native_renderer::draw(3, backgroundMatrix, background);
+            if (cloud)
+                native_renderer::draw(6, backgroundMatrix, *cloud);
             native_renderer::DrawState foreground;
             foreground.order = 2;
             foreground.blend = native_renderer::Blend::Opaque;
@@ -95,6 +102,26 @@ namespace {
         for (const auto &rgb : fogged)
             check(rgb[0] >= 126 && rgb[0] <= 129 && rgb[1] == 0 && rgb[2] >= 126 && rgb[2] <= 129,
                   "fully fogged pixels still sample the reduced backdrop");
+
+        native_renderer::DrawState cloud;
+        cloud.order = 1;
+        cloud.background = true;
+        cloud.texture = 2;
+        cloud.blend = native_renderer::Blend::Opaque;
+        cloud.framebufferOnlyAlphaFail = true;
+        cloud.alphaReference = 255;
+        const std::array<RGB, 2> cloudColour{cyan, cyan};
+        check(render(true, 0, true, &cloud) == cloudColour,
+              "layer 1 retains RGB when its alpha test fails with FB_ONLY");
+        check(render(false, 0, true, &cloud) == cloudColour,
+              "layer 1 retains FB_ONLY colour when distance fog is disabled");
+        cloud.blend = native_renderer::Blend::Normal;
+        check(render(true, 0, true, &cloud) == sharp,
+              "layer 1 still uses source alpha for blending with FB_ONLY");
+        cloud.blend = native_renderer::Blend::Opaque;
+        cloud.framebufferOnlyAlphaFail = false;
+        check(render(true, 0, true, &cloud) == sharp,
+              "layer 1 still discards transparent cutouts");
     }
 }
 int main() {

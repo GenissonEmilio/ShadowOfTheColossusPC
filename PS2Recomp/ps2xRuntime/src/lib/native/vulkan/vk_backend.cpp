@@ -2181,9 +2181,11 @@ namespace native_renderer::detail
                 const bool testDepth = !backdrop || state.screenDepthTest;
                 const bool writeDepth = testDepth && !state.screenDepthTest && !state.overlay && !state.noDepthWrite &&
                     (blend != Blend::Additive || state.writeDepth);
-                const bool conditionalAlpha = state.framebufferOnlyAlphaFail && !backdrop && !state.fresnel && !sceneTexture && !state.debugColour;
+                // FB_ONLY still keeps the backdrop's color when there is no depth phase.
+                const bool framebufferOnlyAlpha = state.framebufferOnlyAlphaFail &&
+                    !state.fresnel && !sceneTexture && !state.debugColour;
                 auto alphaTest = FramebufferAlphaTest::AllPass;
-                if (conditionalAlpha && writeDepth && state.alphaReference != 0)
+                if (framebufferOnlyAlpha && writeDepth && state.alphaReference != 0)
                 {
                     if (!mesh->alpha)
                     {
@@ -2235,7 +2237,7 @@ namespace native_renderer::detail
                     prepared.alphaGroupCount = m_alphaGroups.size() - prepared.alphaGroupFirst;
                 }
                 const uint64_t uniformStart = prep ? ps2_stats::nowUs() : 0;
-                writeUniform(draw, offset, textureMode, conditionalAlpha ? kAlphaFramebufferOnly : kAlphaCutout, paletteOffset);
+                writeUniform(draw, offset, textureMode, framebufferOnlyAlpha ? kAlphaFramebufferOnly : kAlphaCutout, paletteOffset);
                 if (prep)
                     prep->uniformUs += ps2_stats::nowUs() - uniformStart;
                 offset += static_cast<uint32_t>(m_uniformStride);

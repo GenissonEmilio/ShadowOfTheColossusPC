@@ -57,7 +57,9 @@ std::array<uint8_t,3> reference(const std::vector<Layer>&layers,bool probe) {
     std::array<uint8_t,3> colour={0,0,0};float storedDepth=1;
     auto primitive=[&](const Triangle&t,const Layer&l) {
         const float x=(1.0f/64-t.x)/t.width,y=(-1.0f/64-t.y)/t.height;
-        if(x<0 || y<0 || x+y>1)return;
+        // Screen barycentrics are proportional to each vertex's W. For
+        // visible samples the coefficient of a behind-eye vertex is negative.
+        if(x<0 || y<0 || (t.firstW<0 ? x+y<1 : x+y>1))return;
         const float depth=t.firstW ? 1-.1f*((1-x-y)/t.firstW+(x+y)/t.w) : 1-.1f/t.w;
         if(depth<0 || depth>storedDepth)return;
         const float gsAlpha=std::clamp(t.sampledTextureAlpha*(float(t.alpha)/128)*l.opacity,0.f,255.f);
@@ -324,6 +326,16 @@ int main() {
         clipped.triangles.front().w=2;
         clipped.triangles.front().firstW=.075f;
         run("crossing-near-plane",{clipped});
+        // The first vertex is behind the eye. Along either edge W reaches
+        // .1 at t=2/11, so the surviving strip spans projected X+Y from
+        // -.16 to .20. Moving both axes by -.15 puts the centre outside.
+        Triangle eye{1,{128,0,0},96,1,128};
+        eye.firstW=-.1f;
+        eye.x=eye.y=-.3f;
+        eye.width=eye.height=.44f;
+        run("crossing-eye-visible",{one(eye,1)});
+        eye.x=eye.y=-.45f;
+        run("crossing-eye-clipped",{one(eye,1)});
         // The first two mixed triangles batch. The third shares samples
         // with the first and is farther, so its colour must see the first Z.
         Layer boundary;

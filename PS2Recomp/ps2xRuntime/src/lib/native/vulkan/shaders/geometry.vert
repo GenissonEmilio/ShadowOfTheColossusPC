@@ -19,7 +19,7 @@ layout(std430, set = 1, binding = 2) readonly buffer SkinPalettes
 layout(location = 0) out vec2 outUv;
 layout(location = 1) out vec4 outColour;
 layout(location = 2) out float outDepth;
-layout(location = 3) noperspective out float outFog;
+layout(location = 3) out float outFogTimesW;
 
 void main()
 {
@@ -68,7 +68,8 @@ void main()
         outColour.rgb = min(outColour.rgb * shade, vec3(255.0 / 128.0));
     }
 
-    // The GS interpolates its vertex fog linearly in screen space.
-    outFog = draw.state.z == 0u ? 1.0
-        : clamp(draw.fog.w + draw.textureParams.w / max(clip.w, 0.001), 0.0, 255.0) / 255.0;
+    // Keep the fog numerator in clip space so triangles crossing W=0 can
+    // be clipped before the fragment shader recovers screen-linear fog.
+    outFogTimesW = draw.state.z == 0u ? 0.0
+        : clamp(draw.fog.w + draw.textureParams.w / max(clip.w, 0.001), 0.0, 255.0) / 255.0 * clip.w;
 }

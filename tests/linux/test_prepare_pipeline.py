@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/desktop"))
-from compile_inputs import guest_compile_inputs
+from compile_inputs import guest_compile_inputs, raw_guest_compile_inputs
 from pal_vu1 import UnsupportedManager, hash_image, recipes, verified_images
 from pipeline import (GENERATED_HEADER_PREFIX_BYTES, MIB, PAL_BOOT, PAL_VU1_AOT_MODE,
                       WINDOWS_CORE_RECORD, Pipeline, PrecompiledHeader,
@@ -213,6 +213,31 @@ class PreparePipelineTests(unittest.TestCase):
         self.assertIn("pal-vu1-fallback mode=interpreter", pipeline.log.read_text(encoding="utf-8"))
         self.assertTrue(all(not workspace.exists() for workspace in workspaces))
 
+    def test_mpeg_cache_compatibility_requires_the_complete_kit(self):
+        bundle = self.pipeline.bundle
+        stubs = bundle / "source/PS2Recomp/ps2xRuntime/src/lib/Kernel/Stubs"
+        stubs.mkdir(parents=True)
+        driver = bundle / "toolchain/bin/clang++"
+        driver.parent.mkdir(parents=True)
+        files = [stubs / name for name in ("CD.cpp", "MPEG.cpp", "MPEG.h", "CD.h")] + [driver]
+        for path in files:
+            path.write_bytes(b"original")
+        original = raw_guest_compile_inputs(bundle)
+        for path in files[:3]:
+            path.write_bytes(b"mpeg fix")
+        patched = raw_guest_compile_inputs(bundle)
+        self.assertNotEqual(original, patched)
+        with patch.dict("compile_inputs.MPEG_OBJECT_COMPATIBILITY", {patched: original}):
+            self.assertEqual(guest_compile_inputs(bundle), original)
+            for path in files:
+                with self.subTest(path=path):
+                    before = path.read_bytes()
+                    path.write_bytes(before + b"!")
+                    actual = raw_guest_compile_inputs(bundle)
+                    self.assertNotIn(actual, (original, patched))
+                    self.assertEqual(guest_compile_inputs(bundle), actual)
+                    path.write_bytes(before)
+
     def test_redirected_sdk_header_directory_disables_shared_cache(self):
         pipeline = self.pipeline
         include = pipeline.bundle / "toolchain/include"
@@ -226,7 +251,13 @@ class PreparePipelineTests(unittest.TestCase):
         self.assertEqual(pipeline.shared_compile_inputs(), declared)
 
         external = headers.rename(include.parent / "external")
-        headers.symlink_to(external, target_is_directory=True)
+        if sys.platform == "win32":
+            # Directory junctions exercise the reparse-point guard without
+            # requiring the Windows privilege for creating symbolic links.
+            import _winapi
+            _winapi.CreateJunction(str(external), str(headers))
+        else:
+            headers.symlink_to(external, target_is_directory=True)
         header.write_text("#define VALUE 2\n")
         self.assertIsNone(pipeline.shared_compile_inputs())
 
