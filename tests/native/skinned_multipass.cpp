@@ -389,6 +389,32 @@ namespace {
         meshDispHook(ram.data(), &display, nullptr);
         check(draws.size() == 1 && draws.back().state.texture == unrelatedTexture,
               "other USA mesh callers still use the requested texture");
+
+        // USA Agro's mane uses mode zero on two textured grids. Model
+        // texture slot 0 is specular, while slot 7 holds the hair atlas.
+        constexpr uint32_t mane = surface + 3u * 0x120u;
+        constexpr char hairName[] = "horse_hair_mip";
+        put(header + 0x54u, 4u);
+        put(header + 0x44u, 8u);
+        put(textureTable + 7u * 0x20u + 0x10u, textureObjects);
+        put(textureHeaders - 0x1eu, hairName);
+        put(mane + 0x18u, 0x2000009du);
+        put(mane + 0x1cu, 0u);
+        put(buffer + 0x24u, 0x50u << 15u);
+        SET_GPR_U32(&display, 31, kClothMeshReturn);
+        SET_GPR_U32(&select, 5, 3u);
+        meshSetSurfaceHook(ram.data(), &select, nullptr);
+        draws.clear();
+        meshDispHook(ram.data(), &display, nullptr);
+        check(draws.size() == 1 && draws.back().state.texture == selectedTexture &&
+              draws.back().state.framebufferOnlyAlphaFail && draws.back().state.alphaReference == 37u,
+              "USA mane grids use the verified hair atlas and its depth alpha test");
+
+        put(textureHeaders - 0x1eu, char{'x'});
+        draws.clear();
+        meshDispHook(ram.data(), &display, nullptr);
+        check(draws.size() == 1 && draws.back().state.texture == unrelatedTexture,
+              "mode-zero grids from other models retain the requested texture");
     }
 }
 

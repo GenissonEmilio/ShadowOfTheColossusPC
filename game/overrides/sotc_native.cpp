@@ -1070,6 +1070,31 @@ namespace sotc_native
     // texTransResolve builds TEST_1/2 from the selected NTO2 +0x80..8c.
     // With AFAIL FB_ONLY, DATE off, and Z GEQUAL, an alpha comparison of
     // NEVER disables depth writes and GEQUAL makes them conditional.
+    void textureAlphaTest(uint32_t nto2, native_renderer::DrawState &state)
+    {
+        const uint32_t atst = word(nto2 + 0x80u), reference = word(nto2 + 0x84u);
+        const uint32_t afail = word(nto2 + 0x88u), forceAlways = word(nto2 + 0x8Cu);
+        // Requiring the complete raw fields also excludes malformed values
+        // that would leak bits into DATE/DATM or neighboring TEST fields.
+        if (reference > 255u || afail != 1u || forceAlways != 0u)
+            return;
+        if (atst == 0u)
+        {
+            // The FB_ONLY colour path also preserves fragments below the
+            // legacy alpha cutoff. With Z masked, AREF is unused.
+            state.framebufferOnlyAlphaFail = true;
+            state.noDepthWrite = true;
+            return;
+        }
+        // The SCUS opening sky and boss clouds use EQUAL 255. The GS
+        // clamps source alpha to a byte, so only 255 also passes GEQUAL 255.
+        const bool equalMax = !g_palNativeCompare && atst == 4u && reference == 255u;
+        if (atst != 5u && !equalMax)
+            return;
+        state.framebufferOnlyAlphaFail = true;
+        state.alphaReference = static_cast<uint8_t>(reference);
+    }
+
     void surfaceAlphaTest(uint32_t header, uint32_t surface, native_renderer::DrawState &state, uint32_t field = 0x2Cu)
     {
         state.framebufferOnlyAlphaFail = false;
@@ -1098,29 +1123,8 @@ namespace sotc_native
         if (!range(object, 0x24u))
             return;
         const uint32_t nto2 = word(object + 0x20u);
-        if (!range(nto2, 0x90u) || word(nto2) != 0x324F544Eu)
-            return;
-        const uint32_t atst = word(nto2 + 0x80u), reference = word(nto2 + 0x84u);
-        const uint32_t afail = word(nto2 + 0x88u), forceAlways = word(nto2 + 0x8Cu);
-        // Requiring the complete raw fields also excludes malformed values
-        // that would leak bits into DATE/DATM or neighboring TEST fields.
-        if (reference > 255u || afail != 1u || forceAlways != 0u)
-            return;
-        if (atst == 0u)
-        {
-            // The FB_ONLY colour path also preserves fragments below the
-            // legacy alpha cutoff. With Z masked, AREF is unused.
-            state.framebufferOnlyAlphaFail = true;
-            state.noDepthWrite = true;
-            return;
-        }
-        // The SCUS opening sky and boss clouds use EQUAL 255. The GS
-        // clamps source alpha to a byte, so only 255 also passes GEQUAL 255.
-        const bool equalMax = !g_palNativeCompare && atst == 4u && reference == 255u;
-        if (atst != 5u && !equalMax)
-            return;
-        state.framebufferOnlyAlphaFail = true;
-        state.alphaReference = static_cast<uint8_t>(reference);
+        if (range(nto2, 0x90u) && word(nto2) == 0x324F544Eu)
+            textureAlphaTest(nto2, state);
     }
 
     // modelGetDlLayer (0x1096a80): the display list layer of a surface; the
@@ -3405,6 +3409,29 @@ namespace sotc_native
         g_meshSetSurface(rdram, ctx, runtime);
     }
 
+    uint32_t horseManeTexture(uint32_t model, uint32_t surface, uint32_t material)
+    {
+        // USA mane grids on surfaces 3 and 4 still set GIF TME with
+        // texture mode zero. They share Agro's hair atlas with the tail.
+        // The last global transfer can belong to another layer (bird feathers).
+        if ((surface != 3u && surface != 4u) || word(material + 0x18u) != 0x2000009Du)
+            return 0;
+        constexpr uint32_t hairIndex = 7u;
+        const uint32_t table = word(model + 0x40u);
+        if (word(model + 0x44u) <= hairIndex || !palComparisonSpan(table, (hairIndex + 1u) * 0x20u))
+            return 0;
+        const uint32_t object = word(table + hairIndex * 0x20u + 0x10u);
+        if (!palComparisonSpan(object, 0x24u))
+            return 0;
+        const uint32_t nto2 = word(object + 0x20u);
+        const uint32_t physical = nto2 & 0x1FFFFFFFu;
+        constexpr char name[] = "horse_hair_mip";
+        if (!palComparisonSpan(nto2, 0x90u) || physical < 0x1Eu || word(nto2) != 0x324F544Eu ||
+            std::memcmp(g_ram + physical - 0x1Eu, name, sizeof(name)) != 0)
+            return 0;
+        return nto2;
+    }
+
     bool applyMeshMaterial(native_renderer::DrawState &state, bool textured)
     {
         const uint32_t model = g_meshMaterial.header, surface = g_meshMaterial.surface;
@@ -3415,11 +3442,23 @@ namespace sotc_native
         if (offset >= PS2_RAM_SIZE || !palComparisonSpan(base, static_cast<uint32_t>(offset) + 0x120u))
             return false;
         const uint32_t material = base + static_cast<uint32_t>(offset);
+        const uint32_t mode = word(material + 0x1Cu);
+        uint32_t mane = 0;
+        if (textured && mode != 1u && mode != 2u && !g_palNativePreview)
+        {
+            if (mode != 0u || !(mane = horseManeTexture(model, surface, material)))
+                return false;
+        }
         if (state.blend != native_renderer::Blend::Opaque)
             state.blend = surfaceBlend(material);
         state.clamp = surfaceClamp(material);
-        const uint32_t mode = word(material + 0x1Cu);
-        if (textured && (mode == 1u || mode == 2u))
+        if (mane)
+        {
+            state.texture = texture(mane);
+            if (state.texture)
+                textureAlphaTest(mane, state);
+        }
+        else if (textured && (mode == 1u || mode == 2u))
         {
             state.texture = surfaceTexture(model, surface);
             if (state.texture)
