@@ -3227,7 +3227,9 @@ void PS2Runtime::run()
     if (!directVulkan && std::getenv("SOTC_BENCHMARK_TRACE"))
         glBenchmark.emplace("opengl");
 #endif
-    const bool tracePresentationStalls = std::getenv("SOTC_PRESENT_STALL_TRACE") != nullptr;
+    const char *presentationStallTrace = std::getenv("SOTC_PRESENT_STALL_TRACE");
+    const bool tracePresentationStalls = presentationStallTrace != nullptr;
+    const bool traceShortPresentationGaps = presentationStallTrace && std::strcmp(presentationStallTrace, "1") == 0;
     const auto tracePresentation = [&](const char *stage, uint64_t start) -> uint64_t {
         if (!tracePresentationStalls) return 0;
         const auto now = native_renderer::nowUs();
@@ -3491,7 +3493,9 @@ void PS2Runtime::run()
         uint64_t hostFrame = 0;
         uint64_t submissions = 0;
         uint64_t guestVBlank = 0;
-        desktop_video::FrameSource source = desktop_video::FrameSource::Blank;
+        desktop_video::PresentedFrame picture{};
+        uint64_t repeated = 0;
+        uint64_t generated = 0;
     } lastRealTrace;
     struct DisplayTiming
     {
@@ -3610,8 +3614,8 @@ void PS2Runtime::run()
 #endif
                                      desktop_video::frameGenerationAvailable();
         const bool interpolationEnabled = frameGeneration && !hostmenu::isOpen() && !savestates::busy();
-        desktop_video::updatePresentation(visible && hostmenu::settings().vsync,
-                                          native_renderer::tuning().frameCap30, frameGeneration);
+        const bool frameCap30 = native_renderer::tuning().frameCap30;
+        desktop_video::updatePresentation(visible && hostmenu::settings().vsync, frameCap30, frameGeneration);
 #else
         {
             // Renderer setting 'Cap at 30 fps': the picture shown every other
@@ -4432,20 +4436,31 @@ void PS2Runtime::run()
             {
                 const RealFrameTrace current{native_renderer::nowUs(), hostFrames,
                     ps2_stats::vif1Submissions.load(std::memory_order_relaxed),
-                    ps2_stats::vblanks.load(std::memory_order_relaxed), hostFrame.source};
+                    ps2_stats::vblanks.load(std::memory_order_relaxed), hostFrame,
+                    presentation.repeated, presentation.generated};
                 const uint64_t gap = current.atUs - lastRealTrace.atUs;
-                if (lastRealTrace.atUs && desktop_video::presentationStalled(gap))
+                // One repeated picture at 30 FPS can leave a 67 ms gap
+                // without an individual presentation stage taking 100 ms.
+                const bool longGap = desktop_video::presentationStalled(gap) ||
+                                     (traceShortPresentationGaps && frameCap30 && gap >= 60000u);
+                if (lastRealTrace.atUs && longGap)
                 {
                     const auto source = [](desktop_video::FrameSource value) {
                         return value == desktop_video::FrameSource::Native ? "native" : "gs";
                     };
-                    std::fprintf(stderr, "[present-gap] t=%.3f ms=%.2f source=%s->%s hostSwaps=%llu submissions=%llu guestVBlank=%llu->%llu mpegActiveNow=%d\n",
-                                 GetTime(), gap / 1000.0, source(lastRealTrace.source), source(current.source),
+                    std::fprintf(stderr, "[present-gap] t=%.3f ms=%.2f source=%s->%s hostSwaps=%llu submissions=%llu "
+                                         "guestVBlank=%llu->%llu mpegActiveNow=%d repeatedSwaps=%llu generatedSwaps=%llu "
+                                         "revision=%llu->%llu cap30=%d\n",
+                                 GetTime(), gap / 1000.0, source(lastRealTrace.picture.source), source(current.picture.source),
                                  static_cast<unsigned long long>(current.hostFrame - lastRealTrace.hostFrame),
                                  static_cast<unsigned long long>(current.submissions - lastRealTrace.submissions),
                                  static_cast<unsigned long long>(lastRealTrace.guestVBlank),
                                  static_cast<unsigned long long>(current.guestVBlank),
-                                 ps2_stubs::mpegPlaybackActive() ? 1 : 0);
+                                 ps2_stubs::mpegPlaybackActive() ? 1 : 0,
+                                 static_cast<unsigned long long>(current.repeated - lastRealTrace.repeated),
+                                 static_cast<unsigned long long>(current.generated - lastRealTrace.generated),
+                                 static_cast<unsigned long long>(lastRealTrace.picture.revision),
+                                 static_cast<unsigned long long>(current.picture.revision), frameCap30 ? 1 : 0);
                 }
                 lastRealTrace = current;
             }

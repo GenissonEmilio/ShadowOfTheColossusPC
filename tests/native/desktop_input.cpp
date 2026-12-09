@@ -178,9 +178,23 @@ int main(int argc, char **argv)
     assert(data[6] == 255 && data[7] == 1);
     neutral(); delta = {5, -5}; poll(); packet(data);
     auto rx = data[4], ry = data[5];
-    assert(rx > 180 && ry < 80);
+    assert(rx < 80 && ry < 80);
     dt = 1.0f/120.0f; delta = {2.5f,-2.5f}; poll(); packet(data);
     assert(data[4] == rx && data[5] == ry); // equal velocity at 60 / 120 Hz
+    delta = {-2.5f, 0}; poll(); packet(data);
+    assert(data[4] > 180 && data[5] == 128);
+    // Rightward view movement is a negative guest orbit on all desktop inputs.
+    for (int sign : {1, -1}) {
+        neutral(); keys[sign > 0 ? KEY_RIGHT : KEY_LEFT] = true; poll(); packet(data);
+        assert(data[4] == (sign > 0 ? 1 : 255) && data[5] == 128);
+        neutral(); physical[0].index = 0;
+        physical[0].axes[GAMEPAD_AXIS_RIGHT_X] = float(sign);
+        physical[0].axes[GAMEPAD_AXIS_LEFT_X] = float(sign);
+        poll(); packet(data);
+        assert(data[4] == (sign > 0 ? 0 : 255) && data[5] == 128);
+        assert(data[6] == (sign > 0 ? 255 : 0) && data[7] == 128);
+        physical[0] = {};
+    }
     neutral(); packet(data); assert(data[4] == 128 && data[5] == 128);
     // F1 releases the cursor and blocks attacks; held input cannot leak on close.
     mouse[0] = true; menu = true; poll(); assert(!cursor);
@@ -197,16 +211,23 @@ int main(int argc, char **argv)
     neutral(); mouse[0] = true; poll(); assert(packet(data) == 0x8000);
     for (int key : {KEY_F1, KEY_F5, KEY_F8, KEY_F9, KEY_F11}) assert(!desktop_input::validCode(key));
     neutral();
+    // Camera keys still work with capture disabled, including remapped keys.
+    std::ofstream(argv[1]) << "mouse_camera=0\ncamera_right=84\n";
+    setenv("PS2X_DESKTOP_INPUT", argv[1], 1);
+    desktop_input::initialize();
+    neutral(); keys[KEY_T] = true; delta = {-8,0}; poll(); packet(data);
+    assert(!cursor && data[4] == 1 && data[5] == 128);
     // Real user configuration replaces defaults for both keyboard and mouse.
     std::ofstream(argv[1]) << "attack=66\ngrab=-4\nstart=89\nsensitivity=2\ninvert_x=1\ninvert_y=1\nmove_up=84\n";
-    setenv("PS2X_DESKTOP_INPUT", argv[1], 1);
     desktop_input::initialize();
     neutral(); mouse[0] = true; keys[KEY_W] = keys[KEY_ESCAPE] = true; poll();
     assert(packet(data) == 0 && data[7] == 128);
     neutral(); keys[KEY_B] = keys[KEY_T] = keys[KEY_Y] = true; mouse[3] = true; poll();
     assert(packet(data) == (0x8000|0x0800|0x0008) && data[7] == 1);
     neutral(); delta = {3,-3}; poll(); packet(data);
-    assert(data[4] < 60 && data[5] > 195);
+    assert(data[4] > 195 && data[5] > 195);
+    delta = {-3,0}; poll(); packet(data);
+    assert(data[4] < 60 && data[5] == 128);
     // Physical pad remains usable alongside the desktop profile.
     neutral();
     assert(prompt() == PromptStyle::Keyboard);
