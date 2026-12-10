@@ -1,14 +1,17 @@
-"""Relink the v1.2.29 guest objects against a newly built desktop runtime."""
+"""Refresh desktop host archives while retaining the v1.2.29 guest kit."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "tools/desktop"))
+sys.path[:0] = [str(ROOT / "tools" / part) for part in ("desktop", "linux")]
+from build_base import build_base
 from compile_inputs import file_sha256, guest_compile_inputs, guest_generator_metadata, raw_guest_compile_inputs
 
 BASE_TAG = "v1.2.29"
@@ -19,15 +22,51 @@ BASE_SHA256 = {
 }
 BASE_IDS = {"linux-x86_64": "95865799f5010949bb274b2d", "windows-x86_64": "0b6ec1fc47be80f8309d79c3"}
 RUNTIME = "lib/libps2_runtime.a"
+IOP = "lib/libps2_iop.a"
+BASE_LIBRARIES = {"linux-x86_64": "lib/libbase.a", "windows-x86_64": "lib/libsotc-windows-base.a"}
 SOURCES = {"PS2Recomp/ps2xRuntime/src/lib/" + name for name in (
     "Kernel/Stubs/CD.cpp", "Kernel/Stubs/MPEG.cpp", "Kernel/Stubs/MPEG.h",
     "desktop_video.cpp", "native/native_renderer_gl.cpp", "native/vulkan/vk_backend.cpp",
     "native/vulkan/shaders/geometry.vert", "native/vulkan/shaders/geometry.frag",
     "native/vulkan/shaders/native_geometry_spv.h",
 )}
+RUNTIME_SOURCES = SOURCES | {"PS2Recomp/ps2xRuntime/src/lib/" + name for name in (
+    "desktop_frame_pacing.h", "native/shared_presentation_slot.h", "native/native_backend.h",
+    "native/native_renderer.cpp", "native/native_renderer_metal.mm",
+    "native/vulkan/vk_recorded_draw.h", "native/vulkan/vk_desktop_render_worker.h",
+    "native/vulkan/shaders/native_geometry_layout.h",
+)}
+IOP_SOURCES = {"PS2Recomp/ps2xIOP/src/native/" + name for name in ("sound_mixer.cpp", "sound_mixer.h")}
+BASE_SOURCES = {"game/overrides/" + name for name in (
+    "sotc_native.cpp", "sotc_texture_mods.h", "sotc_texture_dds.h", "sotc_texture_bc7.h",
+)} | {"PS2Recomp/ps2xRuntime/src/lib/native/native_backend.h"}
+HOST_SOURCES = RUNTIME_SOURCES | IOP_SOURCES | BASE_SOURCES
 SUPPORT = {"tools/desktop/compile_inputs.py", "tools/desktop/release/runtime_refresh.py",
            "tools/desktop/release/select_compiler.py", "tools/windows/package.py",
-           "tools/linux/build.sh", "tools/linux/test_mpeg_cd_drain.sh", "tests/native/mpeg_cd_drain.cpp"}
+           "tools/linux/build.sh", "tools/linux/build_base.py", "tools/linux/prepare_compiler.py",
+           "tools/linux/stage_source.py", "tools/linux/test_mpeg_cd_drain.sh",
+           "tools/linux/test_campaign_graphics.sh", "tools/linux/test_skinned_multipass.sh",
+           "tests/native/mpeg_cd_drain.cpp", "tests/native/campaign_graphics.cpp",
+           "tests/native/skinned_multipass.cpp", "PS2Recomp/ps2xIOP/tests/native_sound_mixer_tests.cpp"}
+
+
+def supports_refresh(inputs):
+    return SOURCES <= set(inputs) <= HOST_SOURCES | SUPPORT
+
+
+def comparable_source(path):
+    if path.is_file():
+        data = path.read_bytes()
+        return data if b"\0" in data else data.replace(b"\r\n", b"\n")
+
+
+def changed_host_sources(compiler):
+    sources = compiler / "source"
+    changed = {relative for relative in HOST_SOURCES
+               if comparable_source(ROOT / relative) != comparable_source(sources / relative)}
+    if not SOURCES <= changed:
+        raise ValueError("Prior source does not match the v1.2.29 runtime refresh")
+    return changed
 
 
 def production_runtime(compiler, build, system, prefix):
@@ -81,32 +120,74 @@ def refresh_runtime(compiler, build, system, *, prefix=None):
     manifest = json.loads(metadata.read_bytes())
     generator = compiler / ("bin/ps2_recomp.exe" if system == "windows-x86_64" else "bin/ps2_recomp")
     expected = manifest["guest_compile_inputs"]
-    if (manifest["build_id"] != BASE_IDS[system] or manifest["link_inputs"].count(RUNTIME) != 1
+    if (manifest["build_id"] != BASE_IDS[system]
             or guest_generator_metadata(generator) != manifest["guest_generator"]
             or raw_guest_compile_inputs(compiler) != expected):
         raise ValueError("Prior guest compiler inputs or generator mismatch")
-    library = production_runtime(compiler, build, system, prefix)
-    digest = file_sha256(library)
-    if digest == file_sha256(compiler / RUNTIME):
-        raise ValueError("Runtime archive was not updated")
-    for relative in SOURCES | SUPPORT:
-        dest = compiler / "source" / relative
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        # Match each official archive even with a differently configured checkout.
-        if "/Kernel/Stubs/" in relative:
-            data = (ROOT / relative).read_bytes().replace(b"\r\n", b"\n")
-            dest.write_bytes(data.replace(b"\n", b"\r\n") if system == "windows-x86_64" else data)
-        else:
-            shutil.copy2(ROOT / relative, dest)
-    if guest_compile_inputs(compiler) != expected:
-        raise ValueError("Runtime refresh changed guest compiler inputs")
-    shutil.copy2(library, compiler / RUNTIME)
-    identity = hashlib.sha256(b"sotc-desktop-runtime-v1\0" + bytes.fromhex(manifest["build_id"])
-                              + bytes.fromhex(digest))
-    manifest["build_id"] = identity.hexdigest()[:24]
-    manifest.pop("compatible_build_ids", None)
-    metadata.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"Refreshed {system} runtime {manifest['build_id']}, guest input fingerprint {expected}", flush=True)
+    changed = changed_host_sources(compiler)
+    runtime = production_runtime(compiler, build, system, prefix)
+    archives = {RUNTIME: runtime}
+    if changed & BASE_SOURCES:
+        base = BASE_LIBRARIES[system]
+        archives[base] = build / "desktop-windows" / Path(base).name if system == "windows-x86_64" else None
+    if changed & IOP_SOURCES:
+        archives[IOP] = build / "ps2xIOP" / Path(IOP).name
+    if any(manifest["link_inputs"].count(archive) != 1 for archive in archives):
+        raise ValueError("Missing host archive in the published v1.2.29 manifest")
+
+    sources = changed | SUPPORT
+    identity = hashlib.sha256(b"sotc-desktop-runtime-v1\0" + bytes.fromhex(manifest["build_id"]))
+    with tempfile.TemporaryDirectory(prefix=".host-refresh-", dir=compiler) as folder:
+        pending = Path(folder)
+        (pending / "lib").mkdir()
+        for archive, library in archives.items():
+            replacement = pending / archive
+            if library is None:
+                build_base(ROOT, build, replacement)
+            else:
+                shutil.copy2(library, replacement)
+            digest = file_sha256(replacement)
+            if digest == file_sha256(compiler / archive):
+                raise ValueError(f"Host archive was not updated: {archive}")
+            identity.update(bytes.fromhex(digest))
+
+        for relative in sources:
+            dest = pending / "source" / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            # Match each official archive even with a differently configured checkout.
+            if "/Kernel/Stubs/" in relative:
+                data = (ROOT / relative).read_bytes().replace(b"\r\n", b"\n")
+                dest.write_bytes(data.replace(b"\n", b"\r\n") if system == "windows-x86_64" else data)
+            else:
+                shutil.copy2(ROOT / relative, dest)
+        manifest["build_id"] = identity.hexdigest()[:24]
+        manifest.pop("compatible_build_ids", None)
+        (pending / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+        # Restore the extracted kit if validation or a file replacement fails.
+        with ExitStack() as rollback:
+            def install(relative):
+                dest = compiler / relative
+                if dest.exists():
+                    saved = pending / ".previous" / relative
+                    saved.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(dest, saved)
+                    rollback.callback(saved.replace, dest)
+                else:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    rollback.callback(dest.unlink, missing_ok=True)
+                (pending / relative).replace(dest)
+
+            for relative in sorted(sources):
+                install("source/" + relative)
+            if guest_compile_inputs(compiler) != expected:
+                raise ValueError("Runtime refresh changed guest compiler inputs")
+            for archive in archives:
+                install(archive)
+            install("manifest.json")
+            rollback.pop_all()
+    print(f"Refreshed {system} runtime {manifest['build_id']} ({', '.join(archives)}), "
+          f"guest input fingerprint {expected}", flush=True)
 
 
 if __name__ == "__main__":

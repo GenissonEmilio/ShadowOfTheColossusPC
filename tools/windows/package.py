@@ -30,6 +30,7 @@ from compiler_recipe import refresh_recipe
 import runtime_refresh as native
 from compile_inputs import guest_compile_inputs, guest_generator_metadata
 from model import VERSION
+from select_compiler import validate_native_checkout
 from stage_source import stage_source
 
 
@@ -220,7 +221,9 @@ def package(build, prefix, destination, previous=None, *, refresh=False, recipe_
         if native_refresh:
             if previous[1] != native.BASE_SHA256[PLATFORM]:
                 raise ValueError("Runtime refresh requires the published v1.2.29 Windows kit")
-            native.refresh_runtime(root / "compiler", build, PLATFORM, prefix=prefix)
+            compiler = root / "compiler"
+            validate_native_checkout(PLATFORM, compiler / "source")
+            native.refresh_runtime(compiler, build, PLATFORM, prefix=prefix)
             copy(exactly_one(build, "sotc-video-tool.exe"), root / "compiler/bin/sotc-video-tool.exe")
         elif refresh:
             refresh_runtime(root, build, prefix)

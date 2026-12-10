@@ -1294,7 +1294,7 @@ class Launcher:
         page.pack_start(label(tr("Mods de textura"), "section-title"), False, False, 0)
         panel = self.texture_panel = box(spacing=14, classes=("panel", "graphics-panel"))
         panel.pack_start(label(tr("Pacote de texturas"), "panel-title"), False, False, 0)
-        panel.pack_start(label(tr("Selecione a pasta que contém os PNGs nomeados pelo código do port. As mudanças valem na próxima abertura do jogo."),
+        panel.pack_start(label(tr("Na edição USA, selecione a pasta com PNGs ou DDS (BC1, BC2, BC3 ou BC7). O jogo aplica as imagens com os mesmos identificadores e proporções das texturas exportadas pelo port. As mudanças valem na próxima abertura."),
                                "muted", wrap=True), False, False, 0)
         self.texture_status = label("", "status", wrap=True)
         panel.pack_start(self.texture_status, False, False, 0)
@@ -1339,8 +1339,11 @@ class Launcher:
 
     def refresh_texture_pack(self):
         folder, _ = self.texture_mods.preferences()
-        if folder:
-            text = tr("Ativo: {name}") if folder.is_dir() else tr("Pasta indisponível: {name}")
+        if self.library.is_pal:
+            self.texture_status.set_text(tr("A edição PAL usa as texturas originais."))
+            self.texture_status.set_tooltip_text(None)
+        elif folder:
+            text = tr("Pacote selecionado · {name}") if folder.is_dir() else tr("Pasta indisponível: {name}")
             self.texture_status.set_text(text.format(name=folder.name))
             self.texture_status.set_tooltip_text(str(folder))
         else:
@@ -1795,7 +1798,8 @@ class Launcher:
     def refresh_prepare_controls(self):
         idle = not (self.busy or self.process or self.controller_process)
         self.compile_button.set_sensitive(bool(self.library.disc) and idle)
-        self.texture_panel.set_sensitive(idle)
+        self.texture_panel.set_sensitive(idle and not self.library.is_pal)
+        self.refresh_texture_pack()
         self.campaign_language_choice.set_sensitive(idle and bool(self.library.disc))
         assists_available = idle and bool(self.library.disc) and not self.library.is_pal
         self.health_choice.set_sensitive(assists_available)

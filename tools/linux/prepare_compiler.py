@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """Stage a ROM-free, relocatable Clang/GCC + PS2Recomp compilation kit."""
 from pathlib import Path
-import concurrent.futures
-import hashlib
 import json
-import os
 import re
 import shutil
 import subprocess
 import sys
+from build_base import build_base
 from compiler_key import compiler_key
 from stage_source import stage_source
 
@@ -76,35 +74,7 @@ subprocess.run(['g++', '-std=c++20', '-O2', '-static-libstdc++', '-static-libgcc
     '-lGL', '-lX11', '-ldl', '-pthread', '-lm',
     '-o', str(OUT / 'bin/sotc-input-tool')], check=True)
 
-includes=ROOT / 'PS2Recomp/ps2xRuntime/include'
-base_dir=ROOT / 'artifacts/base'
-base_dir.mkdir(parents=True,exist_ok=True)
-sources=[ROOT / 'PS2Recomp/ps2xRuntime/src/main.cpp',*sorted((ROOT / 'game/overrides').glob('*.cpp'))]
-flags=['g++','-std=c++20','-O2','-DNDEBUG','-msse4.1','-fno-strict-aliasing','-DPS2_RUNTIME_LOGS=1',
-       '-DPS2X_ENABLE_IOP_RPC_TRACE=0','-DPS2X_VU1_TRUST_FPU=1','-I'+str(includes),'-I'+str(ROOT / 'PS2Recomp/ps2xIOP/include'),
-       '-I'+str(BUILD / '_deps/raylib-src/src')]
-def compile_source(item):
-    i,src=item; obj=base_dir / f'base-{i}.o'
-    subprocess.run([*flags,'-c',str(src),'-o',str(obj)],check=True)
-    return str(obj)
-base_hash=hashlib.sha256(repr(flags).encode()+subprocess.check_output(['g++','--version']))
-for folder in (ROOT / 'game/overrides',includes,ROOT / 'PS2Recomp/ps2xIOP/include'):
-    for src in sorted(folder.rglob('*')):
-        if src.is_file():base_hash.update(src.read_bytes())
-base_hash.update(sources[0].read_bytes())
-base_key=base_dir / 'key.txt'
-objects=[str(base_dir / f'base-{i}.o') for i in range(len(sources))]
-if not (base_key.is_file() and base_key.read_text()==base_hash.hexdigest() and all(Path(p).is_file() for p in objects)):
-    try:
-        workers=max(1,min(2,int(os.environ.get('SOTC_BUILD_JOBS','2'))))
-    except ValueError:
-        workers=1
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        objects=list(pool.map(compile_source,enumerate(sources)))
-    base_key.write_text(base_hash.hexdigest())
-base=OUT / 'lib/libbase.a';base.parent.mkdir(exist_ok=True)
-base.unlink(missing_ok=True)
-subprocess.run(['ar','rcs',str(base),*objects],check=True)
+build_base(ROOT, BUILD, OUT / 'lib/libbase.a')
 link_inputs=['lib/libbase.a']
 for pattern in ('libps2_runtime.a','libps2_iop.a','libraylib.a'):
     found=list(BUILD.rglob(pattern))

@@ -461,7 +461,7 @@ namespace native_renderer::detail
             uint32_t framePalette(const float *qwords, uint32_t count) override;
             void rewriteFramePalette(uint32_t handle, const float *qwords, uint32_t count) override;
             void uploadTexture(uint64_t id, uint32_t width, uint32_t height, const uint8_t *pixels, uint32_t levels) override;
-            void draw(uint64_t id, const float clip[16], const DrawState &state) override;
+            void draw(uint64_t id, const float clip[16], const DrawState &state, float nearClip) override;
 #if defined(SOTC_DESKTOP_VULKAN_WORKER)
             void endFrameWithDraws(std::vector<Draw> &draws, uint32_t width, uint32_t height);
 #endif
@@ -1837,11 +1837,11 @@ namespace native_renderer::detail
             }
         }
 
-        void VulkanBackend::draw(uint64_t id, const float clip[16], const DrawState &state)
+        void VulkanBackend::draw(uint64_t id, const float clip[16], const DrawState &state, float nearClip)
         {
             if (!clip || m_deviceFailed)
                 return;
-            m_draws.emplace_back(id, clip, state);
+            m_draws.emplace_back(id, clip, state, nearClip);
         }
 
 #if defined(SOTC_DESKTOP_VULKAN_WORKER)
@@ -1999,6 +1999,7 @@ namespace native_renderer::detail
             uniforms.paletteOffset = paletteOffset;
             uniforms.screenSize[0] = static_cast<float>(m_target->extent.width);
             uniforms.screenSize[1] = static_cast<float>(m_target->extent.height);
+            uniforms.screenSize[2] = draw.nearClip;
             if (fogActive() && state.fogged && !state.background && !state.reflectionSource)
             {
                 uniforms.depthFog[0] = m_fog.start;

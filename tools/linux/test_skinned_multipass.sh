@@ -11,6 +11,7 @@ wraps=(
   _ZN15native_renderer7hasMeshEm
   _ZN15native_renderer11gpuSkinningEv
   _ZN15native_renderer4drawEmPKfRKNS_9DrawStateE
+  _ZN15native_renderer6detail16drawWithNearClipEmPKfRKNS_9DrawStateEf
   _ZN15native_renderer10uploadMeshEmPKNS_6VertexEjb
   _ZN15native_renderer17uploadSkinnedMeshEmPKNS_10SkinVertexEjPKjj
   _ZN15native_renderer9frameMeshEj

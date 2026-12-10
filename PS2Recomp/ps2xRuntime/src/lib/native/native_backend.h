@@ -11,6 +11,9 @@
 
 namespace native_renderer::detail
 {
+    inline constexpr float kDefaultNearClip = 0.1f;
+    void drawWithNearClip(uint64_t mesh, const float clip[16], const DrawState &state, float nearClip);
+
     void setInEmulator(bool emulator); // the backend's probe (native_renderer::inEmulator)
 
 #if defined(__ANDROID__)
@@ -96,7 +99,7 @@ namespace native_renderer::detail
         virtual bool hasTexture(uint64_t id) = 0;
         virtual void uploadTexture(uint64_t id, uint32_t width, uint32_t height, const uint8_t *rgba, uint32_t levels) = 0;
         virtual void beginFrame() = 0;
-        virtual void draw(uint64_t mesh, const float clip[16], const DrawState &state) = 0;
+        virtual void draw(uint64_t mesh, const float clip[16], const DrawState &state, float nearClip = kDefaultNearClip) = 0;
         virtual void setFog(const Fog &fog) = 0;
         virtual void setBloom(const Bloom &bloom) = 0;
         virtual void addScreenBlur(const ScreenBlur &blur) = 0;

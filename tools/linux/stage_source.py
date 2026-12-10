@@ -5,6 +5,11 @@ import shutil
 import tempfile
 
 
+SOURCE_DIRS = ('PS2Recomp', 'game', 'tools', 'tests', 'docs')
+SOURCE_FILES = ('LICENSE', 'README.md', 'celosia')
+IGNORED_NAMES = ('__pycache__', '.git', 'out', 'pt-BR.xdelta')
+
+
 def stage_source(root, build, output):
     """Replace only output/source after a complete successful copy.
 
@@ -29,12 +34,11 @@ def stage_source(root, build, output):
             target.parent.mkdir(parents=True, exist_ok=True)
             if source.is_dir():
                 shutil.copytree(source, target,
-                                ignore=shutil.ignore_patterns('__pycache__', '.git', 'out', 'pt-BR.xdelta'))
+                                ignore=shutil.ignore_patterns(*IGNORED_NAMES))
             else:
                 shutil.copy2(source, target, follow_symlinks=True)
 
-        for name in ('PS2Recomp', 'game', 'tools', 'tests', 'docs',
-                     'LICENSE', 'README.md', 'celosia'):
+        for name in (*SOURCE_DIRS, *SOURCE_FILES):
             copy(root/name, pending/name)
         for name in ('raylib.h', 'raymath.h', 'rlgl.h'):
             copy(build/'_deps/raylib-src/src'/name, pending/'raylib'/name)

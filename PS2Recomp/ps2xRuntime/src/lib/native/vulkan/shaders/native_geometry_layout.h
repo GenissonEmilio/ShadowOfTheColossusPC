@@ -34,7 +34,7 @@ namespace native_renderer::vulkan_shaders
         uint32_t paletteOffset; // First qword of the draw's skin palette.
         uint32_t padding[2];
         float depthFog[4];    // Start, width, steps, enabled.
-        float screenSize[4];  // Render width and height.
+        float screenSize[4];  // Render width, height, perspective near plane.
     };
 
     static_assert(sizeof(GeometryUniforms) == 320);

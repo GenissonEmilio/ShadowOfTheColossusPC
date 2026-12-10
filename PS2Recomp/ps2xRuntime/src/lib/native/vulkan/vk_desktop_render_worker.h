@@ -200,11 +200,11 @@ namespace native_renderer::detail
             m_pendingVertices = m_pendingIndices = 0;
         }
 
-        void draw(uint64_t mesh, const float clip[16], const DrawState &state) override
+        void draw(uint64_t mesh, const float clip[16], const DrawState &state, float nearClip = kDefaultNearClip) override
         {
             if (!clip)
                 return;
-            m_recording.draws.emplace_back(mesh, clip, state);
+            m_recording.draws.emplace_back(mesh, clip, state, nearClip);
         }
 
         void setFog(const Fog &fog) override { m_recording.fog = fog; }
@@ -516,7 +516,7 @@ namespace native_renderer::detail
             {
                 for (auto &draw : frame.draws)
                     if (resolvePalette(draw))
-                        m_backend->draw(draw.mesh, draw.clip, draw.state);
+                        m_backend->draw(draw.mesh, draw.clip, draw.state, draw.nearClip);
             }
             m_backend->setFog(frame.fog);
             m_backend->setBloom(frame.bloom);
