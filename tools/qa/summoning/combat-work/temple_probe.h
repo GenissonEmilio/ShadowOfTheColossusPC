@@ -1407,7 +1407,7 @@ bool routeNativeKnightField(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime
     if ((directField && !continueFieldReady) || (!directField && coldField))
         return true;
 
-    if ((!directField && frame < 5850u) || fieldWaypoint >= 2u ||
+    if ((!directField && frame < 5850u) || fieldWaypoint >= 2u || bacia_floor_qa::arenaTransferFrame ||
         (word(ram, 0x01465D30u) & 1u))
         return true;
     if (fieldWaypoint == 1u && frame < fieldShoreArrival + 360u)

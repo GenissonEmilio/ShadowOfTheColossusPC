@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sotc_free_roam.h"
+#include "sotc_achievements.h"
 #include "qa_placement.h"
 
 #include <array>
@@ -20,6 +21,7 @@ using sotc_free_roam::inRam;
 using sotc_free_roam::word;
 
 inline uint32_t observedFloor = 0;
+inline uint64_t arenaTransferFrame = 0;
 inline PS2Runtime::RecompiledFunction originalFindInObject = nullptr;
 inline PS2Runtime::RecompiledFunction originalAddSurface = nullptr;
 inline PS2Runtime::RecompiledFunction originalFindInGroup = nullptr;
@@ -332,6 +334,19 @@ inline uint32_t activeColossus(const uint8_t *ram)
     return inRam(actor, 0x1230u) && ram[actor + 8u] == 9u ? actor : 0;
 }
 
+inline bool selectedEncounterBooted(const uint8_t *ram)
+{
+    const uint32_t selected = sotc_free_roam::chosenBoss;
+    const uint32_t records = sotc_free_roam::bossRecords(ram);
+    const uint32_t active = word(ram, 0x01465AD4u);
+    if (!records || !selected || selected > sotc_free_roam::kBossCount ||
+        active != records + (selected - 1u) * sotc_free_roam::kRecordSize)
+        return false;
+    const uint32_t bit = word(ram, active + 0x1Cu);
+    return bit >= 0x38u && bit <= 0x57u &&
+           (ram[sotc_achievements::usa.gameFlags + bit / 8u] & (1u << (bit % 8u)));
+}
+
 inline constexpr uint32_t setGeometryAndUnparent = 0x01341448u;
 inline constexpr uint32_t setLandingStatus = 0x010D8158u;
 
@@ -421,7 +436,6 @@ inline void probe(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime, uint64_t
     static uint32_t spawnWorkspace = 0;
     static SpawnSurface playerSurface{}, colossusSurface{};
     static uint64_t normalPlayAt = 0;
-    static uint64_t movedAt = 0;
     static bool reportedAfterTransfer = false;
     static bool checkedMove = false;
     static bool sawEncounterDemo = false;
@@ -437,16 +451,18 @@ inline void probe(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime, uint64_t
         // camera. Transfer after the game gives movement back to Wander.
         constexpr uint32_t gameMode = 0x01465D30u;
         const bool demo = word(ram, gameMode) & 1u;
-        if (nativeField && boss && demo)
+        const bool encounterBooted = nativeField && boss && selectedEncounterBooted(ram);
+        if (encounterBooted && demo)
             sawEncounterDemo = true;
-        if (demo)
+        const bool nativeControl = !demo && (!nativeField || (encounterBooted && sawEncounterDemo));
+        if (!nativeControl)
             normalPlayAt = 0;
         else if (!normalPlayAt)
             normalPlayAt = vblank;
         // Exit the cutscene before transferring on a later simulation update.
-        const bool ready = !demo && (!nativeField || sawEncounterDemo) &&
+        const bool ready = nativeControl &&
                            (!sotc_free_roam::chosenBoss || (boss && vblank >= normalPlayAt + 30u));
-        if (!movedAt && ready)
+        if (!arenaTransferFrame && ready)
         {
             const bool movedBoss = !boss || moveToSpawn(ram, ctx, runtime, spawnWorkspace, boss,
                                                         bacia_qa::colossusStart, colossusSurface, bacia_qa::colossusRotation,
@@ -456,12 +472,12 @@ inline void probe(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime, uint64_t
             const bool movedPlayer = movedBoss && moveToSpawn(ram, ctx, runtime, spawnWorkspace, player,
                                                                playerStart, playerSurface, bacia_qa::playerRotation,
                                                                /*bindAtSpawn=*/false);
-            movedAt = vblank;
+            arenaTransferFrame = vblank;
             checkedMove = !movedPlayer;
             if (!movedPlayer)
                 std::fputs("[bacia-arena] native transfer failed\n", stderr);
         }
-        if (movedAt && !checkedMove && vblank > movedAt)
+        if (arenaTransferFrame && !checkedMove && vblank > arenaTransferFrame)
         {
             const bool arrived = inArena(ram, player) && (!sotc_free_roam::chosenBoss || inArena(ram, boss));
             if (!reportedAfterTransfer)
@@ -470,7 +486,7 @@ inline void probe(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime, uint64_t
                 std::fprintf(stderr, "[bacia-arena] after transfer player ground=%08x colossus ground=%08x vblank=%llu\n",
                              ground, boss ? word(ram, boss + 0x150u) : 0u, static_cast<unsigned long long>(vblank));
             }
-            if (arrived || vblank >= movedAt + 30u)
+            if (arrived || vblank >= arenaTransferFrame + 30u)
             {
                 bacia_qa::independentArenaActive.store(arrived, std::memory_order_release);
                 std::fprintf(stderr, "[bacia-arena] active=%u player=%08x colossus=%08x floor=%08x vblank=%llu\n",
