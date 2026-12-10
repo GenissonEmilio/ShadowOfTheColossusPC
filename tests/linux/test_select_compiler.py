@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -395,6 +396,29 @@ class StableCompilerTests(unittest.TestCase):
         with (patch.object(selector, "git", side_effect=[approved, "game/overrides/other.h\0"]),
               self.assertRaisesRegex(ValueError, "outside the v1.2.29 refresh")):
             selector.validate_native_checkout(LINUX, None)
+
+    def test_windows_working_tree_ignores_crlf_from_a_different_git(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            fixtures = {
+                "LICENSE": (b"same content\n", b"same content\r\n"),
+                "tool.cpp": (b"before\n", b"after\r\n"),
+                "data.bin": (b"\x00same\n", b"\x00same\r\n"),
+            }
+            subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+            subprocess.run(["git", "config", "--local", "core.autocrlf", "false"], cwd=root, check=True)
+            for name, (original, _) in fixtures.items():
+                (root / name).write_bytes(original)
+            subprocess.run(["git", "add", "-f", "--", *fixtures], cwd=root, check=True)
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                            "commit", "--quiet", "-m", "baseline"], cwd=root, check=True)
+            for name, (_, updated) in fixtures.items():
+                (root / name).write_bytes(updated)
+            with patch.object(selector.native, "ROOT", root):
+                self.assertEqual(selector.changed_inputs("HEAD", WINDOWS, working_tree=True),
+                                 ["data.bin", "tool.cpp"])
+                self.assertEqual(selector.changed_inputs("HEAD", LINUX, working_tree=True),
+                                 ["LICENSE", "data.bin", "tool.cpp"])
 
     def test_git_free_checkout_checks_the_prior_corresponding_source(self):
         native = selector.native
