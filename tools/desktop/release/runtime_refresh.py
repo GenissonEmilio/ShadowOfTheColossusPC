@@ -1,4 +1,4 @@
-"""Refresh desktop host archives while retaining the v1.2.29 guest kit."""
+"""Refresh desktop host archives while retaining the published guest kit."""
 import argparse
 from contextlib import ExitStack
 import hashlib
@@ -12,23 +12,26 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "tools" / part) for part in ("desktop", "linux")]
 from build_base import build_base
+from build_input_tool import build_input_tool
 from compile_inputs import file_sha256, guest_compile_inputs, guest_generator_metadata, raw_guest_compile_inputs
 
-BASE_TAG = "v1.2.29"
-BASE_COMMIT = "857cbbb9621e0c0637c813bfa90a26f3a4b7e691"
+BASE_TAG = "v1.2.30"
+BASE_COMMIT = "18e2867e5eb957242733bcda4368f4b959f57353"
 BASE_SHA256 = {
-    "linux-x86_64": "e088a99f9288c236e3a5b178260bb183fa4395241d099e9d535a728bb5d91742",
-    "windows-x86_64": "8e29c2a8d4b7a8ad1a609d8c4460a78a0e807f8708d39237814e6d770786d78b",
+    "linux-x86_64": "358828327b24eb5bff324b8ec4c3388daab0163b7200e1683252c9446ef7f52c",
+    "windows-x86_64": "b44cd828cc268c1db67f7a4c1b45f653f8167c09c15cf91374189bc10b9fdd5a",
 }
-BASE_IDS = {"linux-x86_64": "95865799f5010949bb274b2d", "windows-x86_64": "0b6ec1fc47be80f8309d79c3"}
+BASE_RAW_GUEST_INPUTS = {
+    "linux-x86_64": "8b91785dc1aa7662fcee23f42b8d0605970346feaa8d6c9418182514097d514e",
+    "windows-x86_64": "54864ef6dd576c6e610824fa5c4d3ffb19819d2d1b66695b94ecb30386abc219",
+}
+BASE_IDS = {"linux-x86_64": "110a1a550d792b46514675ca", "windows-x86_64": "3dfe62001cb150e05c334d19"}
 RUNTIME = "lib/libps2_runtime.a"
 IOP = "lib/libps2_iop.a"
 BASE_LIBRARIES = {"linux-x86_64": "lib/libbase.a", "windows-x86_64": "lib/libsotc-windows-base.a"}
 SOURCES = {"PS2Recomp/ps2xRuntime/src/lib/" + name for name in (
-    "Kernel/Stubs/CD.cpp", "Kernel/Stubs/MPEG.cpp", "Kernel/Stubs/MPEG.h",
-    "desktop_video.cpp", "native/native_renderer_gl.cpp", "native/vulkan/vk_backend.cpp",
-    "native/vulkan/shaders/geometry.vert", "native/vulkan/shaders/geometry.frag",
-    "native/vulkan/shaders/native_geometry_spv.h",
+    "Kernel/Stubs/MPEG.cpp", "desktop_input.cpp", "host_gamepad.h", "host_menu.cpp",
+    "native/native_renderer_gl.cpp", "ps2_pad.cpp", "ps2_runtime.cpp",
 )}
 RUNTIME_SOURCES = SOURCES | {"PS2Recomp/ps2xRuntime/src/lib/" + name for name in (
     "desktop_frame_pacing.h", "native/shared_presentation_slot.h", "native/native_backend.h",
@@ -40,10 +43,13 @@ IOP_SOURCES = {"PS2Recomp/ps2xIOP/src/native/" + name for name in ("sound_mixer.
 BASE_SOURCES = {"game/overrides/" + name for name in (
     "sotc_native.cpp", "sotc_texture_mods.h", "sotc_texture_dds.h", "sotc_texture_bc7.h",
 )} | {"PS2Recomp/ps2xRuntime/src/lib/native/native_backend.h"}
-HOST_SOURCES = RUNTIME_SOURCES | IOP_SOURCES | BASE_SOURCES
+INPUT_SOURCES = {"tools/linux/controller_profile.h", "tools/linux/input_tool.cpp"}
+HOST_SOURCES = RUNTIME_SOURCES | IOP_SOURCES | BASE_SOURCES | INPUT_SOURCES
 SUPPORT = {"tools/desktop/compile_inputs.py", "tools/desktop/release/runtime_refresh.py",
            "tools/desktop/release/select_compiler.py", "tools/windows/package.py",
-           "tools/linux/build.sh", "tools/linux/build_base.py", "tools/linux/prepare_compiler.py",
+           "tools/linux/build.sh", "tools/linux/build_base.py", "tools/linux/build_input_tool.py",
+           "tools/linux/prepare_compiler.py", "tools/linux/test_gamepad_mapping.py",
+           "tools/linux/test_renderer_states.sh",
            "tools/linux/stage_source.py", "tools/linux/test_mpeg_cd_drain.sh",
            "tools/linux/test_campaign_graphics.sh", "tools/linux/test_skinned_multipass.sh",
            "tests/native/mpeg_cd_drain.cpp", "tests/native/campaign_graphics.cpp",
@@ -65,7 +71,7 @@ def changed_host_sources(compiler):
     changed = {relative for relative in HOST_SOURCES
                if comparable_source(ROOT / relative) != comparable_source(sources / relative)}
     if not SOURCES <= changed:
-        raise ValueError("Prior source does not match the v1.2.29 runtime refresh")
+        raise ValueError(f"Prior source does not match the {BASE_TAG} runtime refresh")
     return changed
 
 
@@ -122,7 +128,7 @@ def refresh_runtime(compiler, build, system, *, prefix=None):
     expected = manifest["guest_compile_inputs"]
     if (manifest["build_id"] != BASE_IDS[system]
             or guest_generator_metadata(generator) != manifest["guest_generator"]
-            or raw_guest_compile_inputs(compiler) != expected):
+            or raw_guest_compile_inputs(compiler) != BASE_RAW_GUEST_INPUTS[system]):
         raise ValueError("Prior guest compiler inputs or generator mismatch")
     changed = changed_host_sources(compiler)
     runtime = production_runtime(compiler, build, system, prefix)
@@ -133,9 +139,10 @@ def refresh_runtime(compiler, build, system, *, prefix=None):
     if changed & IOP_SOURCES:
         archives[IOP] = build / "ps2xIOP" / Path(IOP).name
     if any(manifest["link_inputs"].count(archive) != 1 for archive in archives):
-        raise ValueError("Missing host archive in the published v1.2.29 manifest")
+        raise ValueError(f"Missing host archive in the published {BASE_TAG} manifest")
 
     sources = changed | SUPPORT
+    windows = system == "windows-x86_64"
     identity = hashlib.sha256(b"sotc-desktop-runtime-v1\0" + bytes.fromhex(manifest["build_id"]))
     with tempfile.TemporaryDirectory(prefix=".host-refresh-", dir=compiler) as folder:
         pending = Path(folder)
@@ -151,13 +158,24 @@ def refresh_runtime(compiler, build, system, *, prefix=None):
                 raise ValueError(f"Host archive was not updated: {archive}")
             identity.update(bytes.fromhex(digest))
 
+        input_tool = None
+        if changed & INPUT_SOURCES:
+            input_tool = "bin/" + ("sotc-input-tool.exe" if windows else "sotc-input-tool")
+            (pending / "bin").mkdir()
+            if windows:
+                shutil.copy2(build / "desktop-windows" / Path(input_tool).name, pending / input_tool)
+            else:
+                build_input_tool(ROOT, build, pending / input_tool)
+            if file_sha256(pending / input_tool) == file_sha256(compiler / input_tool):
+                raise ValueError(f"Host tool was not updated: {input_tool}")
+
         for relative in sources:
             dest = pending / "source" / relative
             dest.parent.mkdir(parents=True, exist_ok=True)
             # Match each official archive even with a differently configured checkout.
             if "/Kernel/Stubs/" in relative:
                 data = (ROOT / relative).read_bytes().replace(b"\r\n", b"\n")
-                dest.write_bytes(data.replace(b"\n", b"\r\n") if system == "windows-x86_64" else data)
+                dest.write_bytes(data.replace(b"\n", b"\r\n") if windows else data)
             else:
                 shutil.copy2(ROOT / relative, dest)
         manifest["build_id"] = identity.hexdigest()[:24]
@@ -184,9 +202,12 @@ def refresh_runtime(compiler, build, system, *, prefix=None):
                 raise ValueError("Runtime refresh changed guest compiler inputs")
             for archive in archives:
                 install(archive)
+            if input_tool:
+                install(input_tool)
             install("manifest.json")
             rollback.pop_all()
-    print(f"Refreshed {system} runtime {manifest['build_id']} ({', '.join(archives)}), "
+    refreshed = [*archives, *([input_tool] if input_tool else [])]
+    print(f"Refreshed {system} runtime {manifest['build_id']} ({', '.join(refreshed)}), "
           f"guest input fingerprint {expected}", flush=True)
 
 
