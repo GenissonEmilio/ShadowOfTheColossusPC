@@ -368,11 +368,21 @@ def probe(out):
         (out / 'adaptive-preferences.json').write_text(json.dumps({'mouse_confirm': True, 'modes': 4,
              'health_and_grip_persisted': True, 'environment_verified': True}))
 
-        app.set_menu_open(False)
-        app.navigate('home')
-        settled_allocation(app.nav['summoning'])
-        click(window, app.nav['summoning'])
-        assert app.menu_page[0] == 'summoning'
+        def open_summoning():
+            settle(lambda: not app.menu_open and not app.menu_popup.get_mapped()
+                   and not app.menu_overlay.get_mapped() and not app.menu_revealer.get_mapped()
+                   and not app.stack.get_transition_running(),
+                   'The previous menu still covers the Summoning rail button')
+            button = app.nav['summoning']
+            controller_focus.reveal(button)
+            settled_allocation(button)
+            click(window, button)
+            assert app.menu_page[0] == 'summoning'
+
+        assert key(window, Gdk.KEY_Escape)
+        if app.menu_open:
+            assert key(window, Gdk.KEY_Escape)
+        open_summoning()
         assert app.summoning_picker.is_ancestor(app.menu_popup)
         assert len(app.summoning_picker.get_model()) == 17
         assert not app.menu_tabs.get_visible()
@@ -384,7 +394,7 @@ def probe(out):
         click(window, app.summoning_start)
         assert launches == [3] and not app.menu_open
         assert window.get_focus() == app.nav['summoning']
-        click(window, app.nav['summoning'])
+        open_summoning()
         app.summoning_picker.set_active(0)
         settled_allocation(app.summoning_start)
         draws = []
