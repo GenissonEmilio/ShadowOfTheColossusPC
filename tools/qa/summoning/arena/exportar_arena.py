@@ -40,6 +40,8 @@ def export_meshes(collection, depsgraph, include_materials=False):
                 'vertices': [tuple(world @ vertex.co) for vertex in mesh.vertices],
                 'triangles': triangles,
             }
+            if obj.get('collision_surface'):
+                exported['surface'] = obj['collision_surface']
             if include_materials:
                 exported['materials_rgba_linear'] = [tuple(mat.diffuse_color) if mat else None
                                                      for mat in mesh.materials]

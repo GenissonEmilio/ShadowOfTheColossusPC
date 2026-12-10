@@ -160,8 +160,26 @@ if PROFILE.basin_depth:
 else:
     floor, triangles = floor_grid([-40, -32, -24, -16, -8, 0, 8, 16, 24, 32, 40],
                                   [-37, -28, -19, -10, -1, 8, 17, 26, 35, 44], 0)
-    block('COL · Piso contínuo', 0, 3.5, 80, 81, -.4, 0, STONE, collision)
+    platform = block('COL · Piso contínuo', 0, 3.5, 80, 81, -.4, 0, STONE, collision)
+    if OPTIONS.colossus == 'gaius':
+        platform['collision_surface'] = 'gaius_floor'
 mesh('Piso — areia vulcânica', floor, triangles, [RNG.choice(SAND) for _ in triangles])
+
+if OPTIONS.colossus == 'gaius':
+    # An original raised disk, assigned the same impact surface class the
+    # native sword script looks for. The radius leaves room to dodge across it.
+    sectors = 16
+    radius = 5.2
+    disk = [(0.0, 0.0, .22)] + [
+        (radius * math.cos(i * math.tau / sectors),
+         radius * math.sin(i * math.tau / sectors), .22)
+        for i in range(sectors)
+    ]
+    faces = [(0, i + 1, (i + 1) % sectors + 1) for i in range(sectors)]
+    mesh('Piso · Disco de impacto', disk, faces,
+         [(198, 204, 200) if i % 2 else (190, 197, 192) for i in range(sectors)])
+    plate = mesh('COL · Disco de impacto', disk, faces, STONE, collision)
+    plate['collision_surface'] = 'gaius_impact_plate'
 
 # Duas entradas deslocadas, uma ao sul e outra ao norte. As paredes e as
 # barreiras externas possuem volumes de colisão com as mesmas dimensões.

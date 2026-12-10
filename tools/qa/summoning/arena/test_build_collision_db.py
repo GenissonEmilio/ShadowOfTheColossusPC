@@ -131,6 +131,29 @@ class CollisionDBTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "degenerada"):
             build_collision_db(self.export, full_mesh=True)
 
+    def test_impact_plate_and_support_have_distinct_attributes(self):
+        platform = next(mesh for mesh in self.export["meshes"] if mesh["name"] == "COL · Piso contínuo")
+        platform["surface"] = "gaius_floor"
+        self.export["meshes"].append({
+            "name": "COL · Disco de impacto",
+            "surface": "gaius_impact_plate",
+            "vertices": [[-4, 0.22, 4], [4, 0.22, 4], [0, 0.22, -4]],
+            "triangles": [[0, 1, 2]],
+        })
+        self.blob = build_collision_db(self.export, full_mesh=True).relocated(self.address)
+        attributes = self.pointer(0x34)
+        self.assertEqual(self.read("I", 0x30), (3,))
+        self.assertEqual(self.read("I", attributes), (0x1000,))
+        self.assertEqual(self.read("I", attributes + 16), (0x00201800,))
+        self.assertEqual(self.read("I", attributes + 32), (0x00200C00,))
+        part = self.pointer(8)
+        faces = self.pointer(part + 0x14)
+        first_floor_face = sum(len(mesh["triangles"]) for mesh in
+                               self.export["meshes"][:self.export["meshes"].index(platform)])
+        self.assertEqual(self.read("H", faces + 20 * first_floor_face), (1,))
+        self.assertEqual(self.read("H", faces), (0,))
+        self.assertEqual(self.read("H", faces + 20 * 228), (2,))
+
     @staticmethod
     def contains_xz(face, x, z):
         edges = zip(face, face[1:] + face[:1])

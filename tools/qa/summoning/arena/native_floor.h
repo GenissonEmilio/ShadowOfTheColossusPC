@@ -417,14 +417,88 @@ inline bool inArena(const uint8_t *ram, uint32_t actor)
            std::abs(position[2] - origin[2]) < 40.f;
 }
 
+inline bool nativeReferenceReady = false;
+
+inline void sampleFilteredImpactRay(uint8_t *ram, const R5900Context &ctx, PS2Runtime &runtime,
+                                     uint32_t scratch, uint32_t group, float x, float y, float z,
+                                     const char *arena)
+{
+    constexpr uint32_t clip = 0x0112D590u;
+    constexpr uint32_t impactFilter = 0x01453168u;
+    const std::array<float, 4> from{x, y + 10.f, z, 1.f}, to{x, y - 10.f, z, 1.f};
+    const std::array<uint64_t, 2> filter{0x7C00u, 0x0C00u};
+    std::memset(ram + scratch, 0, 0xB0u);
+    storeWord(ram, scratch, scratch + 0xA0u);
+    std::memcpy(ram + scratch + 0x80u, from.data(), sizeof(from));
+    std::memcpy(ram + scratch + 0x90u, to.data(), sizeof(to));
+    std::memcpy(ram + scratch + 0xA0u, filter.data(), sizeof(filter));
+    R5900Context ray = ctx;
+    SET_GPR_U32(&ray, 29, scratch);
+    SET_GPR_U32(&ray, 4, scratch + 0x10u);
+    SET_GPR_U32(&ray, 5, scratch + 0x80u);
+    SET_GPR_U32(&ray, 6, scratch + 0x90u);
+    SET_GPR_U32(&ray, 7, group);
+    SET_GPR_U32(&ray, 8, 0);
+    SET_GPR_U32(&ray, 9, 0);
+    SET_GPR_U32(&ray, 10, 0);
+    SET_GPR_U32(&ray, 11, impactFilter);
+    ray.pc = clip;
+    runtime.lookupFunction(clip)(ram, &ray, &runtime);
+    const bool hit = ray.pc == GPR_U32(&ctx, 31) && GPR_U32(&ray, 2);
+    std::fprintf(stderr, "[gaius-surface] %s filtered-ray group=%08x x=%.1f z=%.1f hit=%u object=%08x\n",
+                 arena, group, x, z, hit, hit ? word(ram, scratch + 0x10u) : 0u);
+}
+
+inline void verifyImpactSurface(uint8_t *ram, const R5900Context &ctx, PS2Runtime &runtime,
+                                uint32_t boss, const std::array<float, 3> &center,
+                                const char *arena, bool outside)
+{
+    constexpr uint32_t clip = 0x0112D590u;
+    constexpr uint32_t impactFilter = 0x01453168u;
+    const uint32_t manager = word(ram, 0x0118CB20u);
+    const unsigned groupIndex = actorCollisionGroup(ram, boss, manager);
+    const uint32_t stack = GPR_U32(&ctx, 29);
+    if (groupIndex >= collisionGroupCount || stack < 0x00100600u ||
+        !runtime.hasFunction(clip) || !runtime.hasFunction(impactFilter))
+        return;
+    const uint32_t scratch = (stack - 0x130u) & ~15u;
+    if (!inRam(scratch, 0x130u))
+        return;
+    const auto [x, y, z] = center;
+    const uint32_t group = manager + 0x64u + groupIndex * 4u;
+    sampleFilteredImpactRay(ram, ctx, runtime, scratch, group, x + (outside ? 8.f : 0.f), y, z, arena);
+}
+
+inline bool encounterReady(uint8_t *ram, uint64_t vblank, uint32_t boss, bool nativeField)
+{
+    static bool sawEncounterDemo = false;
+    static uint64_t normalPlayAt = 0;
+    constexpr uint32_t gameMode = 0x01465D30u;
+    const bool demo = word(ram, gameMode) & 1u;
+    const bool encounterBooted = nativeField && boss && selectedEncounterBooted(ram);
+    if (encounterBooted && demo)
+        sawEncounterDemo = true;
+    const bool nativeControl = !demo && (!nativeField || (encounterBooted && sawEncounterDemo));
+    if (!nativeControl)
+        normalPlayAt = 0;
+    else if (!normalPlayAt)
+        normalPlayAt = vblank;
+    // Wait until the native encounter has returned control to Wander.
+    return nativeControl && (!sotc_free_roam::chosenBoss || (boss && vblank >= normalPlayAt + 30u));
+}
+
 inline void probe(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime, uint64_t vblank, uint32_t player)
 {
     static const char *path = std::getenv("SOTC_QA_BACIA_COLLISION");
     static const bool independent = bacia_qa::independentArenaRequested();
     static const bool nativeField = std::getenv("SOTC_PRIVATE_BACIA_NATIVE_FIELD");
     static const bool directNativeField = nativeField && std::getenv("SOTC_PRIVATE_BACIA_SKIP_SHRINE");
-    static constexpr std::array<float, 3> duelEntrance{7.f, 0.f, -6.f};
+    static const bool nativeReference = directNativeField && std::getenv("SOTC_PRIVATE_GAIUS_NATIVE_REFERENCE");
+    // Leave room to draw the full sword swing across the impact plate.
+    static constexpr std::array<float, 3> duelEntrance{3.f, 0.f, 3.f};
+    static constexpr std::array<float, 3> duelColossus{-22.f, 0.f, -13.f};
     const auto &playerStart = nativeField ? duelEntrance : bacia_qa::playerStart;
+    const auto &colossusStart = nativeField ? duelColossus : bacia_qa::colossusStart;
     static const bool isolated = (std::getenv("SOTC_PRIVATE_CAMPAIGN_RECORDING") ||
                                   (std::getenv("SOTC_QA_BACIA_DUEL") && sotc_free_roam::chosenBoss)) &&
                                  bacia_qa::isolatedProfile();
@@ -434,37 +508,49 @@ inline void probe(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime, uint64_t
     static bool bossContact = false;
     static uint32_t spawnWorkspace = 0;
     static SpawnSurface playerSurface{}, colossusSurface{};
-    static uint64_t normalPlayAt = 0;
     static bool reportedAfterTransfer = false;
     static bool checkedMove = false;
-    static bool sawEncounterDemo = false;
     if (!path || (!isolated && !independent) || (!directNativeField && vblank < 5850u) ||
         !inRam(player, 0x154u))
         return;
     const uint32_t ground = word(ram, player + 0x150u);
     const uint32_t boss = sotc_free_roam::chosenBoss && independent ? activeColossus(ram) : 0u;
+    static const bool verifyPlate = nativeField && std::getenv("SOTC_PRIVATE_GAIUS_TRACE_PLATE");
+    static uint64_t sampledPlateAt = 0;
+    static bool checkedOutside = false;
+    const bool landedInArena = nativeReferenceReady || bacia_qa::independentArenaActive.load(std::memory_order_acquire);
+    if (verifyPlate && landedInArena && boss && sotc_free_roam::chosenBoss == 3u)
+    {
+        const auto center = nativeReferenceReady ? std::array{300.f, 48.f, -1400.f} : bacia_qa::independentArenaOrigin();
+        const char *label = nativeReferenceReady ? "native" : "bacia";
+        if (!sampledPlateAt)
+        {
+            verifyImpactSurface(ram, *ctx, *runtime, boss, center, label, false);
+            sampledPlateAt = vblank;
+        }
+        else if (!checkedOutside && vblank > sampledPlateAt + 10u)
+        {
+            checkedOutside = true;
+            verifyImpactSurface(ram, *ctx, *runtime, boss, center, label, true);
+        }
+    }
+    if (nativeReference)
+    {
+        if (!nativeReferenceReady && encounterReady(ram, vblank, boss, nativeField))
+        {
+            nativeReferenceReady = true;
+            std::fprintf(stderr, "[gaius-reference] native arena ready player=%08x colossus=%08x vblank=%llu\n",
+                         player, boss, static_cast<unsigned long long>(vblank));
+        }
+        return;
+    }
 
     if (independent && spawnWorkspace)
     {
-        // During a cinematic the native script owns both the actors and the
-        // camera. Transfer after the game gives movement back to Wander.
-        constexpr uint32_t gameMode = 0x01465D30u;
-        const bool demo = word(ram, gameMode) & 1u;
-        const bool encounterBooted = nativeField && boss && selectedEncounterBooted(ram);
-        if (encounterBooted && demo)
-            sawEncounterDemo = true;
-        const bool nativeControl = !demo && (!nativeField || (encounterBooted && sawEncounterDemo));
-        if (!nativeControl)
-            normalPlayAt = 0;
-        else if (!normalPlayAt)
-            normalPlayAt = vblank;
-        // Exit the cutscene before transferring on a later simulation update.
-        const bool ready = nativeControl &&
-                           (!sotc_free_roam::chosenBoss || (boss && vblank >= normalPlayAt + 30u));
-        if (!arenaTransferFrame && ready)
+        if (!arenaTransferFrame && encounterReady(ram, vblank, boss, nativeField))
         {
             const bool movedBoss = !boss || moveToSpawn(ram, ctx, runtime, spawnWorkspace, boss,
-                                                        bacia_qa::colossusStart, colossusSurface, bacia_qa::colossusRotation,
+                                                        colossusStart, colossusSurface, bacia_qa::colossusRotation,
                                                         /*bindAtSpawn=*/true);
             // Wander's movement update can acquire the floor in his own
             // Finder group after the ordinary unparented move.
@@ -675,7 +761,6 @@ inline void probe(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime, uint64_t
         if (!passed)
             return;
     }
-    const auto &colossusStart = bacia_qa::colossusStart;
     const bool atPlayerStart = rayFromGroup(ram, *ctx, *runtime, workspace, object, desc,
                                           x + playerStart[0], y + playerStart[1], z + playerStart[2],
                                           independent ? &playerSurface : nullptr, playerGroup);

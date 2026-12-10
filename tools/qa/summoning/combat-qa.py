@@ -226,6 +226,12 @@ if os.environ.get("SOTC_QA_LIVE"):
             env[option] = "1"
 if os.environ.get("SOTC_QA_BACIA_DUEL") and os.environ.get("SOTC_QA_THREAD_DUMP"):
     env["PS2X_THREAD_DUMP"] = "3"
+if trace := os.environ.get("SOTC_QA_TRACE_CALLS"):
+    env["SOTC_TRACE_CALLS"] = trace
+    env["SOTC_TRACE_EVERY"] = os.environ.get("SOTC_QA_TRACE_EVERY", "1000")
+for option in ("SOTC_QA_GAIUS_IMPACT", "SOTC_QA_GAIUS_GRIP"):
+    if os.environ.get(option):
+        env[option] = "1"
 with (profile / "game.log").open("w") as log:
     result = subprocess.run([str(qa.parent / exe), str(boot)], env=env, cwd=profile,
                             stdout=log, stderr=subprocess.STDOUT, timeout=340 if os.environ.get("SOTC_QA_LIVE") else 205)

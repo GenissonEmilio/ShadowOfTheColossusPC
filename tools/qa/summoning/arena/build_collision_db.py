@@ -20,6 +20,15 @@ MAX_LEAF_FACES = 0xFF
 MAX_VERTEX_ERROR_M = 0.002
 FLOOR_NAME = "COL · Piso contínuo"
 FLOOR_ATTRIBUTE = 0x1000
+# Gaius's attack state requires Wander to stand inside his battle area.
+# The sword ray separately checks the low surface class bits.
+GAIUS_ARENA_ATTRIBUTE = 0x00200000
+GAIUS_IMPACT_ATTRIBUTE = GAIUS_ARENA_ATTRIBUTE | 0x0C00
+GAIUS_FLOOR_ATTRIBUTE = GAIUS_ARENA_ATTRIBUTE | 0x1800
+SURFACE_ATTRIBUTES = {
+    "gaius_impact_plate": GAIUS_IMPACT_ATTRIBUTE,
+    "gaius_floor": GAIUS_FLOOR_ATTRIBUTE,
+}
 OPEN_EDGE = (0x8000, 0xFFFF)
 Y_AXIS = 1
 LOW_LEAF = 1 << 16
@@ -64,8 +73,12 @@ def floor_surface(export):
 
 
 def full_surface(export):
-    vertices, faces = [], []
+    vertices, faces, attributes = [], [], []
     for mesh in export["meshes"]:
+        surface = mesh.get("surface")
+        if surface is not None and surface not in SURFACE_ATTRIBUTES:
+            raise ValueError(f"Superfície de colisão desconhecida: {surface}")
+        attribute = SURFACE_ATTRIBUTES.get(surface, FLOOR_ATTRIBUTE)
         first_vertex = len(vertices)
         for vertex in mesh["vertices"]:
             if len(vertex) != 3 or not all(math.isfinite(value) for value in vertex):
@@ -78,7 +91,8 @@ def full_surface(export):
             ):
                 raise ValueError("A malha contém uma face com índices inválidos.")
             faces.append(tuple(first_vertex + index for index in face))
-    return vertices, faces
+            attributes.append(attribute)
+    return vertices, faces, attributes
 
 
 def edge_links(faces):
@@ -103,7 +117,11 @@ def edge_links(faces):
 def build_collision_db(export, *, full_mesh=False) -> CollisionDB:
     if export["unit"] != "m" or export["axes_from_blender"] != ["X", "Z", "-Y"]:
         raise ValueError("A malha requer coordenadas métricas com Y vertical.")
-    vertices, faces = full_surface(export) if full_mesh else floor_surface(export)
+    if full_mesh:
+        vertices, faces, face_attributes = full_surface(export)
+    else:
+        vertices, faces = floor_surface(export)
+        face_attributes = [FLOOR_ATTRIBUTE] * len(faces)
     if not 1 <= len(faces) <= MAX_LEAF_FACES:
         raise ValueError(f"O bloco de colisão deve ter de 1 a {MAX_LEAF_FACES} faces por folha.")
     if len(vertices) > 0x10000:
@@ -155,7 +173,9 @@ def build_collision_db(export, *, full_mesh=False) -> CollisionDB:
         relocations.append(offset)
 
     part = append(0x90)
-    attribute = append(16)
+    attributes = [FLOOR_ATTRIBUTE, *dict.fromkeys(value for value in face_attributes if value != FLOOR_ATTRIBUTE)]
+    attribute_ids = {value: index for index, value in enumerate(attributes)}
+    attribute_table = append(16 * len(attributes))
     decoder = append(32)
     vertex_data = append(6 * len(vertices))
     face_data = append(20 * len(faces))
@@ -171,11 +191,11 @@ def build_collision_db(export, *, full_mesh=False) -> CollisionDB:
     # to the same compact tree as the sphere Finder.
     put(0x00, "II", 5, 1)
     pointer(0x08, part)
-    pointer(0x14, attribute)
-    pointer(0x18, attribute)
+    pointer(0x14, attribute_table)
+    pointer(0x18, attribute_table)
     pointer(0x1C, tree)
-    put(0x2C, "fI", math.ceil(max(math.dist(vertex, (0, 0, 0)) for vertex in decoded)), 1)
-    pointer(0x34, attribute)
+    put(0x2C, "fI", math.ceil(max(math.dist(vertex, (0, 0, 0)) for vertex in decoded)), len(attributes))
+    pointer(0x34, attribute_table)
 
     put(part + 0x00, "I", len(vertices))
     pointer(part + 0x04, vertex_data)
@@ -190,16 +210,15 @@ def build_collision_db(export, *, full_mesh=False) -> CollisionDB:
     pointer(part + 0x58, face_data)
     put(part + 0x6C, "f", 1.0)
 
-    # Ordinary opaque floor from attribute bits observed on the rigid surface
-    # of the Gaius ramp. Geometry, transforms and topology come from the export.
-    put(attribute, "4I", FLOOR_ATTRIBUTE, 0, 0, 0)
+    for index, value in enumerate(attributes):
+        put(attribute_table + index * 16, "4I", value, 0, 0, 0)
     put(decoder, "8f", *center, 0.0, *scales, SCALE)
     for index, vertex in enumerate(compact_vertices):
         put(vertex_data + index * 6, "3h", *vertex)
 
-    for index, face in enumerate(faces):
+    for index, (face, material) in enumerate(zip(faces, face_attributes)):
         neighbors = tuple(value for link in adjacency[index] for value in link)
-        put(face_data + index * 20, "10H", 0, *face, *neighbors)
+        put(face_data + index * 20, "10H", attribute_ids[material], *face, *neighbors)
 
         # The guest halves the unsigned radius before its 15-bit conversion.
         # Convert distances to radius units independently of the vertex scales.

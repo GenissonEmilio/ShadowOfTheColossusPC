@@ -49,6 +49,11 @@ destructible props, attack reactions and grip routes require native
 encounter integration. The private runtime still uses the Gaius map and
 fixed actor markers.
 
+Gaius's layout marks the main floor and the raised central plate as part of
+his battle area. The collision packer assigns the plate the surface class
+checked by the native sword script. The original swing, bracelet and damage
+callbacks drive the fight.
+
 Generate a variant in a separate output directory from the repository root.
 
 ```sh
@@ -67,6 +72,13 @@ run initialized native area 24 and reached the rendered Bacia at VBlank 3725,
 with no area 45 initializations in the trace. A separate controller run
 verified reversal and lateral motion near the wall.
 
-Gaius loaded and moved in the arena with 170 HP. Grabbing, damage, and defeat
-remain unverified. The other colossi and the totem are downstream of the first
-complete fight.
+For the Gaius combat comparison, enable `SOTC_QA_KNIGHT_NODES=1` and
+`SOTC_QA_GAIUS_IMPACT=1` to record the sword surface and the native impact
+ray. `SOTC_PRIVATE_GAIUS_TRACE_PLATE=1` checks the plate and an adjacent
+control point with the impact filter. `SOTC_PRIVATE_GAIUS_NATIVE_REFERENCE=1`
+runs the original arena as a control. Start the live pad guide after
+the arena-ready marker and pass `--plate X Y Z` for the tested layout.
+
+A ray contact with the plate is only the first step in combat validation.
+Confirm the native bracelet callback, Wander's attachment to the blade,
+damage at the sigils and the native defeat marker before counting the fight.

@@ -5,7 +5,9 @@
 #include "temple_placement.h"
 #ifdef SOTC_QA_BACIA_BUILD
 #include "../arena/native_floor.h"
+#include "../arena/gaius_impact_trace.h"
 #include "../arena/stage_resource_probe.h"
+#include "gaius_blade_probe.h"
 #endif
 
 namespace temple_probe {
@@ -885,7 +887,8 @@ void reportCombat(const uint8_t *ram, uint64_t frame)
         return;
     }
     lastHp = health;
-    next = frame + (detailed ? 30 : 240);
+    const bool trackBlade = detailed && chosenBoss == 3u && std::getenv("SOTC_QA_KNIGHT_NODES");
+    next = frame + (trackBlade ? 10 : detailed ? 30 : 240);
     const uint32_t first = bossRecords(ram);
     const uint32_t boss = word(ram, 0x01465AD4u);
     const unsigned bossId = ordinal(first, boss);
@@ -937,6 +940,9 @@ void reportCombat(const uint8_t *ram, uint64_t frame)
     }
     reportActor(ram);
     reportKnightNodes(ram, actor, frame);
+#ifdef SOTC_QA_BACIA_BUILD
+    gaius_blade_qa::report(ram, actor, player, frame);
+#endif
 }
 
 void requestKnightStand(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime, uint64_t frame)
@@ -1370,7 +1376,8 @@ void installColdFieldEntry(PS2Runtime &runtime)
 void finishDirectArenaPresentation(uint8_t *ram, const R5900Context &ctx, PS2Runtime &runtime)
 {
     static bool presented = false;
-    if (presented || !nativeFieldResumeSelected || !bacia_qa::independentArenaActive.load(std::memory_order_acquire))
+    if (presented || !nativeFieldResumeSelected ||
+        (!bacia_floor_qa::nativeReferenceReady && !bacia_qa::independentArenaActive.load(std::memory_order_acquire)))
         return;
 
     // The normal Shrine return clears these layers with its final cutscene.
@@ -1560,6 +1567,8 @@ void install(PS2Runtime &runtime)
     if (std::getenv("SOTC_PRIVATE_TEMPLE_PROBE") && runtime.hasFunction(getBoss))
     {
 #ifdef SOTC_QA_BACIA_BUILD
+        gaius_impact_qa::install(runtime);
+        gaius_blade_qa::install(runtime);
         bacia_floor_qa::observeFinder(runtime);
         installColdFieldEntry(runtime);
         installDirectFieldEntry(runtime);

@@ -10,7 +10,9 @@ if [[ -n ${SOTC_QA_BACIA_MESH:-} ]]; then
     runtime=source/PS2Recomp/ps2xRuntime/src
     if [[ ! -x bacia-usa || arena/native_preview.h -nt bacia-usa || arena/native_floor.h -nt bacia-usa ||
           arena/qa_placement.h -nt bacia-usa || arena/stage_resource_probe.h -nt bacia-usa ||
-          combat-work/temple_probe.h -nt bacia-usa || combat-relink.py -nt bacia-usa ||
+          arena/gaius_impact_trace.h -nt bacia-usa ||
+          combat-work/gaius_blade_probe.h -nt bacia-usa || combat-work/temple_probe.h -nt bacia-usa ||
+          combat-relink.py -nt bacia-usa ||
           "$overrides/sotc_overrides.cpp" -nt bacia-usa || "$overrides/sotc_native.cpp" -nt bacia-usa ||
           "$runtime/main.cpp" -nt bacia-usa || "$runtime/lib/host_menu.cpp" -nt bacia-usa ||
           "$runtime/lib/arena_title.h" -nt bacia-usa || "$manifest" -nt bacia-usa ]]; then
