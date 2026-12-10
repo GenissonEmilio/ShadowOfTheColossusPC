@@ -20,6 +20,30 @@ exported render JSON to `pack_render.py` and save
 `arena/bacia-do-basalto.complete-floor`. Materials are read from the player's
 imported disc during play.
 
+### Arena profiles
+
+`arena/arena_profiles.py` defines one original terrain layout for each
+colossus. The non-Gaius layouts are offline blockouts. Their render and
+collision exports share the authored ramps, ledges, banks and barriers.
+The three JSON streams carry the same profile identity and list the native
+mechanics still needed for the encounter. The lake layouts export a dry
+bed with sloped banks. Water, flying and burrowing paths, moving or
+destructible props, attack reactions and grip routes require native
+encounter integration. The private runtime still uses the Gaius map and
+fixed actor markers.
+
+Generate a variant in a separate output directory from the repository root.
+
+```sh
+blender -b -t 2 --python-exit-code 1 --python tools/qa/summoning/arena/gerar_arena.py -- \
+    --colossus kuromori --output-dir /path/to/qa-profiles --export
+```
+
+The generator checks both spawns, the entry lanes, side walls and authored
+terrain against the collision geometry before saving the scene and preview.
+Use `--no-preview` for geometry-only generation. The render packer and the
+full-mesh collision packer accept the variant JSON for format checks.
+
 Set `SOTC_PRIVATE_BACIA_SKIP_SHRINE=1` and run
 `bash stage-evidence/run-field-qa.sh field direct-test`. The successful Linux QA
 run initialized native area 24 and reached the rendered Bacia at VBlank 3725,

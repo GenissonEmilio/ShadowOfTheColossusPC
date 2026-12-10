@@ -4,10 +4,12 @@ Execute: flatpak run org.blender.Blender -b -t 2 --python gerar_arena.py
 A cena usa metros e Z para cima. As cores são lineares no .blend e sRGB no PNG.
 """
 
+import argparse
 import math
 from pathlib import Path
 import random
 import struct
+import sys
 import zlib
 
 import bpy
@@ -15,7 +17,26 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 
-OUT = Path(__file__).resolve().parent
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+from arena_profiles import PROFILES
+
+
+def options():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--colossus', choices=PROFILES, default='gaius')
+    parser.add_argument('--output-dir', type=Path)
+    parser.add_argument('--export', action='store_true', help='Export the three JSON streams after saving the scene.')
+    parser.add_argument('--no-preview', action='store_true')
+    return parser.parse_args(sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else [])
+
+
+OPTIONS = options()
+PROFILE = PROFILES[OPTIONS.colossus]
+BASELINE = OPTIONS.colossus == 'gaius'
+OUT = OPTIONS.output_dir or SCRIPT_DIR
+STEM = 'bacia-do-basalto' if BASELINE else f'bacia-do-basalto-{OPTIONS.colossus}'
+SX, SY = PROFILE.scale
 RNG = random.Random(92)
 SCREEN = (400, 225)
 STONE = [(84, 92, 104), (101, 110, 115), (121, 121, 124), (61, 73, 89)]
@@ -24,9 +45,9 @@ RUST = (161, 66, 41)
 PALE = (211, 171, 119)
 SKY_TOP = (65, 79, 104)
 SKY_BOTTOM = (209, 161, 133)
-CAMERA_POS = (57, -75, 47)
-CAMERA_TARGET = (0, 6, 3)
-CAMERA_SCALE = 104.0
+CAMERA_POS = (57 * SX, -75 * SY, 47 * max(SX, SY))
+CAMERA_TARGET = (0, 6 * SY, 3)
+CAMERA_SCALE = 104.0 * max(SX, SY)
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
@@ -39,7 +60,10 @@ scene.view_settings.view_transform = 'Standard'
 scene['arena'] = 'Bacia do Basalto'
 scene['status'] = 'Blockout original para integração futura'
 scene['units'] = '1 unidade Blender = 1 metro, eixo vertical Z'
-scene['playfield_m'] = '61,5 × 51,5 entre as faces internas das muralhas, piso z = 0'
+scene['playfield_m'] = f'{61.5 * SX:g} × {51.5 * SY:g} entre as faces internas das muralhas'
+scene['colossus'] = OPTIONS.colossus
+scene['colossus_id'] = PROFILE.boss_id
+scene['native_mechanics'] = PROFILE.native_mechanics
 
 
 def collection(name):
@@ -71,6 +95,7 @@ def material(color):
 
 
 def mesh(name, vertices, faces, colors, layer=render):
+    vertices = [(x * SX, y * SY, z) for x, y, z in vertices]
     data = bpy.data.meshes.new(name)
     data.from_pydata(vertices, [], faces)
     data.update()
@@ -115,18 +140,28 @@ def rock(name, x, y, rx, ry, height, colors):
     mesh(name, vertices, faces, [RNG.choice(colors) for _ in faces])
 
 
-# Piso com triângulos planos em tons próximos, inclusive ao longo dos acessos.
-xs = [-40, -32, -24, -16, -8, 0, 8, 16, 24, 32, 40]
-ys = [-37, -28, -19, -10, -1, 8, 17, 26, 35, 44]
-floor = [(x, y, 0) for y in ys for x in xs]
-triangles = []
-for iy in range(len(ys)-1):
-    for ix in range(len(xs)-1):
-        v = iy*len(xs) + ix
-        r = v + len(xs)
-        triangles += [(v, v+1, r+1), (v, r+1, r)] if (ix+iy) % 2 else [(v, v+1, r), (v+1, r+1, r)]
+def floor_grid(xs, ys, depth):
+    vertices = [(x, y, -depth if abs(x) <= 16 and abs(y) <= 8 else 0) for y in ys for x in xs]
+    triangles = []
+    for iy in range(len(ys) - 1):
+        for ix in range(len(xs) - 1):
+            v = iy * len(xs) + ix
+            r = v + len(xs)
+            triangles += [(v, v+1, r+1), (v, r+1, r)] if (ix+iy) % 2 else [(v, v+1, r), (v+1, r+1, r)]
+    return vertices, triangles
+
+
+if PROFILE.basin_depth:
+    # A dry bed is exported with continuous ramps at the banks. Native water
+    # volumes, shore triggers, swimming and water shaders are separate work.
+    floor, triangles = floor_grid([-40, -24, -16, 16, 24, 40], [-37, -14, -8, 8, 14, 44],
+                                  PROFILE.basin_depth)
+    mesh('COL · Leito', floor, triangles, STONE, collision)
+else:
+    floor, triangles = floor_grid([-40, -32, -24, -16, -8, 0, 8, 16, 24, 32, 40],
+                                  [-37, -28, -19, -10, -1, 8, 17, 26, 35, 44], 0)
+    block('COL · Piso contínuo', 0, 3.5, 80, 81, -.4, 0, STONE, collision)
 mesh('Piso — areia vulcânica', floor, triangles, [RNG.choice(SAND) for _ in triangles])
-block('COL · Piso contínuo', 0, 3.5, 80, 81, -.4, 0, STONE, collision)
 
 # Duas entradas deslocadas, uma ao sul e outra ao norte. As paredes e as
 # barreiras externas possuem volumes de colisão com as mesmas dimensões.
@@ -135,7 +170,7 @@ walls = [(-22.5, -26, 19, 2.5), (13.5, -26, 37, 2.5), (-4, 28, 56, 2.5),
          (-13, -31.5, 2.5, 11), (-5, -31.5, 2.5, 11), (-9, -36, 10, 2.5),
          (24, 34, 2.5, 12), (30, 34, 2.5, 12), (27, 40, 8.5, 2.5)]
 for i, (x, y, sx, sy) in enumerate(walls):
-    h = 2.0 + .47 * (i % 5)
+    h = 2.0 + .47 * (i % 5) + PROFILE.wall_rise
     block(f'Muralha {i+1:02d} · embasamento', x, y, sx, sy, 0, h, STONE)
     block(f'COL · Muralha {i+1:02d}', x, y, sx, sy, 0, h+.35, STONE, collision)
     long_x = sx > sy
@@ -164,13 +199,33 @@ for i in range(36):
     height = RNG.uniform(2.5, 10) * (1 if y > 0 else .55)
     rock(f'Basalto externo {i+1:02d}', x, y, rx, ry, height, STONE)
 
-for i, (x, y) in enumerate([(-29, 19), (-28, 16), (28, -14), (29, -16), (-25, 23), (26, -18)]):
-    rx, ry, h = RNG.uniform(.8, 2.2), RNG.uniform(.8, 1.5), RNG.uniform(.7, 1.9)
-    rock(f'Marco mineral {i+1:02d}', x, y, rx, ry, h, STONE)
-    block(f'COL · Marco {i+1:02d}', x, y, rx*1.3, ry*1.3, 0, h*.76, STONE, collision)
+if BASELINE:
+    for i, (x, y) in enumerate([(-29, 19), (-28, 16), (28, -14), (29, -16), (-25, 23), (26, -18)]):
+        rx, ry, h = RNG.uniform(.8, 2.2), RNG.uniform(.8, 1.5), RNG.uniform(.7, 1.9)
+        rock(f'Marco mineral {i+1:02d}', x, y, rx, ry, h, STONE)
+        block(f'COL · Marco {i+1:02d}', x, y, rx*1.3, ry*1.3, 0, h*.76, STONE, collision)
+
+
+def add_feature(feature):
+    x, y, w, length, height = feature.x, feature.y, feature.width, feature.length, feature.height
+    for name, layer in ((feature.name, render), ('COL · ' + feature.name, collision)):
+        if feature.ramp:
+            x0, x1 = x - w / 2, x + w / 2
+            y0, y1 = y - length / 2, y + length / 2
+            vertices = [(x0, y0, 0), (x1, y0, 0), (x1, y1, 0), (x0, y1, 0),
+                        (x1, y1, height), (x0, y1, height)]
+            faces = [(3, 2, 1, 0), (0, 1, 4, 5), (1, 2, 4), (2, 3, 5, 4), (3, 0, 5)]
+            mesh(name, vertices, faces, [STONE[0], SAND[1], STONE[1], STONE[3], STONE[2]], layer)
+        else:
+            block(name, x, y, w, length, -.25, height, [STONE[0], SAND[1], STONE[2]], layer)
+
+
+for feature in PROFILE.features:
+    add_feature(feature)
 
 # Bandeirolas e mastros distinguem as duas entradas.
 for side, (x, y, h) in enumerate([(-15, -27.5, 6), (-3, -27.5, 5), (22, 27, 6.4), (31, 26.9, 4.8)]):
+    h += PROFILE.wall_rise
     block(f'Mastro {side+1}', x, y, .23, .23, 0, h, [STONE[3], PALE])
     mesh(f'Bandeirola {side+1}', [(x, y, h), (x+2.05, y+.29, h-.13), (x+1.67, y+.61, h-1.25),
                                   (x+.72, y+.06, h-.94), (x, y, h-1.26)],
@@ -182,14 +237,15 @@ def marker(name, position, kind, size, yaw=0):
     spawns.objects.link(obj)
     obj.empty_display_type = kind
     obj.empty_display_size = size
-    obj.location = position
+    x, y, z = position
+    obj.location = (x * SX, y * SY, z)
     obj.rotation_euler.z = math.radians(yaw)
     obj.show_name = True
     return obj
 
 
-marker('spawn_player', (-6, -16, 0), 'ARROWS', 1.7)
-marker('spawn_colossus', (5, 14, 0), 'ARROWS', 3.1, 180)
+marker('spawn_player', (*PROFILE.player, 0), 'ARROWS', 1.7)
+marker('spawn_colossus', (*PROFILE.colossus, 0), 'ARROWS', 3.1, 180)
 marker('camera_intro', (16, -25, 8), 'ARROWS', 1.7)
 marker('camera_target', (2, 4, 4.8), 'SPHERE', 1.1)
 marker('limits_min', (-30, -24, 0), 'CUBE', 1.0)
@@ -284,28 +340,50 @@ def validate_layout():
         vertices.extend(vertex.co for vertex in obj.data.vertices)
         polygons.extend(tuple(offset + i for i in polygon.vertices) for polygon in obj.data.polygons)
     geometry = BVHTree.FromPolygons(vertices, polygons)
+    def surface(x, y):
+        hit, normal, _, _ = geometry.ray_cast(Vector((x, y, 14)), Vector((0, 0, -1)), 30)
+        assert hit is not None, (x, y)
+        return hit.z, normal.z
+
     positions = [bpy.data.objects[name].location for name in ('spawn_player', 'spawn_colossus')]
-    positions += [Vector((x, y, 0)) for x, y in ((-9, -31), (-9, -26), (27, 28), (27, 35))]
+    positions += [Vector((x * SX, y * SY, 0)) for x, y in ((-9, -31), (-9, -26), (27, 28), (27, 35))]
     for position in positions:
-        for lateral_offset in (-.9, 0, .9):
-            start = position + Vector((lateral_offset, 0, 14))
-            hit, normal, _, _ = geometry.ray_cast(start, Vector((0, 0, -1)), 14.1)
-            assert hit is not None and abs(hit.z) < 1e-4 and normal.z > .99, tuple(start)
+        for offset_x, offset_y in ((0, 0), (-.9, 0), (.9, 0), (0, -.9), (0, .9)):
+            x, y = position.x + offset_x, position.y + offset_y
+            height, normal = surface(x, y)
+            assert abs(height) < 1e-4 and normal > .99, (x, y, height, normal)
+    for feature in PROFILE.features:
+        height, normal = surface(feature.x * SX, feature.y * SY)
+        expected = feature.height / 2 if feature.ramp else feature.height
+        assert abs(height - expected) < 1e-4 and normal > .9, (feature.name, height, normal)
+    if PROFILE.basin_depth:
+        height, normal = surface(0, 0)
+        assert abs(height + PROFILE.basin_depth) < 1e-4 and normal > .99, (height, normal)
     for x, y, direction, distance_to_end in ((-9, -16, -1, 18.75), (27, 18, 1, 20.75)):
         for lateral_offset in (-.9, 0, .9):
             for z in (.25, 1.7):
-                _, _, _, distance = geometry.ray_cast(Vector((x+lateral_offset, y, z)), Vector((0, direction, 0)), 25)
-                assert distance is not None and abs(distance-distance_to_end) < 1e-4, (x, y, direction, distance)
+                start = Vector((x * SX + lateral_offset, y * SY, z))
+                _, _, _, distance = geometry.ray_cast(start, Vector((0, direction, 0)), 25 * SY)
+                assert distance is not None and abs(distance - distance_to_end * SY) < 1e-4, (x, y, direction, distance)
+    # Test the side boundary behind the southern approach. Each variant can
+    # place cover or ramps along the central cross-section.
+    lateral_y = 0 if BASELINE else -23 * SY
     for direction in (-1, 1):
-        _, _, _, distance = geometry.ray_cast(Vector((0, 0, 1)), Vector((direction, 0, 0)), 35)
-        assert distance is not None and abs(distance-30.75) < 1e-4
+        _, _, _, distance = geometry.ray_cast(Vector((0, lateral_y, 1)), Vector((direction, 0, 0)), 35 * SX)
+        assert distance is not None and abs(distance - 30.75 * SX) < 1e-4, (direction, distance)
     assert len(spawns.objects) == 6
     print('Validação geométrica: piso, spawns, acessos e contenção lateral aprovados.')
 
 
 validate_layout()
+OUT.mkdir(parents=True, exist_ok=True)
 bpy.context.preferences.filepaths.save_version = 0
-bpy.ops.wm.save_as_mainfile(filepath=str(OUT / 'bacia-do-basalto.blend'), compress=True)
-preview(OUT / 'bacia-do-basalto.png')
+bpy.ops.wm.save_as_mainfile(filepath=str(OUT.resolve() / f'{STEM}.blend'), compress=True)
+if OPTIONS.export:
+    from exportar_arena import main as export
+
+    export()
+if not OPTIONS.no_preview:
+    preview(OUT / f'{STEM}.png')
 print('Arena:', len(render.objects), 'objetos de apresentação,', len(collision.objects),
       'volumes de colisão e', len(spawns.objects), 'marcadores')

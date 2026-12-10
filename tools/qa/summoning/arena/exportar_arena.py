@@ -15,7 +15,6 @@ import bpy
 from mathutils import Matrix
 
 
-ARENA = Path(__file__).resolve().parent / 'bacia-do-basalto.blend'
 AXES = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 0, 1)))
 INVERSE_AXES = AXES.transposed()
 
@@ -63,8 +62,9 @@ def export_markers(collection, depsgraph):
 
 
 def main():
-    if Path(bpy.data.filepath).resolve() != ARENA:
-        raise ValueError(f'Abra o arquivo {ARENA.name} antes de executar a exportação.')
+    if not bpy.data.filepath:
+        raise ValueError('Abra uma cena Bacia do Basalto salva antes de executar a exportação.')
+    arena = Path(bpy.data.filepath).resolve()
     scene = bpy.context.scene
     if scene.unit_settings.system != 'METRIC' or scene.unit_settings.scale_length != 1.0:
         raise ValueError('A cena deve usar uma unidade Blender por metro.')
@@ -88,8 +88,14 @@ def main():
     }
     files = {}
     for suffix, stream in streams.items():
-        path = ARENA.with_suffix(f'.{suffix}.json')
-        payload = {'version': 1, 'source': ARENA.name, 'unit': 'm', 'axes_from_blender': ['X', 'Z', '-Y'], **stream}
+        path = arena.with_suffix(f'.{suffix}.json')
+        payload = {'version': 1, 'source': arena.name, 'unit': 'm', 'axes_from_blender': ['X', 'Z', '-Y'], **stream}
+        if scene.get('colossus') and scene['colossus'] != 'gaius':
+            payload['profile'] = {
+                'colossus': scene['colossus'],
+                'boss_id': scene['colossus_id'],
+                'native_mechanics': scene['native_mechanics'],
+            }
         files[path] = json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':')) + '\n'
     for path, data in files.items():
         path.write_text(data, encoding='utf-8')
