@@ -131,6 +131,97 @@ namespace sotc_native
         return v;
     }
 
+    float usaBackdropNearClip()
+    {
+        // Layer 1's separate camera (manager_sub_01098E20, 0x10991f8–0x1099278).
+        const float fogStart = real(0x118C480u) - real(0x118C474u) - real(0x118C470u);
+        return std::max(10.0f, fogStart - real(0x118C478u));
+    }
+
+    struct SceneryTrace
+    {
+        enum Stage { Candidate, Hidden, MissingLod, MissingTable, RootCulled, PartCulled, MaterialSkipped, Pending, Filtered, Submitted, StageCount };
+        struct Result
+        {
+            uint32_t count = 0, header = 0;
+        };
+        Result stages[StageCount];
+        uint32_t camera = 0, behindNear = 0, crossesNear = 0, withoutBounds = 0;
+        uint32_t candidatesHash = 0, submittedHash = 0;
+        float position[3]{}, forward[3]{};
+
+        void note(Stage stage, uint32_t header, uint32_t count = 1u)
+        {
+            stages[stage].count += count;
+            if (count && !stages[stage].header)
+                stages[stage].header = header;
+        }
+
+        void noteBounds(uint32_t node, const float clip[16], float nearClip)
+        {
+            if (!palComparisonSpan(node, 0x30u))
+            {
+                ++withoutBounds;
+                return;
+            }
+            float low = clip[15], high = clip[15];
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                const float a = clip[axis * 4 + 3] * real(node + axis * 4);
+                const float b = clip[axis * 4 + 3] * real(node + 0x10u + axis * 4);
+                low += std::min(a, b);
+                high += std::max(a, b);
+            }
+            if (high < nearClip)
+                ++behindNear;
+            else if (low < nearClip)
+                ++crossesNear;
+        }
+    } g_sceneryTrace;
+
+    // SOTC_SCENERY_TRACE=1 samples every 30 guest frames, up to 1,200 lines.
+    uint32_t g_sceneryTraceLines = 0;
+    constexpr uint32_t kSceneryTraceLimit = 1200u;
+    constexpr uint32_t kSceneryTraceInterval = 30u;
+
+    void logSceneryTrace()
+    {
+        const uint32_t camera = g_sceneryTrace.camera;
+        if (!camera)
+            return;
+        // GAMECORE getStageChipID uses this seamless terrain grid's origin and
+        // spacing. loadCdSeamlessStageFile increments its pending request count.
+        constexpr uint32_t grid = 0x01465E80u;
+        constexpr uint32_t stageReads = 0x001E132Cu;
+        const auto &[x, y, z] = g_sceneryTrace.position;
+        const auto &[fx, fy, fz] = g_sceneryTrace.forward;
+        const float dx = real(grid + 0x40u), dz = real(grid + 0x44u);
+        const float cellX = dx > 0.0f ? (-x - real(grid + 0x50u)) / dx : 0.0f;
+        const float cellZ = dz > 0.0f ? (-z - real(grid + 0x54u)) / dz : 0.0f;
+        const auto &stage = g_sceneryTrace.stages;
+        std::fprintf(stderr,
+                     "[scenery] frame=%llu camera=%08x pos=%.7g,%.7g,%.7g forward=%.6g,%.6g,%.6g grid=%u:%.5g,%.5g stream=%u "
+                     "near=%.7g fogFar=%.7g detail=%g candidate=%u/%08x hidden=%u/%08x lod=%u/%08x table=%u/%08x root=%u/%08x "
+                     "part=%u/%08x material=%u/%08x pending=%u/%08x filtered=%u/%08x submitted=%u/%08x "
+                     "nearOut=%u nearCross=%u unbounded=%u\n",
+                     static_cast<unsigned long long>(g_frame), camera, x, y, z, fx, fy, fz,
+                     word(grid) != 0u ? 1u : 0u, cellX, cellZ, word(stageReads), usaBackdropNearClip(), real(0x118C480u),
+                     native_renderer::tuning().modelDetail,
+                     stage[SceneryTrace::Candidate].count, g_sceneryTrace.candidatesHash,
+                     stage[SceneryTrace::Hidden].count, stage[SceneryTrace::Hidden].header,
+                     stage[SceneryTrace::MissingLod].count, stage[SceneryTrace::MissingLod].header,
+                     stage[SceneryTrace::MissingTable].count, stage[SceneryTrace::MissingTable].header,
+                     stage[SceneryTrace::RootCulled].count, stage[SceneryTrace::RootCulled].header,
+                     stage[SceneryTrace::PartCulled].count, stage[SceneryTrace::PartCulled].header,
+                     stage[SceneryTrace::MaterialSkipped].count, stage[SceneryTrace::MaterialSkipped].header,
+                     stage[SceneryTrace::Pending].count, stage[SceneryTrace::Pending].header,
+                     stage[SceneryTrace::Filtered].count, stage[SceneryTrace::Filtered].header,
+                     stage[SceneryTrace::Submitted].count, g_sceneryTrace.submittedHash,
+                     g_sceneryTrace.behindNear, g_sceneryTrace.crossesNear, g_sceneryTrace.withoutBounds);
+        ++g_sceneryTraceLines;
+        g_sceneryTrace = {};
+    }
+
     void samplePalViewport(const PS2Runtime &runtime)
     {
         // The SDK exposes separate draw and display buffers. A display copy
@@ -1823,6 +1914,7 @@ namespace sotc_native
     {
         if (g_frame == 0)
             return;
+        logSceneryTrace();
         flush2D();
         // The GS vertex fog (every world batch has FGE): F = base + scale / w
         // from getFogFactor0/1 (0x1089b70/bb0), the colour as
@@ -4578,6 +4670,7 @@ namespace sotc_native
     {
         bool logPasses = std::getenv("SOTC_NATIVE_LOG") != nullptr;
         bool logMat = std::getenv("SOTC_NATIVE_LOGMAT") != nullptr;
+        bool sceneryTrace = std::getenv("SOTC_SCENERY_TRACE") != nullptr;
         uint32_t skipLayers = [] // debugging: SOTC_NATIVE_SKIPLAYERS=12,18
         {
             uint32_t mask = 0;
@@ -4657,12 +4750,48 @@ namespace sotc_native
         if (header == skipHeader)
             return;
         const bool fading = real(instance + 0x244u) > 0.0f; // modelDisp: param_1[0x91]
+        const uint32_t packets = word(header + 0x60u), count = 0x10000u;
+        const uint32_t surfaceBase = word(header + 0x50u);
+        SceneryTrace *trace = env.sceneryTrace && !g_palNativeCompare && g_frame != 0 &&
+                              g_frame % kSceneryTraceInterval == 0 && g_sceneryTraceLines < kSceneryTraceLimit ? &g_sceneryTrace : nullptr;
+        if (trace && !trace->camera)
+        {
+            trace->camera = g_cameraContext;
+            constexpr uint32_t camPos = 0x01465990u; // GAMECORE getCameraPosOnMap
+            for (uint32_t axis = 0; axis < 3; ++axis)
+            {
+                trace->position[axis] = real(camPos + axis * 4u);
+                trace->forward[axis] = camera[axis * 4u + 3u]; // W row
+            }
+        }
+        const auto backdropPacket = [&](uint32_t pk)
+        {
+            return surfaceLayer(header, surfaceBase + word(pk + 8u) * 0x120u, fading) == 1u;
+        };
+        const auto backdropPackets = [&](uint32_t level)
+        {
+            uint32_t selected = 0, total = 0;
+            for (uint32_t k = 0; k < count; ++k)
+            {
+                const uint32_t pk = packets + k * 32u;
+                if (word(pk) == 0u)
+                    break;
+                if (backdropPacket(pk))
+                {
+                    ++total;
+                    selected += word(pk + 4u) == level;
+                }
+            }
+            return std::pair{selected, total};
+        };
         // modelDisp's instance opacity (the microcode's, at its packet + 0xdc).
         float opacity = 1.0f - real(instance + 0x244u);
         if (word(header + 0xCu) != 0u)
             opacity *= 1.0f - real(instance + 0x248u);
         if (!(opacity > 0.0f))
         {
+            if (trace)
+                trace->note(SceneryTrace::Hidden, header, backdropPackets(0u).second);
             static const bool log = std::getenv("SOTC_NATIVE_LOG") != nullptr;
             static uint64_t logged = 0;
             if (log && g_frame >= logged + 120u)
@@ -4682,11 +4811,9 @@ namespace sotc_native
         if (lodModel && lod >= word(header + 0x1Cu) && word(header + 0x1Cu) != 0u)
             lod = word(header + 0x1Cu) - 1u;
         // The 32-byte packet list ends at a packet of size 0.
-        const uint32_t packets = word(header + 0x60u), count = 0x10000u;
         if (g_palNativeCompare && !palComparisonSpan(packets, 32u))
             return;
         const auto partTable = [&](uint32_t level) { return word(header + 0x30u + level * 4u); };
-        const uint32_t surfaceBase = word(header + 0x50u);
         const bool noReflect = (g_palNativeCompare && !g_palNativePreview) || !native_renderer::tuning().reflections;
         const auto packetSurfaceDrawn = [&](uint32_t surface)
         {
@@ -4731,6 +4858,17 @@ namespace sotc_native
             }
         }
         const uint32_t table = partTable(lod);
+        uint32_t backdropCount = 0;
+        if (trace)
+        {
+            const auto [selected, total] = backdropPackets(lod);
+            backdropCount = selected;
+            trace->note(SceneryTrace::Candidate, header, backdropCount);
+            if (backdropCount)
+                trace->candidatesHash ^= (instance + lod) * 2654435761u ^ header;
+            else
+                trace->note(SceneryTrace::MissingLod, header, total);
+        }
         // modelDisp (0x1097118) tests the parts against the camera only when
         // the model has bit 0 of +0x18 clear and +0x54 != 1; otherwise every
         // packet of the LOD is drawn. The test is made here again rather than
@@ -4740,7 +4878,11 @@ namespace sotc_native
         // runs after), so +0x2c still held another instance's or an earlier
         // frame's result (on-screen parts skipped, off-screen ones drawn).
         if (partCulled && (table == 0u || (g_palNativeCompare && !palComparisonSpan(table, 0x30u))))
+        {
+            if (trace)
+                trace->note(SceneryTrace::MissingTable, header, backdropCount);
             return; // modelDisp returns too (bVar4 stays set): nothing drawn
+        }
         static std::vector<uint8_t> partVisible;
         if (partCulled)
         {
@@ -4788,7 +4930,11 @@ namespace sotc_native
             };
             const uint32_t root = test(table);
             if (root == 1u)
+            {
+                if (trace)
+                    trace->note(SceneryTrace::RootCulled, header, backdropCount);
                 return; // modelDisp returns: nothing of the model is drawn
+            }
             partVisible.assign(1u, static_cast<uint8_t>(root));
             for (uint32_t link : {0x20u, 0x24u})
                 if (word(table + link) != 0xFFFFFFFFu)
@@ -4827,10 +4973,18 @@ namespace sotc_native
                 continue;
             const uint32_t part = word(pk + 12u);
             if (partCulled && part != 0xFFFFFFFFu && part < partVisible.size() && partVisible[part] == 1u)
+            {
+                if (trace && backdropPacket(pk))
+                    trace->note(SceneryTrace::PartCulled, header);
                 continue;
+            }
             const uint32_t surface = word(pk + 8u);
             if (!packetSurfaceDrawn(surface))
+            {
+                if (trace && backdropPacket(pk))
+                    trace->note(SceneryTrace::MaterialSkipped, header);
                 continue;
+            }
             const uint32_t s = surfaceBase + surface * 0x120u;
             const uint32_t size = word(pk), data = word(pk + 16u);
             if (g_palNativeCompare && (!palComparisonSpan(data, size) || size % 4u != 0u))
@@ -4979,7 +5133,11 @@ namespace sotc_native
             if ((layer == 12u || layer == 13u) && noReflect)
                 continue;
             if ((skipLayers >> (layer & 31u)) & 1u)
+            {
+                if (trace && layer == 1u)
+                    trace->note(SceneryTrace::Filtered, header);
                 continue;
+            }
             native_renderer::DrawState state;
             state.skinPalette = skinPalette;
             state.skinPaletteCount = skinPaletteCount;
@@ -5017,15 +5175,8 @@ namespace sotc_native
                                  static_cast<int>(surfaceBlend(s)), static_cast<unsigned long long>(state.texture), surface, word(s + 0x18u));
             }
             state.background = state.order == 1u;
-            float nearClip = native_renderer::detail::kDefaultNearClip;
-            if (state.background && !g_palNativeCompare)
-            {
-                // The USA layer-1 camera starts just ahead of the distance fog
-                // (manager_sub_01098E20, 0x10991f8–0x1099278). Its near plane
-                // cuts the distant proxies out of the near world.
-                const float fogStart = real(0x118C480u) - real(0x118C474u) - real(0x118C470u);
-                nearClip = std::max(10.0f, fogStart - real(0x118C478u));
-            }
+            const float nearClip = state.background && !g_palNativeCompare ?
+                usaBackdropNearClip() : native_renderer::detail::kDefaultNearClip;
             // modelDisp binds the off-screen boss mask for bit-17 surfaces,
             // not the placeholder texture carried by the material.
             uint64_t bossMask = 0;
@@ -5084,7 +5235,24 @@ namespace sotc_native
                 state.writeDepth = true;
             if (!bossMask && !state.debugColour && state.texture)
                 surfaceAlphaTest(header, surface, state);
+            const bool traceDraw = trace && state.background;
+            const auto *counters = traceDraw ? &native_renderer::frameCounters() : nullptr;
+            const uint32_t before = counters ? counters->draws : 0u, held = counters ? counters->heldDraws : 0u;
             native_renderer::detail::drawWithNearClip(mesh, transform, state, nearClip);
+            if (traceDraw)
+            {
+                if (counters->heldDraws != held)
+                    trace->note(SceneryTrace::Pending, header);
+                else if (counters->draws == before)
+                    trace->note(SceneryTrace::Filtered, header);
+                else
+                {
+                    trace->note(SceneryTrace::Submitted, header);
+                    trace->submittedHash ^= (instance + k) * 2654435761u ^ header;
+                    const uint32_t node = table && part < 4096u ? table + part * 0x30u : table;
+                    trace->noteBounds(posed ? 0u : node, transform, nearClip);
+                }
+            }
             if (g_palNativePreview && state.reflectionSource)
                 logPalWaterDraw(layer);
             ++g_frameDraws;

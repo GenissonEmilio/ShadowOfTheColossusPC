@@ -3509,6 +3509,9 @@ void PS2Runtime::run()
 #else
     static const bool statsEnabled = std::getenv("PS2X_STATS") != nullptr;
 #endif
+    if (statsEnabled)
+        std::cerr << "[load-info] gs describes the guest GS worker on the CPU. "
+                     "Check the Renderer or selected graphics device line for the host GPU.\n";
 #if defined(_WIN32)
     ps2_load::setThreadSlot(ps2_load::kHost);
     auto lastThreadCpu = ps2_load::readWindowsThreadCpu();
@@ -3578,7 +3581,7 @@ void PS2Runtime::run()
 #ifdef PS2X_DESKTOP_VIDEO
         const bool frameLog = native_renderer::tuning().frameLog;
         const bool logStats = statsEnabled || frameLog;
-        const bool traceRealGaps = tracePresentationStalls || frameLog;
+        const bool traceRealGaps = logStats || tracePresentationStalls;
         if (!logStats && lastRealTime >= 0.0)
         {
             lastRealTime = -1.0;
@@ -4441,7 +4444,9 @@ void PS2Runtime::run()
                 const uint64_t gap = current.atUs - lastRealTrace.atUs;
                 // One repeated picture at 30 FPS can leave a 67 ms gap
                 // without an individual presentation stage taking 100 ms.
-                const bool longGap = desktop_video::presentationStalled(gap) ||
+                // Keep player logs quiet during ordinary 30 FPS frame pacing.
+                const bool longGap = gap >= 250000u ||
+                                     ((tracePresentationStalls || frameLog) && desktop_video::presentationStalled(gap)) ||
                                      (traceShortPresentationGaps && frameCap30 && gap >= 60000u);
                 if (lastRealTrace.atUs && longGap)
                 {
@@ -4472,8 +4477,6 @@ void PS2Runtime::run()
             hostmenu::saveSettings();
         }
 #endif
-        if (IsKeyPressed(KEY_F5)) savestates::request(savestates::Action::Save);
-        if (IsKeyPressed(KEY_F8)) savestates::request(savestates::Action::Load);
         hostmenu::update();
 #if defined(PS2X_DESKTOP_VIDEO) && defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
         if (directVulkan)

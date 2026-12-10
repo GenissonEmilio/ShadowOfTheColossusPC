@@ -22,6 +22,11 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#ifdef SOTC_TEST_HOST_FLUSH
+#include <chrono>
+#include <future>
+#include <thread>
+#endif
 
 namespace {
     unsigned checks = 0;
@@ -30,6 +35,11 @@ namespace {
         if (!ok) { std::fprintf(stderr, "FAIL: %s\n", message); std::fflush(nullptr); std::_Exit(1); }
     }
     void check(bool ok, const std::string &message) { check(ok, message.c_str()); }
+#ifdef SOTC_TEST_HOST_FLUSH
+    std::thread::id hostThread;
+    bool probeHostFlush = false;
+    bool observedHostFlush = false;
+#endif
 
     void checkPresentationFilters()
     {
@@ -104,7 +114,25 @@ void main()
         desktop_video::shutdown();
     }
 }
+#ifdef SOTC_TEST_HOST_FLUSH
+extern "C" void __real_glFlush();
+extern "C" void __wrap_glFlush()
+{
+    if (std::this_thread::get_id() == hostThread && probeHostFlush)
+    {
+        auto ready = std::async(std::launch::async, native_renderer::sharedFrameReady);
+        check(ready.wait_for(std::chrono::seconds(1)) == std::future_status::ready && ready.get(),
+              "another thread can access published frames during the presenter flush");
+        observedHostFlush = true;
+    }
+    __real_glFlush();
+}
+#endif
+
 int main(int argc, char **argv) {
+#ifdef SOTC_TEST_HOST_FLUSH
+    hostThread = std::this_thread::get_id();
+#endif
     bool oldBloom = false, tryShared = false, failedShared = false;
 #if defined(_WIN32)
     bool expectSharedWait = false;
@@ -458,7 +486,14 @@ int main(int argc, char **argv) {
         check(bytes && std::equal(retainedPixels.begin(), retainedPixels.end(), bytes),
               "a leased texture retains all pixels across multiple publications and a resize");
         UnloadImage(savedFrame);
+#ifdef SOTC_TEST_HOST_FLUSH
+        probeHostFlush = true;
+#endif
         native_renderer::releasePresentationFrame(retained.texture);
+#ifdef SOTC_TEST_HOST_FLUSH
+        probeHostFlush = false;
+        check(observedHostFlush, "exercise the presenter's sampling fence flush");
+#endif
         native_renderer::releasePresentationFrame(current.texture);
     }
     check(sharedAttempts == unsigned(tryShared), "attempt the shared worker once when requested");

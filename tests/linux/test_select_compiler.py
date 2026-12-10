@@ -157,12 +157,12 @@ class StableCompilerTests(unittest.TestCase):
                   patch.object(selector, "changed_inputs", return_value=paths),
                   patch("updates.urlopen", return_value=Download(payload)) as download):
                 archive = Path(folder) / "kit"
-                with self.assertRaisesRegex(ValueError, "published v1.2.29"):
+                with self.assertRaisesRegex(ValueError, f"published {native.BASE_TAG}"):
                     selector.select(platform, archive)
                 with (patch.dict(native.BASE_SHA256, {platform: hashlib.sha256(payload).hexdigest()}),
                       patch.dict(native.BASE_IDS, {platform: BUILD_ID})):
                     git.return_value = "0" * 40
-                    with self.assertRaisesRegex(ValueError, "published v1.2.29"):
+                    with self.assertRaisesRegex(ValueError, f"published {native.BASE_TAG}"):
                         selector.select(platform, archive)
                     git.return_value = native.BASE_COMMIT
                     paths.append(selector.PIPELINE)
@@ -205,7 +205,7 @@ class StableCompilerTests(unittest.TestCase):
                       patch.object(native, "guest_compile_inputs", return_value="changed") as guest):
                     with self.assertRaisesRegex(ValueError, "Prior guest"):
                         native.refresh_runtime(kit, kit, platform)
-                    raw.return_value = "verified"
+                    raw.return_value = native.BASE_RAW_GUEST_INPUTS[platform]
                     with self.assertRaisesRegex(ValueError, "changed guest"):
                         native.refresh_runtime(kit, kit, platform)
                     self.assertEqual(library.read_bytes(), b"old runtime")
@@ -219,14 +219,15 @@ class StableCompilerTests(unittest.TestCase):
                 self.assertEqual(library.read_bytes(), b"new runtime")
                 self.assertEqual(generator.read_bytes(), b"original generator")
 
-    def test_refresh_replaces_only_changed_host_archives(self):
+    def test_refresh_replaces_only_changed_host_artifacts(self):
         native = selector.native
         for platform in (LINUX, WINDOWS):
-            cases = ((False, True, False), (True, False, False), (True, True, False),
-                     (False, False, True), (True, True, True))
-            for refresh_textures, refresh_iop, summoning in cases:
+            cases = ((False, True, False, False), (True, False, False, True), (True, True, False, False),
+                     (False, False, True, False), (True, True, True, True))
+            for refresh_textures, refresh_iop, summoning, refresh_input in cases:
                 refresh_base = refresh_textures or summoning
-                with self.subTest(platform=platform, base=refresh_base, iop=refresh_iop, summoning=summoning), \
+                with self.subTest(platform=platform, base=refresh_base, iop=refresh_iop,
+                                  summoning=summoning, input=refresh_input), \
                         tempfile.TemporaryDirectory() as folder:
                     kit = Path(folder) / "kit"
                     build = Path(folder) / "build"
@@ -240,6 +241,10 @@ class StableCompilerTests(unittest.TestCase):
                     generator.write_bytes(b"original generator")
                     (build / "desktop-windows").mkdir(parents=True)
                     (build / "ps2xIOP").mkdir()
+                    input_tool = "sotc-input-tool.exe" if platform == WINDOWS else "sotc-input-tool"
+                    (kit / "bin" / input_tool).write_bytes(b"old input tool")
+                    if refresh_input and platform == WINDOWS:
+                        (build / "desktop-windows" / input_tool).write_bytes(b"current input tool")
                     runtime = build / "runtime.a"
                     runtime.write_bytes(b"current runtime")
                     if refresh_base:
@@ -259,6 +264,13 @@ class StableCompilerTests(unittest.TestCase):
                     if summoning:
                         changed.update(native.SUMMONING_SOURCES)
 
+                    if refresh_input:
+                        changed.update(native.INPUT_SOURCES)
+
+                    def linux_input(root, build, output):
+                        self.assertEqual(root, native.ROOT)
+                        output.write_bytes(b"current input tool")
+
                     def linux_build(root, build, output):
                         self.assertEqual(root, native.ROOT)
                         output.write_bytes(b"current base")
@@ -267,7 +279,9 @@ class StableCompilerTests(unittest.TestCase):
                           patch.object(native, "changed_host_sources", return_value=changed),
                           patch.object(native, "build_base", side_effect=linux_build) as build_base,
                           patch.object(native, "verify_summoning_base") as verify_base,
-                          patch.object(native, "raw_guest_compile_inputs", return_value="verified"),
+                          patch.object(native, "build_input_tool", side_effect=linux_input) as build_input_tool,
+                          patch.object(native, "raw_guest_compile_inputs",
+                                       return_value=native.BASE_RAW_GUEST_INPUTS[platform]),
                           patch.object(native, "guest_compile_inputs", return_value="changed") as guest):
                         with self.assertRaisesRegex(ValueError, "changed guest"):
                             native.refresh_runtime(kit, build, platform)
@@ -276,11 +290,15 @@ class StableCompilerTests(unittest.TestCase):
                         self.assertEqual(json.loads(metadata.read_bytes()), manifest)
                         for source in changed - native.SOURCES:
                             self.assertFalse((kit / "source" / source).exists())
+                        self.assertEqual((kit / "bin" / input_tool).read_bytes(), b"old input tool")
                         guest.return_value = "verified"
                         native.refresh_runtime(kit, build, platform)
 
                     self.assertEqual(build_base.call_count, 2 if refresh_base and platform == LINUX else 0)
                     self.assertEqual(verify_base.call_count, 2 if summoning else 0)
+                    self.assertEqual(build_input_tool.call_count, 2 if refresh_input and platform == LINUX else 0)
+                    self.assertEqual((kit / "bin" / input_tool).read_bytes(),
+                                     b"current input tool" if refresh_input else b"old input tool")
                     refreshed = json.loads(metadata.read_bytes())
                     self.assertNotEqual(refreshed["build_id"], manifest["build_id"])
                     self.assertNotIn("compatible_build_ids", refreshed)
@@ -425,7 +443,7 @@ class StableCompilerTests(unittest.TestCase):
             selector.validate_native_checkout(LINUX, None)
         for unrelated in ("tools/qa/summoning_support/build.cpp", "game/overrides/other.h"):
             with (patch.object(selector, "git", side_effect=[approved, unrelated + "\0"]),
-                  self.assertRaisesRegex(ValueError, "outside the v1.2.29 refresh")):
+                  self.assertRaisesRegex(ValueError, f"outside the {native.BASE_TAG} refresh")):
                 selector.validate_native_checkout(LINUX, None)
 
     def test_windows_working_tree_ignores_crlf_from_a_different_git(self):

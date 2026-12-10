@@ -14,7 +14,7 @@
 
 namespace fixture
 {
-    bool keys[512]{}, keyPress[512]{}, mousePress = false, working = false, nativePicture = true;
+    bool keys[512]{}, keyPress[512]{}, mousePress = false, mouseHeld = false, working = false, nativePicture = true;
     Vector2 pointer{};
     ps2pad::GamepadState gamepad;
     std::array<savestates::Slot, savestates::SlotCount> stored{};
@@ -37,6 +37,7 @@ extern "C"
     bool IsKeyDown(int key) { return fixture::keys[key]; }
     bool IsKeyPressed(int key) { return fixture::keyPress[key]; }
     bool IsMouseButtonPressed(int button) { return button == MOUSE_BUTTON_LEFT && fixture::mousePress; }
+    bool IsMouseButtonDown(int button) { return button == MOUSE_BUTTON_LEFT && fixture::mouseHeld; }
     Vector2 GetMousePosition() { return fixture::pointer; }
     double GetTime() { return fixture::clock; }
     bool WindowShouldClose() { return false; }
@@ -66,7 +67,7 @@ extern "C"
 namespace ps2pad
 {
     void pollGamepads() {}
-    GamepadState readGamepad() { return fixture::gamepad; }
+    GamepadState readHostGamepad() { return fixture::gamepad; }
 }
 namespace native_renderer
 {
@@ -382,5 +383,115 @@ int main()
         }
     assert(!hostmenu::quitRequested());
     std::puts("PASS: Arena only appears at the title, and cancel releases keyboard, mouse and gamepad input");
+#else
+    key(KEY_F1);
 #endif
+    const auto select = GAMEPAD_BUTTON_MIDDLE_LEFT, start = GAMEPAD_BUTTON_MIDDLE_RIGHT;
+    const auto l3 = GAMEPAD_BUTTON_LEFT_THUMB, r3 = GAMEPAD_BUTTON_RIGHT_THUMB;
+    const auto cross = GAMEPAD_BUTTON_RIGHT_FACE_DOWN, circle = GAMEPAD_BUTTON_RIGHT_FACE_RIGHT;
+    const auto hold = [](int button, bool down) { gamepad.buttons[button] = down; frame(); };
+
+    hold(start, true);
+    assert(!hostmenu::isOpen());
+    hold(select, true);
+    assert(hostmenu::isOpen() && hostmenu::g_open && hostmenu::inputBlocked());
+    frame();
+    assert(hostmenu::isOpen());
+    hold(start, false);
+    assert(hostmenu::isOpen()); // releasing one half neither repeats nor closes
+    hold(select, false);
+    assert(hostmenu::isOpen());
+    hold(select, true);
+    assert(hostmenu::isOpen());
+    hold(start, true);
+    assert(!hostmenu::isOpen() && hostmenu::inputBlocked());
+    hold(select, false);
+    hold(select, true); // the same chord remains latched until both release
+    assert(!hostmenu::isOpen() && hostmenu::inputBlocked());
+    hold(select, false);
+    hold(start, false);
+    assert(!hostmenu::inputBlocked());
+
+    pad(select);
+    assert(!hostmenu::isOpen());
+    pad(select);
+    assert(hostmenu::isOpen()); // previous double-tap shortcut
+    pad(select);
+    assert(!hostmenu::isOpen());
+    frame();
+    assert(!hostmenu::inputBlocked());
+
+    hold(cross, true); // a held confirm cannot act on a newly opened modal
+    key(KEY_F3);
+    assert(hostmenu::isOpen() && hostmenu::inputBlocked() && !hostmenu::g_open);
+    assert(!hostmenu::g_quitConfirmYes && !hostmenu::quitRequested());
+    hold(cross, false);
+    const auto previousRequests = requests.size();
+    key(KEY_F5); key(KEY_F8);
+    assert(requests.size() == previousRequests);
+    key(KEY_ENTER);
+    assert(!hostmenu::isOpen() && !hostmenu::inputBlocked() && !hostmenu::quitRequested());
+
+    key(KEY_F3);
+    keys[KEY_ESCAPE] = keyPress[KEY_ESCAPE] = true;
+    frame(); frame();
+    assert(!hostmenu::isOpen() && hostmenu::inputBlocked());
+    keys[KEY_ESCAPE] = false; frame();
+    assert(!hostmenu::inputBlocked());
+
+    key(KEY_F3);
+    mouseHeld = true;
+    click(hostmenu::g_quitConfirmRects[0]);
+    assert(!hostmenu::isOpen() && hostmenu::inputBlocked());
+    mouseHeld = false; frame();
+    assert(!hostmenu::inputBlocked());
+
+    hold(l3, true);
+    assert(!hostmenu::isOpen());
+    hold(r3, true);
+    assert(hostmenu::isOpen() && hostmenu::inputBlocked());
+    hold(circle, true);
+    assert(!hostmenu::isOpen() && hostmenu::inputBlocked());
+    hold(circle, false);
+    hold(l3, false);
+    hold(l3, true);
+    assert(!hostmenu::isOpen() && hostmenu::inputBlocked());
+    hold(l3, false);
+    hold(r3, false);
+    assert(!hostmenu::inputBlocked() && !hostmenu::quitRequested());
+
+    key(KEY_F1);
+    key(KEY_F3);
+    assert(hostmenu::g_open && hostmenu::g_quitConfirm);
+    key(KEY_ESCAPE);
+    assert(hostmenu::g_open && !hostmenu::g_quitConfirm);
+    key(KEY_F1);
+
+    for (const int language : {1, 2})
+        for (const auto &[w, h] : {std::pair{320, 200}, std::pair{640, 480}, std::pair{1920, 1080}})
+        {
+            hostmenu::settings().language = language; width = w; height = h;
+            key(KEY_F3);
+            for (const auto &button : hostmenu::g_quitConfirmRects)
+                assert(button.x >= 0 && button.y >= 0 && button.x + button.width <= width && button.y + button.height <= height);
+            textBounds();
+            click(hostmenu::g_quitConfirmRects[0]);
+            assert(!hostmenu::isOpen() && !hostmenu::quitRequested());
+        }
+
+    for (const bool useMouse : {true, false})
+    {
+        key(KEY_F3);
+        if (useMouse)
+            click(hostmenu::g_quitConfirmRects[1]);
+        else
+        {
+            pad(GAMEPAD_BUTTON_LEFT_FACE_RIGHT);
+            pad(cross);
+        }
+        assert(hostmenu::quitRequested());
+        hostmenu::g_quit = false;
+        hostmenu::g_quitConfirm = false;
+    }
+    std::puts("PASS: F3 and mapped controller chords, safe release, keyboard/gamepad/mouse confirmation and PT/EN bounds");
 }

@@ -36,16 +36,20 @@ def verify_summoning_base(archive, nm="nm"):
         if b"sotc_free_roam::selectBoss(" not in symbols or binary.find(b"[free roam] session ready\n") == -1:
             raise ValueError(f"Host archive is missing the Invocation protocol: {archive.name}")
 
-# Full kit digests after replacing only Kernel/Stubs/{CD.cpp,MPEG.cpp,MPEG.h}
-# in the v1.2.29 kits. Generated units and their headers include none of these
-# files. MPEG.h only adds a host function declaration. Keep hashing every file
-# so any further edit (including to a stub or the toolchain) gets a new key.
+# Exact kit digests after host MPEG/CD stub refreshes in v1.2.30 and v1.2.31.
+# Neither generated units nor their headers include these stubs, and only
+# v1.2.30 adds a host declaration to MPEG.h. Hash every file so unrelated
+# changes (including in a stub or the toolchain) still get a new key.
 # This mapping is for guest objects only. The runtime still needs a new link.
 MPEG_OBJECT_COMPATIBILITY = {
     # Windows
+    "1b6ae96bdc3fe4da6a526f314b1a086f649e5eb99d9b0e8a033ee0768362aea4":
+        "fff4dfc42e89511dffeb5af7ebfe2b9a7edaed22bd67b986ed33b15fed7be604",
     "54864ef6dd576c6e610824fa5c4d3ffb19819d2d1b66695b94ecb30386abc219":
         "fff4dfc42e89511dffeb5af7ebfe2b9a7edaed22bd67b986ed33b15fed7be604",
     # Linux
+    "e4708030974d50170e265f1e205b5258962395e7cbd920cddfb42cdb7d30cefb":
+        "90fa69302b16a724531acd12a603374b58cccc4d6d7a61a7c54ea6f21ff77a81",
     "8b91785dc1aa7662fcee23f42b8d0605970346feaa8d6c9418182514097d514e":
         "90fa69302b16a724531acd12a603374b58cccc4d6d7a61a7c54ea6f21ff77a81",
 }

@@ -1,4 +1,5 @@
 #include "runtime/host_menu.h"
+#include "host_gamepad.h"
 #include "runtime/desktop_input.h"
 #include "runtime/desktop_video.h"
 #include "runtime/native_tuning.h"
@@ -44,6 +45,13 @@ namespace
     Rectangle g_stateConfirmRects[2]{}; // cancel, confirm
     std::string g_stateMessage;
     double g_lastSelect = -1.0;
+#if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+    std::atomic<bool> g_quitConfirm{false};
+    bool g_quitConfirmYes = false;
+    Rectangle g_quitConfirmRects[2]{}; // cancel, quit
+    bool g_menuChord = false, g_quitChord = false;
+    bool g_selectClosePending = false;
+#endif
 #ifdef PS2X_DESKTOP_VIDEO
     std::atomic<bool> g_widescreenAvailable{false};
     bool g_campaignTranslationAvailable = false;
@@ -105,6 +113,8 @@ namespace
             {"Delete", "Excluir"},
             {"Cancel", "Cancelar"},
             {"Confirm", "Confirmar"},
+            {"Quit game?", "Sair do jogo?"},
+            {"Quit game", "Sair do jogo"},
             {"Arrows", "Setas"},
             {"Overwrite this state?", "Substituir este estado?"},
             {"Load this state?", "Carregar este estado?"},
@@ -579,7 +589,11 @@ namespace
 
     enum Button
     {
-        kUp, kDown, kLeft, kRight, kCross, kCircle, kTriangle, kL1, kR1, kSelect, kButtonCount
+        kUp, kDown, kLeft, kRight, kCross, kCircle, kTriangle, kL1, kR1, kSelect,
+#if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+        kStart, kL3, kR3,
+#endif
+        kButtonCount
     };
 
     bool g_down[kButtonCount] = {};
@@ -589,7 +603,7 @@ namespace
     {
         std::memcpy(g_prev, g_down, sizeof(g_down));
         std::memset(g_down, 0, sizeof(g_down));
-        const auto pad = ps2pad::readGamepad();
+        const auto pad = ps2pad::readHostGamepad();
         if (pad.index >= 0)
         {
             g_down[kUp] = pad.buttons[GAMEPAD_BUTTON_LEFT_FACE_UP] || pad.axes[GAMEPAD_AXIS_LEFT_Y] < -0.6f;
@@ -602,6 +616,11 @@ namespace
             g_down[kL1] = pad.buttons[GAMEPAD_BUTTON_LEFT_TRIGGER_1];
             g_down[kR1] = pad.buttons[GAMEPAD_BUTTON_RIGHT_TRIGGER_1];
             g_down[kSelect] = pad.buttons[GAMEPAD_BUTTON_MIDDLE_LEFT];
+#if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+            g_down[kStart] = pad.buttons[GAMEPAD_BUTTON_MIDDLE_RIGHT];
+            g_down[kL3] = pad.buttons[GAMEPAD_BUTTON_LEFT_THUMB];
+            g_down[kR3] = pad.buttons[GAMEPAD_BUTTON_RIGHT_THUMB];
+#endif
         }
         // Keyboard: arrows, Enter = Cross, Backspace = Circle, H = help, Q/E = tabs.
         g_down[kUp] |= IsKeyDown(KEY_UP);
@@ -711,13 +730,75 @@ namespace
     }
 #endif
 
+#if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+    bool pressedChord(Button first, Button second, bool &latched)
+    {
+        if (!g_down[first] && !g_down[second])
+            latched = false;
+        if (latched || !g_down[first] || !g_down[second])
+            return false;
+        latched = true;
+        return true;
+    }
+
+    void openQuitConfirmation()
+    {
+        g_quitConfirmYes = false;
+        g_quitConfirmRects[0] = g_quitConfirmRects[1] = {};
+        g_selectClosePending = false;
+        g_lastSelect = -1.0;
+        g_quitConfirm = true;
+    }
+
+    void updateQuitConfirmation(bool menuShortcut)
+    {
+        if (pressed(kCircle) || pressed(kTriangle) || IsKeyPressed(KEY_ESCAPE) || menuShortcut)
+        {
+            g_holdBlock = true;
+            g_quitConfirm = false;
+            return;
+        }
+
+        if (pressed(kLeft) || pressed(kUp))
+            g_quitConfirmYes = false;
+        if (pressed(kRight) || pressed(kDown))
+            g_quitConfirmYes = true;
+
+        bool activate = pressed(kCross);
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+        {
+            const Vector2 pointer = GetMousePosition();
+            for (int choice = 0; choice < 2; ++choice)
+                if (CheckCollisionPointRec(pointer, g_quitConfirmRects[choice]))
+                {
+                    g_quitConfirmYes = choice == 1;
+                    activate = true;
+                }
+        }
+        if (activate)
+        {
+            if (g_quitConfirmYes)
+                g_quit = true;
+            else
+            {
+                g_holdBlock = true;
+                g_quitConfirm = false;
+            }
+        }
+    }
+#endif
+
     void close()
     {
+        g_holdBlock = true; // until the closing button is released
         g_open = false;
         g_help = false;
         g_quitArmed = false;
         g_stateConfirm = false;
-        g_holdBlock = true; // until the closing button is released
+        g_lastSelect = -1.0;
+#if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+        g_selectClosePending = false;
+#endif
     }
 
     // ---- Drawing --------------------------------------------------------------
@@ -1042,7 +1123,14 @@ CampaignLanguage chooseCampaignLanguage(bool systemPortuguese)
 }
 #endif
 
-bool isOpen() { return g_open; }
+bool isOpen()
+{
+#if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+    if (g_quitConfirm)
+        return true;
+#endif
+    return g_open;
+}
 bool quitRequested() { return g_quit; }
 bool inputBlocked()
 {
@@ -1050,20 +1138,47 @@ bool inputBlocked()
     if (g_arenaOpen)
         return true;
 #endif
-    return g_open || g_holdBlock;
+    return isOpen() || g_holdBlock;
 }
 
 void update()
 {
     ps2pad::pollGamepads();
     readButtons();
-    if (g_holdBlock && !anyDown())
+    if (g_holdBlock && !anyDown()
+#if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+        && !IsKeyDown(KEY_ESCAPE) && !IsMouseButtonDown(MOUSE_BUTTON_LEFT)
+#endif
+    )
         g_holdBlock = false;
+
+    bool menuShortcut = IsKeyPressed(KEY_F1);
+#if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+    menuShortcut |= pressedChord(kSelect, kStart, g_menuChord);
+    const bool quitShortcut = pressedChord(kL3, kR3, g_quitChord) || IsKeyPressed(KEY_F3);
+    if (g_quitConfirm)
+    {
+        updateQuitConfirmation(menuShortcut);
+        return;
+    }
+    if (quitShortcut)
+    {
+        openQuitConfirmation();
+        return;
+    }
+#endif
+
+    if (IsKeyPressed(KEY_F5)) savestates::request(savestates::Action::Save);
+    if (IsKeyPressed(KEY_F8)) savestates::request(savestates::Action::Load);
 
     if (!g_open)
     {
-        bool open = IsKeyPressed(KEY_F1);
-        if (pressed(kSelect))
+        bool open = menuShortcut;
+        bool selectPressed = pressed(kSelect);
+#if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+        selectPressed &= !g_menuChord;
+#endif
+        if (selectPressed)
         {
             const double now = GetTime();
             open |= g_lastSelect >= 0.0 && now - g_lastSelect < kDoubleTapSeconds;
@@ -1075,6 +1190,7 @@ void update()
             if (g_arenaOpen)
                 closeArena();
 #endif
+            g_lastSelect = -1.0;
             g_open = true;
             g_help = false;
             g_item = std::min(g_item, std::max(itemCount(g_tab) - 1, 0));
@@ -1086,7 +1202,15 @@ void update()
         return;
     }
 
-    if (IsKeyPressed(KEY_F1) || pressed(kSelect))
+#if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+    // Keep a single Select press available to the Select+Start chord until release.
+    if (pressed(kSelect) && !g_menuChord)
+        g_selectClosePending = true;
+    const bool selectClose = g_selectClosePending && !g_down[kSelect];
+#else
+    const bool selectClose = pressed(kSelect);
+#endif
+    if (menuShortcut || selectClose)
     {
         close();
         return;
@@ -1239,8 +1363,49 @@ namespace
     }
 }
 
+#if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+namespace
+{
+    void drawQuitConfirmation(int screenWidth, int screenHeight)
+    {
+        const int size = std::clamp(std::min(screenWidth / 22, screenHeight / 16), 10, 32);
+        const int width = std::min(screenWidth - size, size * 19), height = size * 8;
+        const int x = (screenWidth - width) / 2, y = (screenHeight - height) / 2;
+        const int small = std::max(9, size * 4 / 5);
+        const Color accent{232, 196, 120, 255}, text{225, 228, 230, 255};
+
+        DrawRectangle(0, 0, screenWidth, screenHeight, Color{0, 0, 0, 150});
+        DrawRectangle(x, y, width, height, Color{20, 24, 30, 255});
+        DrawRectangle(x, y, width, 2, accent);
+        DrawText(T("Quit game?"), x + size, y + size, size, accent);
+        drawWrapped(T("Closes the game. Unsaved progress is lost."), x + size, y + size * 5 / 2,
+                    width - size * 2, small, text, small / 4);
+        const int buttonWidth = (width - size * 5 / 2) / 2;
+        const int buttonHeight = size * 3 / 2;
+        const int buttonY = y + height - size - buttonHeight;
+        for (int choice = 0; choice < 2; ++choice)
+        {
+            const int buttonX = x + size + choice * (buttonWidth + size / 2);
+            g_quitConfirmRects[choice] = {float(buttonX), float(buttonY), float(buttonWidth), float(buttonHeight)};
+            const bool selected = g_quitConfirmYes == (choice == 1);
+            DrawRectangleRec(g_quitConfirmRects[choice], selected ? Color{232, 196, 120, 45} : Color{255, 255, 255, 12});
+            const char *label = T(choice == 0 ? "Cancel" : "Quit game");
+            DrawText(label, buttonX + (buttonWidth - MeasureText(label, small)) / 2,
+                     buttonY + (buttonHeight - small) / 2, small, selected ? accent : text);
+        }
+    }
+}
+#endif
+
 void draw(int screenWidth, int screenHeight)
 {
+#if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+    if (g_quitConfirm)
+    {
+        drawQuitConfirmation(screenWidth, screenHeight);
+        return;
+    }
+#endif
     if (!g_open)
     {
 #if defined(PS2X_DESKTOP_VIDEO) && defined(__linux__) && !defined(__ANDROID__)

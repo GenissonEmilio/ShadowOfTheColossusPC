@@ -547,6 +547,9 @@ namespace ps2_stubs
         };
 
         std::mutex g_mpeg_stub_mutex;
+        // Presentation only needs to know whether a decoder is registered.
+        // Keep it off the lock held while demuxing and decoding packets.
+        std::atomic<bool> g_mpegPlaybackActive{false};
         constexpr uint32_t kMpegPictureWaitType = 1u;
         MpegStubState g_mpeg_stub_state;
 
@@ -803,7 +806,10 @@ namespace ps2_stubs
 
         MpegPlaybackState &getPlaybackState(uint32_t mpegAddr)
         {
-            return g_mpeg_stub_state.playbackByMpeg[mpegAddr];
+            auto [entry, inserted] = g_mpeg_stub_state.playbackByMpeg.try_emplace(mpegAddr);
+            if (inserted)
+                g_mpegPlaybackActive.store(true, std::memory_order_relaxed);
+            return entry->second;
         }
 
         MpegPlaybackState makeFreshPlaybackState()
@@ -1751,6 +1757,7 @@ namespace ps2_stubs
             g_mpeg_stub_state.isEndTraceCount = 0u;
             g_mpeg_stub_state.callbacksByMpeg.clear();
             g_mpeg_stub_state.playbackByMpeg.clear();
+            g_mpegPlaybackActive.store(false, std::memory_order_relaxed);
         }
     }
 
@@ -2087,6 +2094,8 @@ namespace ps2_stubs
             std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
             g_mpeg_stub_state.callbacksByMpeg.erase(mpegAddr);
             g_mpeg_stub_state.playbackByMpeg.erase(mpegAddr);
+            if (g_mpeg_stub_state.playbackByMpeg.empty())
+                g_mpegPlaybackActive.store(false, std::memory_order_relaxed);
         }
         runtime->eeScheduler().completeExternalWait(kMpegPictureWaitType, mpegAddr, KE_WAIT_DELETE);
         setReturnU32(ctx, 0u);
@@ -2592,8 +2601,7 @@ namespace ps2_stubs
 namespace ps2_stubs {
     bool mpegPlaybackActive()
     {
-        std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
-        return !g_mpeg_stub_state.playbackByMpeg.empty();
+        return g_mpegPlaybackActive.load(std::memory_order_relaxed);
     }
 
     bool captureMpegState(std::vector<uint8_t> &out, std::string &error)
@@ -2623,7 +2631,12 @@ namespace ps2_stubs {
         r.pod(saved.currentCdStreamEofSeen);
         if (!r.finish() || magic != 0x3147504d || !saved.nextCallbackHandle)
         { error = "Invalid movie subsystem state."; return false; }
-        if (apply) { std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex); g_mpeg_stub_state = std::move(saved); }
+        if (apply)
+        {
+            std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
+            g_mpeg_stub_state = std::move(saved);
+            g_mpegPlaybackActive.store(false, std::memory_order_relaxed);
+        }
         return true;
     }
     bool validateMpegState(const std::vector<uint8_t> &blob, std::string &error) { return decodeMpegState(blob, false, error); }

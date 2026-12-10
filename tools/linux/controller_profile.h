@@ -21,9 +21,29 @@
 
 namespace controller_setup {
 
-inline void saveProfile(const std::filesystem::path &file, std::string_view guid, std::string_view mapping)
+inline bool matchesGuid(std::string_view line, std::string_view guid)
+{
+    return line.size() > guid.size() && line[guid.size()] == ',' &&
+        std::equal(guid.begin(), guid.end(), line.begin(), [](unsigned char a, unsigned char b) {
+            return std::tolower(a) == std::tolower(b);
+        });
+}
+
+inline bool hasProfile(std::string_view content, std::string_view guid)
+{
+    while (!content.empty()) {
+        const auto end = content.find('\n');
+        if (matchesGuid(content.substr(0, end), guid)) return true;
+        if (end == content.npos) break;
+        content.remove_prefix(end + 1);
+    }
+    return false;
+}
+
+inline bool saveProfile(const std::filesystem::path &file, std::string_view guid, std::string_view mapping)
 {
     std::string content;
+    bool replaced = false;
     if (std::filesystem::exists(file)) {
         const auto previous = ps2pad::readGamepadMappings(file);
         if (!previous)
@@ -31,17 +51,18 @@ inline void saveProfile(const std::filesystem::path &file, std::string_view guid
         for (std::string_view remaining(*previous); !remaining.empty();) {
             const auto end = remaining.find('\n');
             const auto line = remaining.substr(0, end == remaining.npos ? end : end + 1);
-            const bool replaced = line.size() > guid.size() && line[guid.size()] == ',' &&
-                std::equal(guid.begin(), guid.end(), line.begin(), [](unsigned char a, unsigned char b) {
-                    return std::tolower(a) == std::tolower(b);
-                });
-            if (!replaced) content.append(line);
+            if (matchesGuid(line, guid)) replaced = true;
+            else content.append(line);
             remaining.remove_prefix(line.size());
         }
     }
-    if (!content.empty() && content.back() != '\n') content += '\n';
-    content += mapping;
-    content += '\n';
+    if (mapping.empty()) {
+        if (!replaced) return false;
+    } else {
+        if (!content.empty() && content.back() != '\n') content += '\n';
+        content += mapping;
+        content += '\n';
+    }
     if (content.size() > ps2pad::kGamepadMappingsLimit)
         throw std::runtime_error("The controller profile would exceed 1 MiB.");
 
@@ -68,6 +89,7 @@ inline void saveProfile(const std::filesystem::path &file, std::string_view guid
         std::filesystem::remove(temporary, ignored);
         throw;
     }
+    return true;
 }
 
 } // namespace controller_setup

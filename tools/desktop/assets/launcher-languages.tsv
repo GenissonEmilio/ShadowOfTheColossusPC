@@ -182,11 +182,11 @@ Restaurar padrão	Restore defaults	Restaurar valores predeterminados	初期設�
 Salvar perfil	Save profile	Guardar perfil	プロファイルを保存
 Clique numa atribuição para trocar a tecla ou o botão do mouse.\nF5 salva um estado rápido; F8 carrega. F1 gerencia estados e libera o cursor. F11 alterna a tela cheia.	Click a binding to change its key or mouse button.\nF5 quick saves and F8 quick loads. F1 manages states and releases the cursor. F11 toggles fullscreen.	Haz clic en una asignación para cambiar la tecla o el botón del ratón.\nF5 guarda y F8 carga. F1 gestiona estados y libera el cursor. F11 alterna la pantalla completa.	割り当てをクリックしてキーやマウスボタンを変更します。\nF5 でクイックセーブ、F8 でロードします。F1 でステートを管理し、カーソルを解放します。F11 で全画面を切り替えます。
 Mover a câmera com o mouse	Control the camera with the mouse	Controlar la cámara con el ratón	マウスでカメラを操作
-Inverter câmera horizontal	Invert horizontal camera	Invertir cámara horizontal	カメラの左右を反転
-Inverter câmera vertical	Invert vertical camera	Invertir cámara vertical	カメラの上下を反転
+Inverter mouse na horizontal	Invert horizontal mouse	Invertir ratón en horizontal	マウスの左右を反転
+Inverter mouse na vertical	Invert vertical mouse	Invertir ratón en vertical	マウスの上下を反転
 Sensibilidade do mouse	Mouse sensitivity	Sensibilidad del ratón	マウス感度
 Pressione uma tecla, ou clique nesta área com o botão desejado.\nEsc também pode ser atribuído. Delete remove a atribuição.	Press a key, or click here with the mouse button to assign.\nEsc can be assigned. Delete clears the binding.	Pulsa una tecla o haz clic aquí con el botón del ratón que quieras asignar.\nPuedes asignar Esc. Supr elimina la asignación.	キーを押すか、割り当てたいマウスボタンでここをクリックします。\nEsc も割り当てられます。Delete で割り当てを解除します。
-Tecla não suportada ou reservada (F1 / F5 / F8 / F9 / F11). Escolha outra ou cancele.	Key is unsupported or reserved (F1 / F5 / F8 / F9 / F11). Choose another or cancel.	Tecla no admitida o reservada (F1 / F5 / F8 / F9 / F11). Elige otra o cancela.	未対応または予約済みのキーです (F1 / F5 / F8 / F9 / F11)。別のキーを選ぶか、キャンセルしてください。
+Tecla não suportada ou reservada (F1 / F3 / F5 / F8 / F9 / F11). Escolha outra ou cancele.	Key is unsupported or reserved (F1 / F3 / F5 / F8 / F9 / F11). Choose another or cancel.	Tecla no admitida o reservada (F1 / F3 / F5 / F8 / F9 / F11). Elige otra o cancela.	未対応または予約済みのキーです (F1 / F3 / F5 / F8 / F9 / F11)。別のキーを選ぶか、キャンセルしてください。
 {button} já está em ‘{action}’.\nRemova a atribuição anterior ou escolha outro botão.	{button} is assigned to ‘{action}’.\nClear the previous binding or choose another button.	{button} ya está asignado a «{action}».\nElimina la asignación anterior o elige otro botón.	{button} は「{action}」に割り当て済みです。\n割り当てを解除するか、別のボタンを選んでください。
 Padrão restaurado. Clique em Salvar perfil para aplicar.	Defaults restored. Choose Save profile to apply.	Valores predeterminados restaurados. Pulsa Guardar perfil para aplicarlos.	初期設定に戻しました。「プロファイルを保存」で適用します。
 Não atribuído	Unassigned	Sin asignar	未割り当て
@@ -196,7 +196,7 @@ Mouse central	Middle mouse button	Botón central del ratón	中央マウスボ�
 Mouse lateral 1	Mouse side button 1	Botón lateral 1 del ratón	マウスのサイドボタン 1
 Mouse lateral 2	Mouse side button 2	Botón lateral 2 del ratón	マウスのサイドボタン 2
 Tecla {code}	Key {code}	Tecla {code}	キー {code}
-Tecla inválida. F1, F5, F8, F9 e F11 são atalhos reservados.	Invalid key. F1, F5, F8, F9 and F11 are reserved shortcuts.	Tecla no válida. F1, F5, F8, F9 y F11 son atajos reservados.	無効なキーです。F1、F5、F8、F9、F11 は予約済みです。
+Tecla inválida. F1, F3, F5, F8, F9 e F11 são atalhos reservados.	Invalid key. F1, F3, F5, F8, F9 and F11 are reserved shortcuts.	Tecla no válida. F1, F3, F5, F8, F9 y F11 son atajos reservados.	無効なキーです。F1、F3、F5、F8、F9、F11 は予約済みです。
 Cada tecla ou botão deve ter apenas uma ação. Remova a atribuição anterior.	Each key or button can have one action. Remove the previous binding.	Cada tecla o botón admite una sola acción. Elimina la asignación anterior.	各キーやボタンには 1 つの操作を割り当てられます。以前の割り当てを解除してください。
 Opção de mouse inválida.	Invalid mouse option.	Opción de ratón no válida.	マウス設定が無効です。
 Use uma sensibilidade entre 0,1 e 5,0.	Use a sensitivity between 0.1 and 5.0.	Usa una sensibilidad entre 0,1 y 5,0.	感度には 0.1 から 5.0 までの値を指定してください。
@@ -386,21 +386,18 @@ Não foi possível carregar o catálogo de conquistas.	Could not load the achiev
 Não foi possível ler o progresso deste perfil.	Could not read this profile's progress.	No se pudo leer el progreso de este perfil.	このプロフィールの進捗を読み込めませんでした。
 Nenhuma conquista desbloqueada ainda.	No achievements unlocked yet.	Aún no has desbloqueado ningún logro.	解除済みの実績はまだありません。
 Você desbloqueou todas as conquistas.	You have unlocked every achievement.	Has desbloqueado todos los logros.	すべての実績を解除しました。
-Invocação	Summoning	Invocación	召喚
-Invocação (prévia)	Summoning (preview)	Invocación (vista previa)	召喚（プレビュー）
-Sortear colosso	Random colossus	Coloso aleatorio	ランダムな巨像
-Abrir sessão	Start session	Iniciar sesión	セッションを開始
 A prévia de invocação requer a edição americana (SCUS-97472).	The summoning preview requires the USA edition (SCUS-97472).	La vista previa de invocación requiere la edición estadounidense (SCUS-97472).	召喚プレビューには米国版（SCUS-97472）が必要です。
-Na edição americana, escolha o alvo inicial e selecione Novo Jogo. Você começa no santuário.	With the USA edition, choose the starting target and select New Game. You start in the shrine.	En la edición estadounidense, elige el objetivo inicial y selecciona Nueva partida. Empiezas en el santuario.	米国版で最初の標的を選び、ニューゲームを選択してください。祠から始まります。
-A sessão tem cartão de memória próprio e não registra conquistas da campanha.	This session has its own memory card and does not unlock campaign achievements.	Esta sesión tiene su propia tarjeta de memoria y no desbloquea logros de campaña.	このセッションには専用のメモリーカードがあり、キャンペーンの実績は解除されません。
 Campanha	Campaign	Campaña	キャンペーン
 Perfil dos saves	Save profile	Perfil de guardado	セーブプロファイル
 Invocação · {colossus}	Summoning · {colossus}	Invocación · {colossus}	召喚 · {colossus}
-Abrindo a sessão de invocação…	Starting the summoning session…	Iniciando la sesión de invocación…	召喚セッションを起動中…
-●  Sessão de invocação em execução	●  Summoning session running	●  Sesión de invocación en curso	●  召喚セッションを実行中
-A sessão de invocação falhou.	The summoning session failed.	La sesión de invocación falló.	召喚セッションに失敗しました。
-Detalhes em {path}	Details in {path}	Detalles en {path}	詳細は {path} を参照
-Em Meus saves, selecione o colosso para acessar o cartão e os estados da sessão.	In My saves, select the colossus to access the session's memory card and save states.	En Mis partidas, selecciona el coloso para acceder a la tarjeta y a los estados de la sesión.	「セーブデータ」で巨像を選ぶと、そのセッションのメモリーカードとステートにアクセスできます。
 Cartão importado. Abra a sessão de {colossus} e escolha Carregar jogo.	Memory card imported. Start the {colossus} session and choose Load Game.	Tarjeta importada. Abre la sesión de {colossus} y elige Cargar partida.	メモリーカードを読み込みました。{colossus} のセッションを起動し、「ロード」を選んでください。
 Cópia exportada. No outro PC, selecione {colossus} em Meus saves e importe o cartão.	Copy exported. On the other PC, select {colossus} in My saves and import the memory card.	Copia exportada. En el otro PC, selecciona {colossus} en Mis partidas e importa la tarjeta.	コピーを書き出しました。別の PC で「セーブデータ」から {colossus} を選び、メモリーカードを読み込んでください。
 A prévia de invocação requer uma versão compatível do pacote do launcher.	The summoning preview requires a compatible version of the launcher package.	La vista previa de invocación requiere una versión compatible del paquete del lanzador.	召喚プレビューには互換性のあるバージョンのランチャーパッケージが必要です。
+Clique numa atribuição para remapear. Clique no desenho para testar teclas e botões do mouse.	Click a binding to remap it. Click the diagram to test keys and mouse buttons.	Pulsa una asignación para cambiarla. Haz clic en el dibujo para probar teclas y botones del ratón.	割り当てをクリックして変更します。図をクリックしてキーやマウスボタンをテストできます。
+Teste de teclado e mouse	Keyboard and mouse test	Prueba de teclado y ratón	キーボードとマウスのテスト
+Opções de câmera pelo mouse	Mouse camera options	Opciones de cámara con ratón	マウスカメラの設定
+Wander e Agro	Wander and Agro	Wander y Agro	ワンダとアグロ
+Botões e direcionais	Buttons and D-pad	Botones y cruceta	ボタンと方向キー
+Menus	Menus	Menús	メニュー
+F1 ou Select + Start abre o menu. F3 ou L3 + R3 abre a confirmação para fechar o jogo.	F1 or Select + Start opens the menu. F3 or L3 + R3 asks before closing the game.	F1 o Select + Start abre el menú. F3 o L3 + R3 pide confirmación para cerrar el juego.	F1 または Select + Start でメニューを開きます。F3 または L3 + R3 で終了を確認します。
+Mapeamento personalizado removido. O jogo usará o automático, quando disponível.	Custom mapping removed. The game will use the automatic mapping when available.	Asignación personalizada eliminada. El juego usará la automática cuando esté disponible.	カスタム割り当てを削除しました。利用可能な場合は自動割り当てを使用します。

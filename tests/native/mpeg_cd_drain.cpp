@@ -1,6 +1,7 @@
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/ee_scheduler.h"
+#include "runtime/host_state.h"
 #include "Stubs/CD.h"
 #include "Stubs/MPEG.h"
 
@@ -146,6 +147,42 @@ namespace
 
     enum class Scenario { NoPoll, Poll, Stop, PalDirectFile, FullQueue };
 
+    void testPlaybackActivity()
+    {
+        Trial trial;
+        ps2_stubs::resetMpegStubState();
+        std::vector<uint8_t> emptyState;
+        std::string error;
+        if (ps2_stubs::mpegPlaybackActive() || !ps2_stubs::captureMpegState(emptyState, error))
+            throw std::runtime_error("reset left a movie active");
+
+        constexpr uint32_t otherMpeg = kMpeg + 0x100;
+        ps2_stubs::enqueueMpegDecodedFrameForTesting(kMpeg);
+        ps2_stubs::enqueueMpegDecodedFrameForTesting(otherMpeg);
+        if (!ps2_stubs::mpegPlaybackActive())
+            throw std::runtime_error("decoder registration did not mark playback active");
+
+        R5900Context remove{};
+        SET_GPR_U32(&remove, 4, kMpeg);
+        ps2_stubs::sceMpegDelete(trial.ram.data(), &remove, &trial.runtime);
+        if (!ps2_stubs::mpegPlaybackActive())
+            throw std::runtime_error("deleting one decoder hid the other");
+        SET_GPR_U32(&remove, 4, otherMpeg);
+        ps2_stubs::sceMpegDelete(trial.ram.data(), &remove, &trial.runtime);
+        if (ps2_stubs::mpegPlaybackActive())
+            throw std::runtime_error("deleting the last decoder left playback active");
+
+        ps2_stubs::enqueueMpegDecodedFrameForTesting(kMpeg);
+        if (!ps2_stubs::restoreMpegState(emptyState, error) || ps2_stubs::mpegPlaybackActive())
+            throw std::runtime_error("restoring an idle state left a movie active");
+
+        ps2_stubs::enqueueMpegDecodedFrameForTesting(kMpeg);
+        R5900Context init{};
+        ps2_stubs::sceMpegInit(trial.ram.data(), &init, &trial.runtime);
+        if (ps2_stubs::mpegPlaybackActive())
+            throw std::runtime_error("reinitializing MPEG left a movie active");
+    }
+
     void run(const std::filesystem::path &disc, Scenario scenario, uint32_t mode = 0)
     {
         Trial trial;
@@ -211,6 +248,7 @@ int main(int argc, char **argv)
     try
     {
         const std::filesystem::path disc = std::filesystem::absolute(argv[1]);
+        testPlaybackActivity();
         writeFixture(disc / "tail.pss");
         run(disc, Scenario::NoPoll);
         run(disc, Scenario::Poll, 0);

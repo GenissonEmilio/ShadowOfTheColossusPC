@@ -29,7 +29,7 @@ class DesktopControlsTests(unittest.TestCase):
             profile = Controls(Library(Path(tmp), Path(tmp)/'program'))
             profile.save(DEFAULTS)
             before = profile.path.read_bytes()
-            for override in ({'jump': 87}, {'attack': 290}, {'attack': 294}, {'attack': 297}, {'attack': 298}, {'attack': 300},
+            for override in ({'jump': 87}, {'attack': 290}, {'attack': 292}, {'attack': 294}, {'attack': 297}, {'attack': 298}, {'attack': 300},
                              {'attack': -8}, {'attack': None}, {'sensitivity': float('nan')}):
                 with self.assertRaises(ValueError):
                     profile.save(dict(DEFAULTS, **override))
@@ -44,7 +44,7 @@ class DesktopControlsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             profile = Controls(Library(Path(tmp), Path(tmp)/'program'))
             profile.path.parent.mkdir(parents=True)
-            profile.path.write_text('attack=nan\njump=290\nstart=300\nmove_up=9999999999999\n'
+            profile.path.write_text('attack=nan\njump=292\nstart=300\nmove_up=9999999999999\n'
                                     'sensitivity=inf\nselect=garbage\ngrab=-4\n')
             expected = dict(DEFAULTS, grab=-4)
             self.assertEqual(profile.load(), expected)

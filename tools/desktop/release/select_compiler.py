@@ -126,7 +126,7 @@ def validate_native_checkout(system, prior_source):
     else:
         raise ValueError("Provide the prior kit's corresponding source for a Git-free checkout")
     if not native.supports_refresh(inputs):
-        raise ValueError("Compiler checkout is outside the v1.2.29 refresh: " + ", ".join(inputs))
+        raise ValueError(f"Compiler checkout is outside the {native.BASE_TAG} refresh: " + ", ".join(inputs))
 
 
 def official_release(tag):
@@ -216,7 +216,7 @@ def select(system, archive, *, tag="", digest="", build_id="", force_build=False
     refresh_native = tag == native.BASE_TAG and native.supports_refresh(inputs)
     if refresh_native and (package.sha256 != native.BASE_SHA256[system]
                            or git("rev-parse", "FETCH_HEAD^{commit}").strip() != native.BASE_COMMIT):
-        raise ValueError("Runtime refresh requires the published v1.2.29 compiler kit")
+        raise ValueError(f"Runtime refresh requires the published {native.BASE_TAG} compiler kit")
     refresh_recipe = allow_recipe_refresh and VERSION == RECIPE_VERSION and tag == RECIPE_BASE_TAG
     if refresh_recipe and (PIPELINE not in inputs or not set(inputs) <= RECIPE_INPUTS):
         raise ValueError("Compiler inputs changed outside the v1.2.26 recipe: " + ", ".join(inputs))
@@ -235,7 +235,7 @@ def select(system, archive, *, tag="", digest="", build_id="", force_build=False
         download(package, prior, lambda _progress: None)
         previous_id = archived_build_id(prior, tag, system)
         if refresh_native and previous_id != native.BASE_IDS[system]:
-            raise ValueError("Unexpected v1.2.29 runtime build_id")
+            raise ValueError(f"Unexpected {native.BASE_TAG} runtime build_id")
         if manual and build_id != previous_id:
             raise ValueError("Requested build_id differs from the verified package manifest")
         prior.rename(archive)
