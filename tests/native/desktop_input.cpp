@@ -55,6 +55,10 @@ int glfwGetGamepadState(int slot, GLFWgamepadstate *state)
     if (pad.index < 0) return GLFW_FALSE;
     state->buttons[GLFW_GAMEPAD_BUTTON_A] = pad.buttons[GAMEPAD_BUTTON_RIGHT_FACE_DOWN];
     state->buttons[GLFW_GAMEPAD_BUTTON_Y] = pad.buttons[GAMEPAD_BUTTON_RIGHT_FACE_UP];
+    state->buttons[GLFW_GAMEPAD_BUTTON_BACK] = pad.buttons[GAMEPAD_BUTTON_MIDDLE_LEFT];
+    state->buttons[GLFW_GAMEPAD_BUTTON_START] = pad.buttons[GAMEPAD_BUTTON_MIDDLE_RIGHT];
+    state->buttons[GLFW_GAMEPAD_BUTTON_LEFT_THUMB] = pad.buttons[GAMEPAD_BUTTON_LEFT_THUMB];
+    state->buttons[GLFW_GAMEPAD_BUTTON_RIGHT_THUMB] = pad.buttons[GAMEPAD_BUTTON_RIGHT_THUMB];
     std::copy_n(pad.axes, GLFW_GAMEPAD_AXIS_LAST + 1, state->axes);
     return GLFW_TRUE;
 }
@@ -209,7 +213,23 @@ int main(int argc, char **argv)
     desktop_input::resetAfterStateLoad(); assert(packet(data) == 0);
     poll(); assert(packet(data) == 0); poll(); assert(packet(data) == 0);
     neutral(); mouse[0] = true; poll(); assert(packet(data) == 0x8000);
-    for (int key : {KEY_F1, KEY_F5, KEY_F8, KEY_F9, KEY_F11}) assert(!desktop_input::validCode(key));
+    for (int key : {KEY_F1, KEY_F3, KEY_F5, KEY_F8, KEY_F9, KEY_F11}) assert(!desktop_input::validCode(key));
+    neutral();
+    physical[0].index = 0;
+    physical[0].buttons[GAMEPAD_BUTTON_MIDDLE_LEFT] = true;
+    poll(); assert(packet(data) == 0x0001);
+    physical[0].buttons[GAMEPAD_BUTTON_MIDDLE_RIGHT] = true;
+    poll(); assert(packet(data) == 0);
+    physical[0].buttons[GAMEPAD_BUTTON_MIDDLE_LEFT] = false;
+    poll(); assert(packet(data) == 0x0008);
+    physical[0].buttons[GAMEPAD_BUTTON_MIDDLE_RIGHT] = false;
+    physical[0].buttons[GAMEPAD_BUTTON_LEFT_THUMB] = true;
+    poll(); assert(packet(data) == 0x0002);
+    physical[0].buttons[GAMEPAD_BUTTON_RIGHT_THUMB] = true;
+    poll(); assert(packet(data) == 0);
+    physical[0].buttons[GAMEPAD_BUTTON_LEFT_THUMB] = false;
+    poll(); assert(packet(data) == 0x0004);
+    physical[0] = {};
     neutral();
     // Camera keys still work with capture disabled, including remapped keys.
     std::ofstream(argv[1]) << "mouse_camera=0\ncamera_right=84\n";

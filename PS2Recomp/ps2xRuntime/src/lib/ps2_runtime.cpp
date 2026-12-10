@@ -4477,8 +4477,6 @@ void PS2Runtime::run()
             hostmenu::saveSettings();
         }
 #endif
-        if (IsKeyPressed(KEY_F5)) savestates::request(savestates::Action::Save);
-        if (IsKeyPressed(KEY_F8)) savestates::request(savestates::Action::Load);
         hostmenu::update();
 #if defined(PS2X_DESKTOP_VIDEO) && defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
         if (directVulkan)

@@ -83,7 +83,8 @@ namespace {
 
     bool validCode(int code) {
         return (code >= -7 && code <= 0) ||
-            (code >= 32 && code <= 348 && code != KEY_F1 && code != KEY_F5 && code != KEY_F8 && code != KEY_F9 && code != KEY_F11);
+            (code >= 32 && code <= 348 && code != KEY_F1 && code != KEY_F3 && code != KEY_F5 &&
+             code != KEY_F8 && code != KEY_F9 && code != KEY_F11);
     }
     bool down(int code) {
         return code < 0 ? IsMouseButtonDown(-code - 1) : code > 0 && IsKeyDown(code);
@@ -95,7 +96,7 @@ namespace {
 
 void initialize()
 {
-    // Esc belongs to the guest Start button. Quitting is an explicit F1 action.
+    // Esc belongs to guest Start outside the host menu and confirmation.
     SetExitKey(KEY_NULL);
     std::copy(std::begin(defaultBindings), std::end(defaultBindings), bindings.begin());
     previous = {};
@@ -178,7 +179,7 @@ void poll(bool menuBlocked)
     bool desktopActivity = false;
     if (!active) waitingRelease = true;
     else {
-        bool held = IsKeyDown(KEY_F1) || IsKeyDown(KEY_F5) || IsKeyDown(KEY_F8);
+        bool held = IsKeyDown(KEY_F1) || IsKeyDown(KEY_F3) || IsKeyDown(KEY_F5) || IsKeyDown(KEY_F8);
         std::array<bool, bindings.size()> current{};
         for (size_t i = 0; i < bindings.size(); ++i) {
             current[i] = down(bindings[i].code);
