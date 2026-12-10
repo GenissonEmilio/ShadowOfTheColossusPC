@@ -76,7 +76,10 @@ def windows_recipe(ref):
 
 def changed_inputs(base, system, *, working_tree=False):
     ref = () if working_tree else ("HEAD",)
-    changed = git("diff", "--name-only", "--no-renames", "-z", base, *ref).split("\0")
+    # Git for Windows checks out CRLF, but packaging can inspect the same files
+    # with MSYS Git and a different core.autocrlf setting.
+    endings = ("--ignore-cr-at-eol",) if working_tree and system == "windows-x86_64" else ()
+    changed = git("diff", "--name-only", "--no-renames", "-z", *endings, base, *ref).split("\0")
     if working_tree:
         changed.extend(git("ls-files", "--others", "--exclude-standard", "-z").split("\0"))
     inputs = [path for path in changed if path and not launcher_only_path(path, system)]
