@@ -50,8 +50,8 @@ class ControlsDialog(Gtk.Dialog):
         intro.set_line_wrap(True)
         content.pack_start(intro, False, False, 0)
         self.mouse = Gtk.CheckButton(label=tr("Mover a câmera com o mouse"))
-        self.invert_x = Gtk.CheckButton(label=tr("Inverter câmera horizontal"))
-        self.invert_y = Gtk.CheckButton(label=tr("Inverter câmera vertical"))
+        self.invert_x = Gtk.CheckButton(label=tr("Inverter mouse na horizontal"))
+        self.invert_y = Gtk.CheckButton(label=tr("Inverter mouse na vertical"))
         for widget in (self.mouse, self.invert_x, self.invert_y):
             content.pack_start(widget, False, False, 0)
         row = Gtk.Box(spacing=12)
