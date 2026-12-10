@@ -2000,11 +2000,13 @@ class Launcher:
                                "Depois, escolha Carregar jogo no menu do próprio jogo."), "muted", wrap=True), False, False, 0)
         profile = style(Gtk.ComboBoxText(), "graphics-select")
         profile.get_accessible().set_name(tr("Perfil dos saves"))
-        profile.append_text(tr("Campanha"))
-        for name in COLOSSI:
-            profile.append_text(tr("Invocação · {colossus}").format(colossus=name))
+        profile.append("0", tr("Campanha"))
+        for boss, name in enumerate(COLOSSI, 1):
+            if self.library.save_profile_directory(boss).is_dir():
+                profile.append(str(boss), tr("Invocação · {colossus}").format(colossus=name))
         profile.set_active(0)
-        panel.pack_start(profile, False, False, 0)
+        if len(profile.get_model()) > 1:
+            panel.pack_start(profile, False, False, 0)
         location = label(str(cards.directory), "muted", wrap=True)
         location.set_selectable(True)
         panel.pack_start(location, False, False, 0)
@@ -2028,7 +2030,7 @@ class Launcher:
 
         def show_profile(*_):
             nonlocal cards
-            boss = profile.get_active() or None
+            boss = int(profile.get_active_id()) or None
             cards = SaveCards(self.library, roam_boss=boss)
             location.set_text(str(cards.directory))
             status.set_text(tr("Cartão 1 disponível.") if cards.card.is_file()
@@ -2058,7 +2060,7 @@ class Launcher:
                     status.set_text(tr("Feche o jogo antes de importar ou exportar o cartão."))
                     return
                 selected_cards = cards
-                selected_boss = profile.get_active()
+                selected_boss = int(profile.get_active_id())
                 chooser = Gtk.FileChooserDialog(title=tr("Importar cartão PS2") if importing else tr("Exportar cartão PS2"),
                     transient_for=parent, action=Gtk.FileChooserAction.OPEN if importing else Gtk.FileChooserAction.SAVE)
                 chooser.add_buttons(tr("Cancelar"), Gtk.ResponseType.CANCEL, tr("Importar") if importing else tr("Exportar"), Gtk.ResponseType.OK)
@@ -2077,7 +2079,7 @@ class Launcher:
                 try:
                     if importing:
                         backup = selected_cards.import_card(selected)
-                        message = (tr("Cartão importado. Abra a sessão de {colossus} e escolha Carregar jogo.")
+                        message = (tr("Cartão importado no perfil de {colossus}.")
                                    .format(colossus=COLOSSI[selected_boss - 1]) if selected_boss else
                                    tr("Cartão importado. Abra o jogo e escolha Carregar jogo."))
                         if backup:

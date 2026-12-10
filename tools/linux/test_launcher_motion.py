@@ -251,6 +251,9 @@ def probe(out):
         toplevels = application_windows()
         launcher_size = window.get_size()
         more = app.more_options
+        panel = app.build_saves_panel(window)
+        assert not any(isinstance(child, Gtk.ComboBoxText) for child in panel.get_children())
+        app.library.save_profile_directory(3).mkdir(parents=True)
         controller_focus.grab(more.saves_button)
         settled_allocation(more.saves_button)
         click(window, more.saves_button)
@@ -263,8 +266,8 @@ def probe(out):
         assert not app.content_root.is_sensitive()
         save_controls = more.saves_panel.get_children()
         profiles = next(widget for widget in save_controls if isinstance(widget, Gtk.ComboBoxText))
-        assert profiles.get_active() == 0 and len(profiles.get_model()) == 17
-        profiles.set_active(3)
+        assert profiles.get_active_id() == "0" and len(profiles.get_model()) == 2
+        assert profiles.set_active_id("3"), "An existing preview profile must stay selectable"
         folders = [widget for widget in save_controls if isinstance(widget, Gtk.Button)]
         opened_paths = []
         original_open_path = app.open_desktop_path
