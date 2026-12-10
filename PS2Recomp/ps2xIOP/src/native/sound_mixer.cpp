@@ -83,6 +83,7 @@ namespace ps2x::iop::detail
         m_streamFramesMixed = m_streamFramesHeld = 0u;
         m_streamStatsTime = {};
         m_lastStreamSends = {};
+        m_lastStreamInput = {};
         m_streamGain = 0;
     }
 
@@ -125,20 +126,40 @@ namespace ps2x::iop::detail
 
     void SoundMixer::setStreamVoices(int core, uint32_t mask, bool enabled)
     {
-        const bool wasActive = (m_streamVoices[0] | m_streamVoices[1]) != 0u;
+        const bool wasActive = hasStream();
         if (enabled)
             m_streamVoices[core] |= mask;
         else
             m_streamVoices[core] &= ~mask;
-        if (!wasActive && enabled)
+        updateStreamActivity(wasActive);
+    }
+
+    void SoundMixer::clearInput(int core)
+    {
+        m_cores[core].input.clear();
+        m_lastStreamInput[core] = {};
+    }
+
+    void SoundMixer::setInputRefill(std::function<void(int core)> refill)
+    {
+        const bool wasActive = hasStream();
+        m_inputRefill = std::move(refill);
+        updateStreamActivity(wasActive);
+    }
+
+    void SoundMixer::updateStreamActivity(bool wasActive)
+    {
+        const bool active = hasStream();
+        if (!wasActive && active)
         {
             m_streamLastCycle = m_streamIopCycle.load(std::memory_order_relaxed);
             if (m_streamLastCycle != kNoStreamTime)
                 m_streamSample = m_streamLastCycle / CyclesPerSample;
         }
-        if (!(m_streamVoices[0] | m_streamVoices[1]))
+        if (!active)
         {
             m_lastStreamSends = {};
+            m_lastStreamInput = {};
             m_streamGain = 0;
         }
     }
@@ -179,8 +200,8 @@ namespace ps2x::iop::detail
         if (now - m_streamStatsTime < std::chrono::seconds(1))
             return;
         const int count = std::popcount(m_streamVoices[0]) + std::popcount(m_streamVoices[1]);
-        std::fprintf(stderr, "[audio-stream] mode=%s voices=%d mixedFrames=%llu heldFrames=%llu\n",
-                     guestStreamClock() ? "guest" : "pull", count,
+        std::fprintf(stderr, "[audio-stream] mode=%s voices=%d pcm=%d mixedFrames=%llu heldFrames=%llu\n",
+                     guestStreamClock() ? "guest" : "pull", count, static_cast<bool>(m_inputRefill),
                      static_cast<unsigned long long>(m_streamFramesMixed), static_cast<unsigned long long>(m_streamFramesHeld));
         m_streamFramesMixed = m_streamFramesHeld = 0u;
         m_streamStatsTime = now;
@@ -576,6 +597,7 @@ namespace ps2x::iop::detail
     {
         int32_t sums[2][4][kBlock]; // per core: dry L, dry R, wet L, wet R
         int32_t left[kBlock], right[kBlock];
+        const bool pcmClock = guestClock && m_inputRefill;
         const bool fadeIn = guestClock && streamFrames != 0 && m_streamGain < kStreamFadeFrames;
         int32_t gains[kBlock];
         if (fadeIn)
@@ -646,7 +668,15 @@ namespace ps2x::iop::detail
             {
                 Core &core = m_cores[c];
                 int32_t inputL = 0, inputR = 0;
-                if (!core.input.empty())
+                if (pcmClock && i >= streamFrames)
+                {
+                    // Refilling advances the PCM position reported to the guest.
+                    // Hold the queue and fade the last sample during a clock stall.
+                    const auto gain = std::max(0, holdGain - 1 - static_cast<int32_t>(i - streamFrames));
+                    inputL = m_lastStreamInput[c][0] * gain / kStreamFadeFrames;
+                    inputR = m_lastStreamInput[c][1] * gain / kStreamFadeFrames;
+                }
+                else if (!core.input.empty())
                 {
                     const auto frame = core.input.front();
                     core.input.pop_front();
@@ -654,6 +684,15 @@ namespace ps2x::iop::detail
                     inputR = (frame[1] * core.inputR) >> 15;
                     if (m_inputRefill && core.input.size() == 256u)
                         m_inputRefill(c);
+                    if (pcmClock)
+                    {
+                        m_lastStreamInput[c] = {inputL, inputR};
+                        if (fadeIn)
+                        {
+                            inputL = inputL * gains[i] / kStreamFadeFrames;
+                            inputR = inputR * gains[i] / kStreamFadeFrames;
+                        }
+                    }
                 }
                 const int32_t extL = c == 1 ? (externalL * core.externalL) >> 15 : 0;
                 const int32_t extR = c == 1 ? (externalR * core.externalR) >> 15 : 0;
@@ -757,7 +796,7 @@ namespace ps2x::iop::detail
                 auto lock = hold();
                 if (trackDevice && done == 0u)
                     recordDeviceRequest(frames, requestTime);
-                const bool active = (m_streamVoices[0] | m_streamVoices[1]) != 0u;
+                const bool active = hasStream();
                 const size_t carry = trackDevice ? m_deviceClock.continuousFrames : 0u;
                 const uint32_t streamFrames = guestClock && active ? streamBudget(n, carry) : n;
                 render(destination + done * 2u, n, streamFrames, guestClock && active);

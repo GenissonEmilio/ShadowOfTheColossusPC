@@ -55,6 +55,7 @@ struct FogParams
     int clamp;    // the GS's CLAMP: bit 0 u, bit 1 v
     int hwLod;    // texture filtering anisotropic: the GPU picks the mip level (by the pixel's footprint), not the GS rule
     float2 ripple; // the mirror's ripple (t, H; H = 0: none)
+    float clipNear;
 };
 
 // A model's texture: the filtering the player picked (the samplers bound at
@@ -78,8 +79,8 @@ vertex VOut nativeVertex(VIn in [[stage_in]], constant float4x4 &clip [[buffer(1
 {
     VOut out;
     float4 c = clip * float4(in.position, 1.0);
-    // Depth from w (near plane at w = kNearW): z / w = 1 - kNearW / w.
-    out.position = float4(c.x, c.y, c.w - kNearW, c.w);
+    // Depth from w: z / w = 1 - clipNear / w.
+    out.position = float4(c.x, c.y, c.w - fog.clipNear, c.w);
     out.depth = c.w;
     out.fog = fog.vertexFog != 0 ? clamp(fog.base + fog.scale / max(c.w, 1e-3), 0.0, 255.0) / 255.0 : 1.0;
     out.normal = in.normal;
@@ -472,6 +473,7 @@ fragment float4 bloomComposite(Quad in [[stage_in]], texture2d<float> src [[text
     {
         uint64_t mesh;
         native_renderer::DrawState state;
+        float nearClip;
         float clip[16];
     };
 
@@ -1273,6 +1275,8 @@ fragment float4 bloomComposite(Quad in [[stage_in]], texture2d<float> src [[text
                             int clamp;
                             int hwLod; // anisotropic filtering: the GPU's own mip level
                             float ripple[2];
+                            float clipNear;
+                            float padding[3];
                         } fp = {fog.start, fog.width, (showFog && !d.state.screen) ? -1.0f : static_cast<float>(fog.steps), (!backgroundOnly && fogOn && d.state.fogged) ? 1 : 0,
                                 {static_cast<float>(w), static_cast<float>(h)},
                                 (fog.vertexFog && !d.state.screen && (!d.state.background || bgFog) && !(d.state.overlay && noOverlayFog)) ? 1 : 0, fog.base, fog.scale,
@@ -1280,7 +1284,7 @@ fragment float4 bloomComposite(Quad in [[stage_in]], texture2d<float> src [[text
                                 {fog.colour[0], fog.colour[1], fog.colour[2], 0},
                                 {static_cast<float>(d.state.debugColour & 0xFFu) / 255.0f, static_cast<float>((d.state.debugColour >> 8) & 0xFFu) / 255.0f,
                                  static_cast<float>((d.state.debugColour >> 16) & 0xFFu) / 255.0f, d.state.debugColour ? 1.0f : 0.0f},
-                                d.state.clamp, drawFilter >= 3 ? 1 : 0, {d.state.mirrorRipple[0], d.state.mirrorRipple[1]}};
+                                d.state.clamp, drawFilter >= 3 ? 1 : 0, {d.state.mirrorRipple[0], d.state.mirrorRipple[1]}, d.nearClip, {}};
                         if (d.state.reflectionSample || d.state.refractionSample)
                         {
                             for (int k = 0; k < 3; ++k)
@@ -1789,11 +1793,12 @@ fragment float4 bloomComposite(Quad in [[stage_in]], texture2d<float> src [[text
             r->draws.clear();
             r->blurs.clear();
         }
-        void draw(uint64_t mesh, const float clip[16], const native_renderer::DrawState &state) override
+        void draw(uint64_t mesh, const float clip[16], const native_renderer::DrawState &state, float nearClip) override
         {
             Draw d;
             d.mesh = mesh;
             d.state = state;
+            d.nearClip = nearClip;
             std::memcpy(d.clip, clip, sizeof(d.clip));
             r->draws.push_back(d);
         }

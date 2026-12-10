@@ -42,8 +42,8 @@ void main()
 #endif
     vec4 clip = draw.clip * vec4(posedPosition, 1.0);
     // With a positive-height Vulkan viewport, invert desktop clip Y. Z is
-    // in [0, W], so Z/W matches GL window depth (1 - 0.1 / W).
-    gl_Position = vec4(clip.x, -clip.y, clip.w - 0.1, clip.w);
+    // in [0, W], so Z/W matches GL window depth (1 - clipNear / W).
+    gl_Position = vec4(clip.x, -clip.y, clip.w - draw.screenSize.z, clip.w);
     outDepth = clip.w;
     outUv = uv + draw.material.yz;
     // The input bytes use a UNORM format. In GS modulation, 0x80 is 1.0.

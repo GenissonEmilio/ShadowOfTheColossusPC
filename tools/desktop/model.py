@@ -522,7 +522,11 @@ class Library:
             if campaign_language != "en":
                 environment["PS2X_STATE_DIR"] = str(Path(environment["PS2X_STATE_DIR"]) / campaign_language)
         from texture_mods import TextureMods
-        environment.update(TextureMods(self).environment())
+        texture_mods = TextureMods(self)
+        texture_selection = texture_mods.preferences()
+        texture_supported = boot.name != PAL_BOOT
+        texture_environment = texture_mods.environment(texture_selection, supported=texture_supported)
+        environment.update(texture_environment)
         gpu_status = None
         if WINDOWS:
             from gpu import prefer_windows_gpu
@@ -544,6 +548,11 @@ class Library:
                   file=output, flush=True)
             if boot.name == PAL_BOOT:
                 print(f"[launcher] pal_renderer={pal_renderer}", file=output, flush=True)
+            print(f"[launcher] textureModsEligible={int(texture_supported)} "
+                  f"texturePackConfigured={int(texture_selection[0] is not None)} "
+                  f"texturePackSearchEnabled={int(bool(texture_environment['SOTC_TEXTURE_MOD_DIR']))} "
+                  f"textureExportEnabled={int(bool(texture_environment['SOTC_TEXTURE_EXPORT_DIR']))}",
+                  file=output, flush=True)
             if gpu_status:
                 print(f"[gpu] {gpu_status}", file=output, flush=True)
             try:

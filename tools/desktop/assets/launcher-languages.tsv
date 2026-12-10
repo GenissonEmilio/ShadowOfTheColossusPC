@@ -295,7 +295,7 @@ Setas mover · Enter confirmar · Esc voltar	Arrows move · Enter confirm · Esc
 Texturas	Textures	Texturas	テクスチャ
 Mods de textura	Texture mods	Mods de texturas	テクスチャ MOD
 Pacote de texturas	Texture pack	Paquete de texturas	テクスチャパック
-Selecione a pasta que contém os PNGs nomeados pelo código do port. As mudanças valem na próxima abertura do jogo.	Select a folder containing PNGs named with the port’s texture IDs. Changes take effect the next time the game starts.	Selecciona una carpeta con PNG nombrados con los identificadores del port. Los cambios se aplican la próxima vez que se inicia el juego.	このポートのテクスチャ ID の PNG があるフォルダーを選んでください。変更は次回起動時に反映されます。
+Na edição USA, selecione a pasta com PNGs ou DDS (BC1, BC2, BC3 ou BC7). O jogo aplica as imagens com os mesmos identificadores e proporções das texturas exportadas pelo port. As mudanças valem na próxima abertura.	For the USA edition, choose the folder containing PNG or DDS files (BC1, BC2, BC3, or BC7). The game applies images with the same IDs and aspect ratios as the port’s exported textures. Changes take effect on the next launch.	Para la edición USA, selecciona la carpeta que contiene archivos PNG o DDS (BC1, BC2, BC3 o BC7). El juego aplica las imágenes que tienen los mismos identificadores y proporciones que las texturas exportadas por el port. Los cambios se aplican en el próximo inicio.	米国版では、PNG または DDS（BC1、BC2、BC3、BC7）の入ったフォルダーを選んでください。書き出したテクスチャと同じ ID と縦横比の画像が適用されます。変更は次回起動時に反映されます。
 Selecionar pasta…	Select folder…	Seleccionar carpeta…	フォルダーを選択…
 Desativar pacote	Disable pack	Desactivar paquete	パックを無効にする
 Criar um mod	Create a mod	Crear un mod	MOD を作成する
@@ -307,7 +307,11 @@ Ativar pacote	Enable pack	Activar paquete	パックを有効にする
 O pacote de texturas não foi ativado	Texture pack could not be enabled	No se pudo activar el paquete de texturas	テクスチャパックを有効にできませんでした
 Pasta indisponível: {name}	Folder unavailable: {name}	Carpeta no disponible: {name}	フォルダーを利用できません: {name}
 Texturas originais	Original textures	Texturas originales	元のテクスチャ
-Escolha uma pasta com texturas PNG nomeadas pelo código do port.	Choose a folder with PNGs named with the port’s texture IDs.	Elige una carpeta con PNG nombrados con los identificadores del port.	このポートのテクスチャ ID の PNG があるフォルダーを選んでください。
+Pacote selecionado · {name}	Selected pack · {name}	Paquete seleccionado · {name}	選択中のパック · {name}
+A edição PAL usa as texturas originais.	The PAL edition uses the original textures.	La edición PAL usa las texturas originales.	PAL 版では元のテクスチャが使われます。
+Selecione a pasta que contém os arquivos de textura.	Select the folder containing the texture files.	Selecciona la carpeta que contiene los archivos de textura.	テクスチャファイルの入ったフォルダーを選んでください。
+A pasta contém nomes de textura no formato esperado, mas nenhum PNG ou DDS válido nos formatos BC1, BC2, BC3 ou BC7.	The texture filenames have the expected format. The folder needs at least one valid PNG or BC1, BC2, BC3, or BC7 DDS file.	Los nombres de las texturas tienen el formato esperado. La carpeta debe contener al menos un PNG válido o un DDS válido en formato BC1, BC2, BC3 o BC7.	テクスチャのファイル名は所定の形式です。有効な PNG または DDS（BC1、BC2、BC3、BC7）が 1 つ以上必要です。
+Nenhum PNG ou DDS com identificador de 16 dígitos hexadecimais minúsculos foi encontrado nesta pasta. Use os nomes dos PNGs exportados pelo port. Pacotes do PCSX2 usam outros identificadores e precisam de adaptação.	This folder has no PNG or DDS filenames with a 16-digit lowercase hexadecimal ID. Use the names of PNGs exported by the port. PCSX2 packs use different IDs and require mapping.	Esta carpeta no contiene archivos PNG o DDS con un identificador hexadecimal de 16 dígitos en minúsculas. Usa los nombres de los PNG exportados por el port. Los paquetes de PCSX2 usan otros identificadores y necesitan una adaptación.	このフォルダーに、小文字の 16 桁の 16 進テクスチャ ID をファイル名に使う PNG または DDS がありません。このポートが書き出した PNG の名前を使ってください。PCSX2 パックの ID には変換が必要です。
 Widescreen 16:9 · câmera ampliada	Widescreen 16:9 · wider view	Pantalla panorámica 16:9 · vista ampliada	ワイド 16:9 · ワイドカメラ
 Widescreen 16:9 · indisponível no PAL	Widescreen 16:9 · unavailable in PAL	Pantalla panorámica 16:9 · no disponible en PAL	ワイド 16:9 · PAL 版では利用不可
 Renderizador PAL	PAL renderer	Renderizador PAL	PAL レンダラー

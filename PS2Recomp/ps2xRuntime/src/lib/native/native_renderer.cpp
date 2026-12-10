@@ -737,7 +737,11 @@ namespace
         bool hasTexture(uint64_t id) override { return a->hasTexture(id) && b->hasTexture(id); }
         void uploadTexture(uint64_t id, uint32_t w, uint32_t h, const uint8_t *p, uint32_t l) override { a->uploadTexture(id, w, h, p, l), b->uploadTexture(id, w, h, p, l); }
         void beginFrame() override { a->beginFrame(), b->beginFrame(); }
-        void draw(uint64_t m, const float c[16], const native_renderer::DrawState &s) override { a->draw(m, c, s), b->draw(m, c, s); }
+        void draw(uint64_t m, const float c[16], const native_renderer::DrawState &s, float nearClip) override
+        {
+            a->draw(m, c, s, nearClip);
+            b->draw(m, c, s, nearClip);
+        }
         void setFog(const native_renderer::Fog &f) override { a->setFog(f), b->setFog(f); }
         void setBloom(const native_renderer::Bloom &x) override { a->setBloom(x), b->setBloom(x); }
         void addScreenBlur(const native_renderer::ScreenBlur &x) override { a->addScreenBlur(x), b->addScreenBlur(x); }
@@ -1268,6 +1272,11 @@ namespace native_renderer
     }
     void draw(uint64_t mesh, const float clip[16], const DrawState &state)
     {
+        detail::drawWithNearClip(mesh, clip, state, detail::kDefaultNearClip);
+    }
+
+    void detail::drawWithNearClip(uint64_t mesh, const float clip[16], const DrawState &state, float nearClip)
+    {
         ++g_uploads.draws;
         if (g_dumpFile)
         {
@@ -1299,12 +1308,12 @@ namespace native_renderer
             if (!t.lighting)
                 s.lit = false;
             if (backend())
-                g_backend->draw(mesh, clip, s);
+                g_backend->draw(mesh, clip, s, nearClip);
             ++frameCounters().draws;
             return;
         }
         if (backend())
-            g_backend->draw(mesh, clip, state);
+            g_backend->draw(mesh, clip, state, nearClip);
         ++frameCounters().draws;
     }
     void setFog(const Fog &fog)

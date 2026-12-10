@@ -15,6 +15,7 @@
 #include <iterator>
 #include <optional>
 #if defined(_WIN32) && !defined(__linux__) // Linux also tests the Windows fullscreen path with raylib stubs.
+#include <atomic>
 #include <cstdio>
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -31,6 +32,8 @@
 #undef ShowCursor
 #undef DrawText
 #undef LoadImage
+#define GLFW_INCLUDE_NONE
+#include "GLFW/glfw3.h"
 #endif
 #if defined(__ANDROID__)
 #include <EGL/egl.h>
@@ -259,6 +262,7 @@ namespace
         bool operator==(const WindowTraceState &) const = default;
     };
     std::optional<WindowTraceState> lastWindowTrace;
+    std::atomic<bool> windowVsyncSynchronized{};
 
     bool traceWindowEnabled()
     {
@@ -281,17 +285,27 @@ namespace
         mode.dmSize = sizeof(mode);
         const bool modeKnown = GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor) &&
                                EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode);
+        using WglGetSwapInterval = int (WINAPI *)();
+        const auto swapInterval = glfwGetCurrentContext() && glfwExtensionSupported("WGL_EXT_swap_control")
+            ? reinterpret_cast<WglGetSwapInterval>(glfwGetProcAddress("wglGetSwapIntervalEXT")) : nullptr;
         std::fprintf(stderr, "[present-window] t=%.3f phase=%s borderless=%d foreground=%d focused=%d visible=%d "
                              "minimized=%d window=%dx%d render=%dx%d monitorOrigin=%ld,%ld modeKnown=%d "
-                             "mode=%lux%lu@%lu vsyncHint=%d targetFps=%d\n",
+                             "mode=%lux%lu@%lu vsyncHint=%d wglInterval=%d targetFps=%d\n",
                      GetTime(), phase, fullscreenActive(), state.foreground, state.focused, state.visible,
                      state.minimized, GetScreenWidth(), GetScreenHeight(), GetRenderWidth(), GetRenderHeight(),
                      monitor.rcMonitor.left, monitor.rcMonitor.top, modeKnown, mode.dmPelsWidth, mode.dmPelsHeight,
-                     mode.dmDisplayFrequency, state.vsync, state.targetFps);
+                     mode.dmDisplayFrequency, state.vsync, swapInterval ? swapInterval() : -1, state.targetFps);
     }
 #endif
 
 }
+
+#if defined(_WIN32) && !defined(__linux__)
+bool focusedBorderlessVsync()
+{
+    return windowVsyncSynchronized.load(std::memory_order_relaxed);
+}
+#endif
 
 Rectangle destination(int width, int height, int sourceWidth, int sourceHeight, int mode)
 {
@@ -472,6 +486,7 @@ void updatePresentation(bool vsync, bool cap30, bool frameGeneration)
         SetTargetFPS(limit);
     }
 #if defined(_WIN32) && !defined(__linux__)
+    windowVsyncSynchronized.store(vsync && fullscreenActive() && IsWindowFocused(), std::memory_order_relaxed);
     if (traceWindowEnabled()) traceWindowState("state");
 #endif
 }
@@ -716,6 +731,7 @@ void shutdown()
     nextRefreshCheck = 0.0;
 #if defined(_WIN32) && !defined(__linux__)
     lastWindowTrace.reset();
+    windowVsyncSynchronized.store(false, std::memory_order_relaxed);
 #endif
 #if defined(__ANDROID__)
     swapSurface = EGL_NO_SURFACE;

@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -149,7 +150,7 @@ class StableCompilerTests(unittest.TestCase):
         native = selector.native
         for platform in (LINUX, WINDOWS):
             payload = package_bytes(platform, native.BASE_TAG)
-            paths = [*native.SOURCES, "tools/desktop/compile_inputs.py"]
+            paths = [*native.HOST_SOURCES, "tools/desktop/compile_inputs.py"]
             with (self.subTest(platform=platform), tempfile.TemporaryDirectory() as folder,
                   patch.object(selector, "official_release", return_value=release(platform, payload, native.BASE_TAG)),
                   patch.object(selector, "git", return_value=native.BASE_COMMIT) as git,
@@ -165,6 +166,9 @@ class StableCompilerTests(unittest.TestCase):
                         selector.select(platform, archive)
                     git.return_value = native.BASE_COMMIT
                     paths.append(selector.PIPELINE)
+                    self.assertIsNone(selector.select(platform, archive))
+                    paths.pop()
+                    paths.append("PS2Recomp/ps2xIOP/src/emulator/unrelated.cpp")
                     self.assertIsNone(selector.select(platform, archive))
                     paths.pop()
                     download.assert_not_called()
@@ -192,6 +196,7 @@ class StableCompilerTests(unittest.TestCase):
                 metadata = kit / "manifest.json"
                 metadata.write_text(json.dumps(manifest))
                 with (patch.object(native, "production_runtime", return_value=updated),
+                      patch.object(native, "changed_host_sources", return_value=native.SOURCES),
                       patch.object(native, "raw_guest_compile_inputs", return_value="wrong") as raw,
                       patch.object(native, "guest_compile_inputs", return_value="changed") as guest):
                     with self.assertRaisesRegex(ValueError, "Prior guest"):
@@ -209,6 +214,88 @@ class StableCompilerTests(unittest.TestCase):
                 self.assertEqual(refreshed["guest_compile_inputs"], "verified")
                 self.assertEqual(library.read_bytes(), b"new runtime")
                 self.assertEqual(generator.read_bytes(), b"original generator")
+
+    def test_reports_refresh_replaces_only_changed_host_archives(self):
+        native = selector.native
+        for platform in (LINUX, WINDOWS):
+            for refresh_base, refresh_iop in ((False, True), (True, False), (True, True)):
+                with self.subTest(platform=platform, base=refresh_base, iop=refresh_iop), \
+                        tempfile.TemporaryDirectory() as folder:
+                    kit = Path(folder) / "kit"
+                    build = Path(folder) / "build"
+                    base = native.BASE_LIBRARIES[platform]
+                    archives = [base, native.RUNTIME, native.IOP]
+                    (kit / "lib").mkdir(parents=True)
+                    for archive in archives:
+                        (kit / archive).write_bytes(b"old archive")
+                    generator = kit / "bin" / ("ps2_recomp.exe" if platform == WINDOWS else "ps2_recomp")
+                    generator.parent.mkdir()
+                    generator.write_bytes(b"original generator")
+                    (build / "desktop-windows").mkdir(parents=True)
+                    (build / "ps2xIOP").mkdir()
+                    runtime = build / "runtime.a"
+                    runtime.write_bytes(b"current runtime")
+                    if refresh_base:
+                        (build / "desktop-windows" / Path(base).name).write_bytes(b"current base")
+                    if refresh_iop:
+                        (build / "ps2xIOP" / Path(native.IOP).name).write_bytes(b"current iop")
+                    manifest = dict(build_id=native.BASE_IDS[platform], link_inputs=archives,
+                                    compatible_build_ids=["a" * 24], guest_compile_inputs="verified",
+                                    guest_generator=native.guest_generator_metadata(generator))
+                    metadata = kit / "manifest.json"
+                    metadata.write_text(json.dumps(manifest))
+                    changed = set(native.SOURCES)
+                    if refresh_base:
+                        changed.add("game/overrides/sotc_texture_mods.h")
+                    if refresh_iop:
+                        changed.update(native.IOP_SOURCES)
+
+                    def linux_build(root, build, output):
+                        self.assertEqual(root, native.ROOT)
+                        output.write_bytes(b"current base")
+
+                    with (patch.object(native, "production_runtime", return_value=runtime),
+                          patch.object(native, "changed_host_sources", return_value=changed),
+                          patch.object(native, "build_base", side_effect=linux_build) as build_base,
+                          patch.object(native, "raw_guest_compile_inputs", return_value="verified"),
+                          patch.object(native, "guest_compile_inputs", return_value="changed") as guest):
+                        with self.assertRaisesRegex(ValueError, "changed guest"):
+                            native.refresh_runtime(kit, build, platform)
+                        for archive in archives:
+                            self.assertEqual((kit / archive).read_bytes(), b"old archive")
+                        self.assertEqual(json.loads(metadata.read_bytes()), manifest)
+                        self.assertFalse((kit / "source/game/overrides/sotc_texture_mods.h").exists())
+                        guest.return_value = "verified"
+                        native.refresh_runtime(kit, build, platform)
+
+                    self.assertEqual(build_base.call_count, 2 if refresh_base and platform == LINUX else 0)
+                    refreshed = json.loads(metadata.read_bytes())
+                    self.assertNotEqual(refreshed["build_id"], manifest["build_id"])
+                    self.assertNotIn("compatible_build_ids", refreshed)
+                    for field in ("link_inputs", "guest_compile_inputs", "guest_generator"):
+                        self.assertEqual(refreshed[field], manifest[field])
+                    self.assertEqual((kit / base).read_bytes(), b"current base" if refresh_base else b"old archive")
+                    self.assertEqual((kit / native.RUNTIME).read_bytes(), b"current runtime")
+                    self.assertEqual((kit / native.IOP).read_bytes(), b"current iop" if refresh_iop else b"old archive")
+                    for source in changed - native.SOURCES:
+                        data = (kit / "source" / source).read_bytes()
+                        self.assertEqual(data, (native.ROOT / source).read_bytes())
+
+    def test_host_source_detection_ignores_checkout_line_endings(self):
+        native = selector.native
+        with tempfile.TemporaryDirectory() as folder:
+            root, kit = (Path(folder) / name for name in ("checkout", "kit"))
+            texture_header = "game/overrides/sotc_texture_mods.h"
+            mixer = "PS2Recomp/ps2xIOP/src/native/sound_mixer.cpp"
+            for relative in native.SOURCES | {mixer, texture_header}:
+                current = root / relative
+                current.parent.mkdir(parents=True, exist_ok=True)
+                current.write_bytes(b"current source\r\n")
+                prior = kit / "source" / relative
+                prior.parent.mkdir(parents=True, exist_ok=True)
+                prior.write_bytes(b"current source\n" if relative == texture_header else b"prior source\n")
+            with patch.object(native, "ROOT", root):
+                self.assertEqual(native.changed_host_sources(kit), native.SOURCES | {mixer})
 
     def test_linux_production_archive_requires_matching_ffmpeg_and_raylib(self):
         native = selector.native
@@ -300,6 +387,59 @@ class StableCompilerTests(unittest.TestCase):
         with patch.object(selector, "git", return_value=changes):
             self.assertEqual(selector.changed_inputs("stable", LINUX), ["tools/linux/prepare_compiler.py", "new/tool.cpp"])
             self.assertEqual(selector.changed_inputs("stable", WINDOWS), ["tools/windows/package.py", "new/tool.cpp"])
+
+    def test_refresh_checkout_rejects_uncommitted_compiler_inputs(self):
+        native = selector.native
+        approved = "\0".join(native.HOST_SOURCES)
+        with patch.object(selector, "git", side_effect=[approved, ""]):
+            selector.validate_native_checkout(LINUX, None)
+        with (patch.object(selector, "git", side_effect=[approved, "game/overrides/other.h\0"]),
+              self.assertRaisesRegex(ValueError, "outside the v1.2.29 refresh")):
+            selector.validate_native_checkout(LINUX, None)
+
+    def test_windows_working_tree_ignores_crlf_from_a_different_git(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            fixtures = {
+                "LICENSE": (b"same content\n", b"same content\r\n"),
+                "tool.cpp": (b"before\n", b"after\r\n"),
+                "data.bin": (b"\x00same\n", b"\x00same\r\n"),
+            }
+            subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+            subprocess.run(["git", "config", "--local", "core.autocrlf", "false"], cwd=root, check=True)
+            for name, (original, _) in fixtures.items():
+                (root / name).write_bytes(original)
+            subprocess.run(["git", "add", "-f", "--", *fixtures], cwd=root, check=True)
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+                            "commit", "--quiet", "-m", "baseline"], cwd=root, check=True)
+            for name, (_, updated) in fixtures.items():
+                (root / name).write_bytes(updated)
+            with patch.object(selector.native, "ROOT", root):
+                self.assertEqual(selector.changed_inputs("HEAD", WINDOWS, working_tree=True),
+                                 ["data.bin", "tool.cpp"])
+                self.assertEqual(selector.changed_inputs("HEAD", LINUX, working_tree=True),
+                                 ["LICENSE", "data.bin", "tool.cpp"])
+
+    def test_git_free_checkout_checks_the_prior_corresponding_source(self):
+        native = selector.native
+        with tempfile.TemporaryDirectory() as folder:
+            root, prior = (Path(folder) / name for name in ("export", "prior"))
+            for relative in native.SOURCES | native.IOP_SOURCES:
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"current source")
+            pipeline_path = "tools/desktop/pipeline.py"
+            for checkout, data in ((root, b"same line\r\n"), (prior, b"same line\n")):
+                path = checkout / pipeline_path
+                path.parent.mkdir(parents=True)
+                path.write_bytes(data)
+            for platform in (LINUX, WINDOWS):
+                with self.subTest(platform=platform), patch.object(native, "ROOT", root):
+                    selector.validate_native_checkout(platform, prior)
+                    (prior / pipeline_path).write_bytes(b"unrelated change\n")
+                    with self.assertRaisesRegex(ValueError, pipeline_path):
+                        selector.validate_native_checkout(platform, prior)
+                    (prior / pipeline_path).write_bytes(b"same line\n")
 
     def test_windows_configuration_changes_invalidate_reuse(self):
         workflow = (Path(__file__).resolve().parents[2] / selector.WINDOWS_WORKFLOW).read_text()

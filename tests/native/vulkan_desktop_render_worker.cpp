@@ -28,6 +28,7 @@ namespace
         unsigned order;
         float clip, vertex, palette;
         uint8_t texel;
+        float nearClip;
     };
 
     struct RecordedFrame
@@ -114,7 +115,7 @@ namespace
             held = false;
         }
 
-        void draw(uint64_t id, const float clip[16], const DrawState &state) override
+        void draw(uint64_t id, const float clip[16], const DrawState &state, float nearClip) override
         {
             const auto frame = frameMeshes.find(id);
             const auto mesh = meshes.find(id);
@@ -126,7 +127,7 @@ namespace
                 palette = palettes[state.skinPalette - 41u];
             }
             draws.push_back({id, state.order, clip[0], frame != frameMeshes.end() ? frame->second : mesh != meshes.end() ? mesh->second : 0.0f,
-                             palette, texture != textures.end() ? texture->second : uint8_t{0}});
+                             palette, texture != textures.end() ? texture->second : uint8_t{0}, nearClip});
         }
 
         void setFog(const Fog &) override {}
@@ -255,7 +256,7 @@ int main()
     index[1] = 1;
     index[2] = 0;
     worker.commitFrameMesh(8, 3, 3);
-    worker.draw(8, clip, state);
+    worker.draw(8, clip, state, 25.0f);
 
     float palette[8]{3.0f, 0, 0, 0, 8.0f};
     state.skinPalette = worker.framePalette(palette, 2);
@@ -301,6 +302,8 @@ int main()
     require(a.size() == 2 && a[0].mesh == 8 && a[0].vertex == 9.0f && a[0].clip == 2.0f && a[0].texel == 17 &&
             a[1].mesh == 3 && a[0].order == a[1].order && a[1].vertex == 6.0f && a[1].palette == 4.0f,
             "A keeps draw order, indexed geometry, copied inputs and the rewritten GPU palette");
+    require(a[0].nearClip == 25.0f && a[1].nearClip == native_renderer::detail::kDefaultNearClip,
+            "replay preserves each draw's near plane");
     require(b.size() == 1 && b[0].mesh == 8 && b[0].vertex == 12.0f && b[0].clip == 90.0f,
             "B owns the reused dynamic mesh ID");
 
@@ -401,8 +404,8 @@ int main()
             if (width == 120)
             {
                 require(draws.size() == 3 && draws[0].mesh == 1 && draws[1].mesh == 3 && draws[2].mesh == 5 &&
-                        draws[1].state.skinPalette == 41 && draws[1].clip[0] == 90.0f,
-                        "transfer preserves order, matrix and remapped palette across rejected draws");
+                        draws[1].state.skinPalette == 41 && draws[1].clip[0] == 90.0f && draws[1].nearClip == 30.0f,
+                        "transfer preserves order, matrix, near plane and remapped palette across rejected draws");
                 storage = draws.data();
             }
             else if (width == 122)
@@ -419,7 +422,7 @@ int main()
         for (uint32_t id = 1; id <= 5; ++id)
         {
             item.skinPalette = id == 2 ? rejected : id == 3 ? valid : id == 4 ? 99u : 0u;
-            batch.draw(id, clip, item);
+            batch.draw(id, clip, item, static_cast<float>(id) * 10.0f);
         }
         batch.endFrame(120, 1);
         batch.beginFrame();

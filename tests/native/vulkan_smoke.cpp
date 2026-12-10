@@ -822,13 +822,14 @@ int main()
     cloud.texture = skyAlphaTexture;
     cloud.framebufferOnlyAlphaFail = true;
     cloud.alphaReference = 255;
-    const auto renderCloud = [&](bool fogEnabled, const Pixel &expected, const char *message) {
+    const auto renderCloud = [&](bool fogEnabled, const Pixel &expected, const char *message, float cloudNear = 0.1f) {
         Fog cloudFog = fog;
         cloudFog.enabled = fogEnabled;
         backend->beginFrame();
         backend->setFog(cloudFog);
         draw(*backend, skyTop, 1, backdrop);
-        draw(*backend, skyCloud, 1, cloud);
+        cloud.order = 1;
+        backend->draw(skyCloud, projection, cloud, cloudNear);
         draw(*backend, fogFar, 2, opaque);
         publish(*backend, image);
         pixel(image, 5, 6, expected, message);
@@ -836,6 +837,8 @@ int main()
     };
     renderCloud(true, {0, 255, 255, 255}, "the fog backdrop retains cloud color on FB_ONLY alpha failure");
     renderCloud(false, {0, 255, 255, 0}, "the main picture retains cloud color on FB_ONLY alpha failure");
+    renderCloud(true, blue, "geometry before the layer-1 near plane stays out of the backdrop", 1.0f);
+    renderCloud(false, blue, "the layer-1 near plane also applies without distance fog", 1.0f);
     cloud.blend = Blend::Normal;
     renderCloud(true, blue, "FB_ONLY clouds still use source alpha for normal blending");
     cloud.blend = Blend::Opaque;
