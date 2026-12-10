@@ -47,6 +47,9 @@ class PortableProfileTests(unittest.TestCase):
             "controllers/keyboard-mouse.cfg", "player/celosia_settings.cfg", "player/achievements.tsv",
             "player/memcards/Mcd001.ps2", "player/memcards/backups/backup.ps2",
             "player/savestates/save", "player/mc0/slot", "shaders/fixture.frag",
+            "player/free-roam/3/memcards/Mcd001.ps2", "player/free-roam/3/memcards/backups/backup.ps2",
+            "player/free-roam/3/mc0/slot", "player/free-roam/3/mc1/slot",
+            "player/free-roam/16/savestates/quick", "player/free-roam/3/savestates/pt-BR/quick",
             "textures/exported/fixture.png", "campaign-languages/fixture/pt-BR/NICO.DAT",
         )
         for entry in migrated_paths:
@@ -82,7 +85,13 @@ class PortableProfileTests(unittest.TestCase):
         self.assertTrue((migrated.directory / stamp_path).is_file())
         self.assertEqual(Library(self.standard, self.program).disc, boot)
         atomic_json(self.standard / PREFERENCES, {"language": "ja"})
-        self.assertEqual(preferences(Library.for_launch(program=self.program).directory)["language"], "es")
+        relative_card = "player/free-roam/3/memcards/Mcd001.ps2"
+        self.write_legacy(relative_card, b"new standard card")
+        (migrated.directory / relative_card).write_bytes(b"new portable card")
+        migrated = Library.for_launch(program=self.program)
+        self.assertEqual(preferences(migrated.directory)["language"], "es")
+        self.assertEqual((migrated.directory / relative_card).read_bytes(), b"new portable card")
+        self.assertEqual((self.standard / relative_card).read_bytes(), b"new standard card")
 
     def test_migration_keeps_a_compatible_predecessor_under_its_original_id(self):
         self.make_package()

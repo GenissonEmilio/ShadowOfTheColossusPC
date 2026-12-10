@@ -8,7 +8,8 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"tools/desktop"))
 from graphics import Graphics
 from gpu import amd_environment, amd_is_integrated, nvidia_environment, prefer_discrete_gpu, prefer_windows_gpu, switcheroo_environment
-from model import Library
+from model import Library, atomic_json
+from saves import SaveCards
 from texture_mods import TextureMods
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"tools/linux"))
 from compiler_key import compiler_key
@@ -133,21 +134,72 @@ class GraphicsTests(unittest.TestCase):
         boot = self.folder / "SCUS_974.72"
         boot.touch()
         self.library.state["disc"] = str(boot)
+        atomic_json(self.library.program / "compiler/manifest.json", {"colossus_summoning": 1})
         with patch.dict(os.environ, {"SOTC_FREE_ROAM_BOSS": "2"}, clear=True), \
                 patch.object(self.library, "prepare_game", return_value=self.folder / "game"), \
-                patch("gpu.prefer_discrete_gpu"), patch("model.subprocess.Popen") as launch:
-            self.library.launch(roam_boss=3)
-            preview_env = launch.call_args.kwargs["env"]
+                patch("gpu.prefer_discrete_gpu"), patch("gpu.prefer_windows_gpu"), \
+                patch("model.subprocess.Popen") as launch:
+            for boss in (3, 16):
+                self.library.launch(roam_boss=boss)
+                preview_env = launch.call_args.kwargs["env"]
+                cards = SaveCards(self.library, roam_boss=boss)
+                self.assertEqual(preview_env["SOTC_FREE_ROAM_BOSS"], str(boss))
+                self.assertEqual(preview_env["PS2X_MEMCARD_DIR"], str(cards.directory))
+                self.assertEqual(preview_env["PS2X_STATE_DIR"], str(cards.states_directory))
             self.library.launch()
             campaign_env = launch.call_args.kwargs["env"]
         player = self.library.player_directory
-        profile = player / "free-roam" / "3"
-        self.assertEqual(preview_env["SOTC_FREE_ROAM_BOSS"], "3")
-        self.assertEqual(preview_env["PS2X_MEMCARD_DIR"], str(profile / "memcards"))
-        self.assertEqual(preview_env["PS2X_STATE_DIR"], str(profile / "savestates"))
         self.assertNotIn("SOTC_FREE_ROAM_BOSS", campaign_env)
         self.assertEqual(campaign_env["PS2X_MEMCARD_DIR"], str(player / "memcards"))
         self.assertEqual(campaign_env["PS2X_STATE_DIR"], str(player / "savestates"))
+
+    def test_summoning_rejects_a_stale_kit_before_preparation_or_spawn(self):
+        boot = self.folder / "SCUS_974.72"
+        boot.touch()
+        self.library.state["disc"] = str(boot)
+        manifest = self.library.program / "compiler/manifest.json"
+        with patch.object(self.library, "prepare_game") as prepare, patch("model.subprocess.Popen") as launch:
+            with self.assertRaisesRegex(ValueError, "compat"):
+                self.library.launch(roam_boss=3)
+            for metadata in ({}, {"colossus_summoning": True}, {"colossus_summoning": 2}, []):
+                with self.subTest(metadata=metadata), self.assertRaisesRegex(ValueError, "compat"):
+                    atomic_json(manifest, metadata)
+                    self.library.launch(roam_boss=3)
+            manifest.write_text("{", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "compat"):
+                self.library.launch(roam_boss=3)
+            prepare.assert_not_called()
+            launch.assert_not_called()
+        self.assertFalse(self.library.player_directory.exists())
+
+    def test_summoning_prepares_only_the_current_runtime(self):
+        boot = self.folder / "SCUS_974.72"
+        metadata = {"colossus_summoning": 1, "compatible_build_ids": ["a" * 24]}
+        with patch.object(self.library, "verify", return_value=boot), patch("model.Pipeline") as pipeline:
+            current = pipeline.return_value
+            current.manifest = metadata.copy()
+            self.library.prepare_game()
+            self.assertEqual(current.manifest, metadata)
+            self.library.prepare_game(summoning=True)
+            self.assertEqual(current.manifest, {"colossus_summoning": 1})
+            self.assertEqual(current.prepare.call_count, 2)
+            current.manifest = {}
+            with self.assertRaisesRegex(ValueError, "compat"):
+                self.library.prepare_game(summoning=True)
+            self.assertEqual(current.prepare.call_count, 2)
+
+    def test_summoning_requires_the_ready_marker_and_reports_late_failure(self):
+        self.assertEqual(self.library.preview_status(finished=True), (False, False))
+        self.library.game_log.parent.mkdir(parents=True)
+        self.library.game_log.write_text("[launcher] mode=free-roam colossus=3\n", encoding="utf-8")
+        self.assertEqual(self.library.preview_status(), (False, False))
+
+        with self.library.game_log.open("a", encoding="utf-8") as log:
+            log.write("[free roam] session ready\n")
+            log.write("runtime output\n" * 16384)
+            log.write("[free roam] error: initial boss sheet did not match\n")
+        self.assertEqual(self.library.preview_status(), (True, False))
+        self.assertEqual(self.library.preview_status(finished=True), (True, True))
 
     def test_summoning_rejects_invalid_selection_and_pal_before_preparation(self):
         boot = self.folder / "SCES_533.26"

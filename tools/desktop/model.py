@@ -13,7 +13,7 @@ import tempfile
 from achievement_data import PROGRESS_FILE
 from import_disc import PROFILES, import_disc, validate_disc
 from language import GRAPHICS_APIS, PREFERENCES, preferences, translate as tr
-from compile_inputs import file_sha256
+from compile_inputs import COLOSSUS_SUMMONING_PROTOCOL, file_sha256
 from pipeline import (BOOT, CompilationError, PAL_BOOT, Pipeline, PROCESS_FLAGS, WINDOWS,
                       build_directory, compatible_build_ids, compiler_tool, executable_name, read_completion_stamp)
 
@@ -227,7 +227,7 @@ class Library:
                         "launcher.json", PREFERENCES, "controllers", "shader.json", "shaders",
                         "texture-mods.json", "textures", "discs", "campaign-languages",
                         "player/celosia_settings.cfg", f"player/{PROGRESS_FILE}", "player/memcards", "player/savestates",
-                        "player/mc0", "player/mc1",
+                        "player/mc0", "player/mc1", "player/free-roam",
                     ):
                         copy_profile_entry(legacy / entry, staged / entry)
                     copy_completed_builds(self.program, legacy, staged)
@@ -282,6 +282,35 @@ class Library:
     @property
     def player_directory(self):
         return self.directory / "player"
+
+    def save_profile_directory(self, roam_boss=None):
+        if roam_boss is None:
+            return self.player_directory
+        if type(roam_boss) is not int or not 1 <= roam_boss <= len(COLOSSI):
+            raise ValueError("Invalid free roam colossus")
+        return self.player_directory / "free-roam" / str(roam_boss)
+
+    @property
+    def game_log(self):
+        return self.directory / "last-game.log"
+
+    def preview_status(self, *, finished=False):
+        ready = False
+        failed = False
+        try:
+            with self.game_log.open(encoding="utf-8", errors="replace") as log:
+                # Startup polling is bounded. Once the process exits, also
+                # check for failures after the game began loading a new session.
+                lines = log if finished else log.read(128 * 1024).splitlines()
+                for line in lines:
+                    if line.rstrip() == "[free roam] session ready":
+                        ready = True
+                    elif line.startswith("[free roam] error: "):
+                        failed = True
+                        break
+        except OSError:
+            pass
+        return ready, failed
 
     @property
     def is_pal(self):
@@ -474,27 +503,43 @@ class Library:
             raise ValueError(tr("Escolha sua ROM para continuar. Os arquivos locais estão ausentes ou incompletos."))
         return boot
 
-    def prepare_game(self, progress=lambda text: None):
+    def require_summoning_runtime(self, manifest=None):
+        if manifest is None:
+            try:
+                manifest = json.loads((self.program / "compiler/manifest.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                manifest = {}
+        protocol = manifest.get("colossus_summoning") if isinstance(manifest, dict) else None
+        if type(protocol) is not int or protocol != COLOSSUS_SUMMONING_PROTOCOL:
+            raise ValueError(tr("A prévia de invocação requer uma versão compatível do pacote do launcher."))
+
+    def prepare_game(self, progress=lambda text: None, *, summoning=False):
         boot = self.verify()
         self.player_directory.mkdir(parents=True, exist_ok=True)
-        return Pipeline(self.program, self.directory, self.game_environment(boot=boot),
-                        progress, boot_name=boot.name).prepare(boot.parent)
+        pipeline = Pipeline(self.program, self.directory, self.game_environment(boot=boot),
+                            progress, boot_name=boot.name)
+        if summoning:
+            self.require_summoning_runtime(pipeline.manifest)
+            # Only the current kit is known to contain the Invocation runtime.
+            pipeline.manifest.pop("compatible_build_ids", None)
+        return pipeline.prepare(boot.parent)
 
     def launch(self, test=False, progress=lambda text: None, *, attached=False, roam_boss=None):
         boot = self.disc
+        profile = self.save_profile_directory(roam_boss)
         if roam_boss is not None:
-            if type(roam_boss) is not int or not 1 <= roam_boss <= len(COLOSSI):
-                raise ValueError("Invalid free roam colossus")
             if boot is None or boot.name != BOOT:
                 raise ValueError(tr("A prévia de invocação requer a edição americana (SCUS-97472)."))
-        executable = self.prepare_game(progress)
+            self.require_summoning_runtime()
+            executable = self.prepare_game(progress, summoning=True)
+        else:
+            executable = self.prepare_game(progress)
         from graphics import Graphics
         graphics = Graphics(self)
         graphics.normalize_external_settings()
         graphics.save_display(*graphics.display())
         environment = self.game_environment(test)
         if roam_boss is not None:
-            profile = self.player_directory / "free-roam" / str(roam_boss)
             environment.update(SOTC_FREE_ROAM_BOSS=str(roam_boss),
                                PS2X_MEMCARD_DIR=str(profile / "memcards"),
                                PS2X_STATE_DIR=str(profile / "savestates"))
@@ -548,7 +593,7 @@ class Library:
             shots.mkdir(exist_ok=True)
             environment.update(PS2X_SNAPSHOT_DIR=str(shots), PS2X_SNAPSHOT_SECONDS="5")
             environment.setdefault("PS2X_EXIT_AT_FRAME", "600")
-        with (self.directory / "last-game.log").open("w", encoding="utf-8", errors="backslashreplace") as output:
+        with self.game_log.open("w", encoding="utf-8", errors="backslashreplace") as output:
             print(f"[launcher] version={VERSION} disc={SERIAL_BY_BOOT[boot.name]} "
                   f"prompts={environment['SOTC_BUTTON_PROMPTS']} f1Language={graphics.menu_language()} "
                   f"campaignLanguage={campaign_language} launcherLanguage={selected_preferences['language']} "

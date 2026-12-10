@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <stdexcept>
 
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
@@ -19,6 +20,18 @@ constexpr uint32_t kAttractMode = 0x01465E38u;
 
 inline PS2Runtime::RecompiledFunction guestSetActiveBoss = nullptr;
 inline uint32_t chosenBoss = 0;
+
+inline void reportError(const char *detail)
+{
+    std::fprintf(stderr, "[free roam] error: %s\n", detail);
+    std::fflush(stderr);
+}
+
+[[noreturn]] inline void failStartup(const char *detail)
+{
+    reportError(detail);
+    throw std::runtime_error(detail);
+}
 
 inline uint32_t word(const uint8_t *ram, uint32_t address)
 {
@@ -47,52 +60,85 @@ inline uint32_t bossRecords(const uint8_t *ram)
     return inRam(records, kBossCount * kRecordSize) ? records : 0;
 }
 
+struct InitialSelection
+{
+    uint32_t target = 0;
+    const char *error = nullptr;
+};
+
+inline InitialSelection initialSelection(const uint8_t *ram, uint32_t caller, uint32_t record, uint32_t boss)
+{
+    if (caller != kInitialSelectionReturn)
+        return {};
+    if (!ram)
+        return {0u, "guest RAM is unavailable at initial colossus selection"};
+    if (word(ram, kAttractMode))
+        return {};
+
+    const uint32_t first = bossRecords(ram);
+    if (!first)
+        return {0u, "invalid relocated USA colossus table at initial selection"};
+    // The original new-game flow is about to pass Valus, the first record.
+    if (record != first)
+        return {0u, "initial colossus argument does not match the first table record"};
+    return {first + (boss - 1u) * kRecordSize};
+}
+
 inline void selectBoss(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime)
 {
-    if (GPR_U32(ctx, 31) == kInitialSelectionReturn && ram && !word(ram, kAttractMode))
+    const auto selection = initialSelection(ram, GPR_U32(ctx, 31), GPR_U32(ctx, 4), chosenBoss);
+    if (selection.error)
     {
-        const uint32_t first = bossRecords(ram);
-        // The original campaign is about to set Valus for the first time.
-        if (first && GPR_U32(ctx, 4) == first)
-        {
-            SET_GPR_U32(ctx, 4, first + (chosenBoss - 1u) * kRecordSize);
-            std::fprintf(stderr, "[free roam] selected colossus %u\n", chosenBoss);
-        }
-        else
-        {
-            std::fputs("[free roam] could not change the initial selection\n", stderr);
-        }
+        reportError(selection.error);
+        runtime->requestStop();
+        return;
+    }
+
+    if (selection.target)
+    {
+        SET_GPR_U32(ctx, 4, selection.target);
+        std::fprintf(stderr, "[free roam] initial colossus request passed to guest: %u\n", chosenBoss);
     }
     guestSetActiveBoss(ram, ctx, runtime);
 }
 
-// Reports whether this process is an isolated USA session so callers can keep
-// campaign-only hooks out of it, including RecompLauncher achievement events.
-inline bool install(PS2Runtime &runtime)
+inline void install(PS2Runtime &runtime, const char *selection)
 {
-    const char *selection = std::getenv("SOTC_FREE_ROAM_BOSS");
-    if (!selection || std::getenv("PS2X_MODULE_CAPTURE") ||
-        !runtime.hasFunction(kSetActiveBoss))
-        return false;
-    const char *cards = std::getenv("PS2X_MEMCARD_DIR");
-    const char *states = std::getenv("PS2X_STATE_DIR");
-    if (!cards || !*cards || !states || !*states)
-        return false;
     uint32_t boss = 0;
     const char *end = selection + std::strlen(selection);
     const auto result = std::from_chars(selection, end, boss);
     if (result.ec != std::errc{} || result.ptr != end || boss == 0 || boss > kBossCount)
-        return false;
-    if (runtime.lookupFunction(kSetActiveBoss) == selectBoss)
-        return true;
-    chosenBoss = boss;
-    guestSetActiveBoss = runtime.lookupFunction(kSetActiveBoss);
-    runtime.registerFunction(kSetActiveBoss, selectBoss);
+        failStartup("SOTC_FREE_ROAM_BOSS must be an integer from 1 to 16");
+    if (std::getenv("PS2X_MODULE_CAPTURE"))
+        failStartup("invocation cannot run during module capture");
+    const char *cards = std::getenv("PS2X_MEMCARD_DIR");
+#if defined(_WIN32)
+    const wchar_t *states = _wgetenv(L"PS2X_STATE_DIR");
+#else
+    const char *states = std::getenv("PS2X_STATE_DIR");
+#endif
+    if (!cards || !*cards)
+        failStartup("PS2X_MEMCARD_DIR is required for an isolated session");
+    if (!states || !*states)
+        failStartup("PS2X_STATE_DIR is required for an isolated session");
+    if (!runtime.hasFunction(kSetActiveBoss))
+        failStartup("this USA executable is missing the colossus selection function");
+
     // The older directory-backed card API also needs a separate root.
     auto paths = PS2Runtime::getIoPaths();
     paths.mcRoot = std::filesystem::path(cards).parent_path() / "mc0";
     PS2Runtime::setIoPaths(paths);
-    return true;
+
+    const auto original = runtime.lookupFunction(kSetActiveBoss);
+    if (original != selectBoss)
+    {
+        if (!runtime.registerFunction(kSetActiveBoss, selectBoss))
+            failStartup("could not install the USA colossus selection hook");
+        guestSetActiveBoss = original;
+    }
+    chosenBoss = boss;
+    std::fputs("[free roam] session ready\n", stderr);
+    std::fflush(stderr);
 }
 
 } // namespace sotc_free_roam

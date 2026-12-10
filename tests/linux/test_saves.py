@@ -30,6 +30,32 @@ class SavesTests(unittest.TestCase):
             self.assertEqual(exported.read_bytes(), new)
             self.assertEqual(first.card.read_bytes(), new)
 
+    def test_selecting_a_preview_transfers_only_that_colossus_card(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            library = Library(root / "data")
+            campaign = SaveCards(library)
+            selected = SaveCards(library, roam_boss=3)
+            another = SaveCards(library, roam_boss=16)
+            originals = {campaign: b"campaign", selected: b"third", another: b"sixteenth"}
+            for cards, data in originals.items():
+                cards.directory.mkdir(parents=True)
+                cards.card.write_bytes(data)
+
+            imported = root / "imported.ps2"
+            imported.write_bytes(MAGIC + bytes(CARD_BYTES - len(MAGIC)))
+            backup = selected.import_card(imported)
+            exported = root / "exported.ps2"
+            selected.export_card(exported)
+
+            self.assertEqual(exported.read_bytes(), imported.read_bytes())
+            self.assertEqual(backup.read_bytes(), originals[selected])
+            self.assertEqual(backup.parent, selected.directory / "backups")
+            self.assertEqual(selected.states_directory, library.player_directory / "free-roam/3/savestates")
+            for untouched in (campaign, another):
+                self.assertEqual(untouched.card.read_bytes(), originals[untouched])
+                self.assertFalse((untouched.directory / "backups").exists())
+
     def test_invalid_card_or_failed_replace_preserves_existing_save(self):
         with tempfile.TemporaryDirectory() as t:
             p = Path(t); cards = SaveCards(Library(p / "data"))

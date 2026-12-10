@@ -26,8 +26,10 @@ def atomic_bytes(path, data):
 
 
 class SaveCards:
-    def __init__(self, library):
-        self.directory = library.player_directory / "memcards"
+    def __init__(self, library, *, roam_boss=None):
+        profile = library.save_profile_directory(roam_boss)
+        self.states_directory = profile / "savestates"
+        self.directory = profile / "memcards"
         self.card = self.directory / "Mcd001.ps2"
 
     def import_card(self, source):

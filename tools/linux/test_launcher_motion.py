@@ -20,7 +20,8 @@ import traceback
 
 from main import Gdk, GLib, Gtk, Launcher, controller_focus
 from model import atomic_json
-from pipeline import BOOT
+from pipeline import BOOT, PAL_BOOT
+from unittest.mock import patch
 import json
 
 
@@ -255,6 +256,14 @@ def probe(out):
         assert window.get_size() == launcher_size, 'My saves changed the launcher size'
         assert window.get_focus() == more.back_button
         assert not app.content_root.is_sensitive()
+        save_controls = more.saves_panel.get_children()
+        profiles = next(widget for widget in save_controls if isinstance(widget, Gtk.ComboBoxText))
+        assert profiles.get_active() == 0 and len(profiles.get_model()) == 17
+        profiles.set_active(3)
+        folders = [widget for widget in save_controls if isinstance(widget, Gtk.Button)]
+        with patch.object(app, 'open_desktop_path') as open_path:
+            folders[0].clicked()
+            open_path.assert_called_once_with(data / 'player/free-roam/3/savestates')
         assert key(window, Gdk.KEY_Escape)
         assert app.more_open and more.views.get_visible_child() == more.actions
         assert window.get_focus() == more.saves_button
@@ -364,6 +373,19 @@ def probe(out):
         click(window, app.summoning_start)
         assert launches == [3] and not app.menu_open
         assert window.get_focus() == app.nav['summoning']
+        click(window, app.nav['summoning'])
+        app.summoning_picker.set_active(0)
+        settled_allocation(app.summoning_start)
+        with patch('main.random.randint', return_value=16) as draw:
+            click(window, app.summoning_start)
+        draw.assert_called_once_with(1, 16)
+        assert launches == [3, 16] and not app.menu_open
+        (data / PAL_BOOT).touch()
+        app.library.state['disc'] = PAL_BOOT
+        app.refresh_prepare_controls()
+        assert not app.summoning_start.is_sensitive()
+        app.start_summoning()
+        assert launches == [3, 16]
     finally:
         app.gamepad.suspend()
         app.window.destroy()

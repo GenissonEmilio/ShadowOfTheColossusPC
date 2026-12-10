@@ -892,7 +892,9 @@ namespace
         sotc_decomp::install(runtime);
         sotc_ground_support::installGroundSupport(runtime);
         sotc_assists::install(runtime);
-        if (!sotc_free_roam::install(runtime))
+        if (const char *selection = std::getenv("SOTC_FREE_ROAM_BOSS"))
+            sotc_free_roam::install(runtime, selection);
+        else
             sotc_achievements::install<sotc_achievements::usa>(runtime);
         if (std::getenv("SOTC_MATH_CHECK") && runtime.hasFunction(0x010816C0u))
         {

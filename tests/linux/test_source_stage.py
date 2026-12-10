@@ -65,6 +65,30 @@ class StageSourceTests(unittest.TestCase):
         self.assertEqual(keys.compiler_key(self.out), before)
         self.assertEqual(self.private_paths(), [])
 
+    def test_summoning_qa_is_excluded_from_staged_source_and_key(self):
+        qa = Path('tools/qa/summoning')
+        qa_file = self.root / qa / 'arena/probe.h'
+        qa_file.parent.mkdir(parents=True)
+        qa_file.write_text('experimental code')
+        other = Path('tools/qa/summoning_support/keep.h')
+        other_file = self.root / other
+        other_file.parent.mkdir()
+        other_file.write_text('corresponding source')
+        stage_source(self.root, self.build, self.out)
+        self.assertFalse((self.out / 'source' / qa).exists())
+        self.assertTrue((self.out / 'source' / other).exists())
+
+        previous = keys.compiler_key(self.out)
+        old = self.out / 'source' / qa / 'probe.h'
+        old.parent.mkdir()
+        old.write_text('leftover from an older staging directory')
+        self.assertEqual(keys.compiler_key(self.out), previous)
+        stage_source(self.root, self.build, self.out)
+        self.assertFalse(old.exists())
+        other_file.write_text('changed corresponding source')
+        stage_source(self.root, self.build, self.out)
+        self.assertNotEqual(keys.compiler_key(self.out), previous)
+
     def test_publication_failure_rolls_back(self):
         stage_source(self.root, self.build, self.out)
         before = keys.compiler_key(self.out)

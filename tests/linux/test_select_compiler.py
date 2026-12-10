@@ -149,7 +149,7 @@ class StableCompilerTests(unittest.TestCase):
         native = selector.native
         for platform in (LINUX, WINDOWS):
             payload = package_bytes(platform, native.BASE_TAG)
-            paths = [*native.SOURCES, "tools/desktop/compile_inputs.py"]
+            paths = [*native.SOURCES, *native.HOST_SOURCES, "tools/desktop/compile_inputs.py"]
             with (self.subTest(platform=platform), tempfile.TemporaryDirectory() as folder,
                   patch.object(selector, "official_release", return_value=release(platform, payload, native.BASE_TAG)),
                   patch.object(selector, "git", return_value=native.BASE_COMMIT) as git,
@@ -165,6 +165,9 @@ class StableCompilerTests(unittest.TestCase):
                         selector.select(platform, archive)
                     git.return_value = native.BASE_COMMIT
                     paths.append(selector.PIPELINE)
+                    self.assertIsNone(selector.select(platform, archive))
+                    paths.pop()
+                    paths.append("game/overrides/unrelated.cpp")
                     self.assertIsNone(selector.select(platform, archive))
                     paths.pop()
                     download.assert_not_called()
@@ -206,9 +209,78 @@ class StableCompilerTests(unittest.TestCase):
                 refreshed = json.loads(metadata.read_bytes())
                 self.assertNotEqual(refreshed["build_id"], old)
                 self.assertNotIn("compatible_build_ids", refreshed)
+                self.assertNotIn("colossus_summoning", refreshed)
                 self.assertEqual(refreshed["guest_compile_inputs"], "verified")
                 self.assertEqual(library.read_bytes(), b"new runtime")
                 self.assertEqual(generator.read_bytes(), b"original generator")
+
+    def test_invocation_refresh_replaces_both_archives_and_keeps_guest_metadata(self):
+        native = selector.native
+        for platform in (LINUX, WINDOWS):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as folder:
+                kit = Path(folder) / "kit"
+                build = Path(folder) / "build"
+                base = native.BASE_LIBRARIES[platform]
+                (kit / "lib").mkdir(parents=True)
+                (kit / base).write_bytes(b"prior base")
+                (kit / native.RUNTIME).write_bytes(b"prior runtime")
+                generator = kit / "bin" / ("ps2_recomp.exe" if platform == WINDOWS else "ps2_recomp")
+                generator.parent.mkdir()
+                generator.write_bytes(b"original generator")
+                (build / "desktop-windows").mkdir(parents=True)
+                runtime = build / "runtime.a"
+                runtime.write_bytes(b"current runtime")
+                built_base = build / "desktop-windows" / Path(base).name
+                built_base.write_bytes(b"current base")
+                manifest = dict(build_id=native.BASE_IDS[platform], link_inputs=[base, native.RUNTIME],
+                                compatible_build_ids=["a" * 24], guest_compile_inputs="verified",
+                                guest_generator=native.guest_generator_metadata(generator))
+                metadata = kit / "manifest.json"
+                metadata.write_text(json.dumps(manifest))
+
+                def linux_build(root, build, output):
+                    self.assertEqual(root, native.ROOT)
+                    output.write_bytes(built_base.read_bytes())
+
+                with (patch.object(native, "production_runtime", return_value=runtime),
+                      patch.object(native, "build_base", side_effect=linux_build) as build_base,
+                      patch.object(native, "verify_invocation_base") as verify_base,
+                      patch.object(native, "raw_guest_compile_inputs", return_value="verified"),
+                      patch.object(native, "guest_compile_inputs", return_value="wrong") as guest):
+                    with self.assertRaisesRegex(ValueError, "changed guest"):
+                        native.refresh_runtime(kit, build, platform, refresh_base=True)
+                    self.assertEqual((kit / base).read_bytes(), b"prior base")
+                    self.assertEqual((kit / native.RUNTIME).read_bytes(), b"prior runtime")
+                    self.assertEqual(json.loads(metadata.read_bytes()), manifest)
+                    self.assertFalse((kit / "source/game/overrides/sotc_free_roam.h").exists())
+                    guest.return_value = "verified"
+                    native.refresh_runtime(kit, build, platform, refresh_base=True)
+                self.assertEqual(build_base.call_count, 2 if platform == LINUX else 0)
+                self.assertEqual(verify_base.call_count, 2)
+                refreshed = json.loads(metadata.read_bytes())
+                self.assertNotEqual(refreshed["build_id"], manifest["build_id"])
+                self.assertNotIn("compatible_build_ids", refreshed)
+                self.assertEqual(refreshed["colossus_summoning"], 1)
+                for field in ("link_inputs", "guest_compile_inputs", "guest_generator"):
+                    self.assertEqual(refreshed[field], manifest[field])
+                self.assertEqual((kit / base).read_bytes(), b"current base")
+                self.assertEqual((kit / native.RUNTIME).read_bytes(), b"current runtime")
+                for source in native.HOST_SOURCES:
+                    self.assertEqual((kit / "source" / source).read_bytes(), (native.ROOT / source).read_bytes())
+
+    def test_invocation_base_requires_the_native_override_protocol(self):
+        native = selector.native
+        with tempfile.TemporaryDirectory() as folder, patch.object(native.subprocess, "check_output") as symbols:
+            archive = Path(folder) / "libbase.a"
+            archive.write_bytes(b"ordinary override")
+            symbols.return_value = b"ordinary override"
+            with self.assertRaisesRegex(ValueError, "missing the Invocation protocol"):
+                native.verify_invocation_base(archive, None)
+            symbols.return_value = b"00000000 W sotc_free_roam::selectBoss(unsigned char*, R5900Context*, PS2Runtime*)"
+            with self.assertRaisesRegex(ValueError, "missing the Invocation protocol"):
+                native.verify_invocation_base(archive, None)
+            archive.write_bytes(b"ordinary override [free roam] session ready\n")
+            native.verify_invocation_base(archive, None)
 
     def test_linux_production_archive_requires_matching_ffmpeg_and_raylib(self):
         native = selector.native
@@ -300,6 +372,39 @@ class StableCompilerTests(unittest.TestCase):
         with patch.object(selector, "git", return_value=changes):
             self.assertEqual(selector.changed_inputs("stable", LINUX), ["tools/linux/prepare_compiler.py", "new/tool.cpp"])
             self.assertEqual(selector.changed_inputs("stable", WINDOWS), ["tools/windows/package.py", "new/tool.cpp"])
+
+    def test_refresh_checkout_exempts_only_the_summoning_qa_directory(self):
+        native = selector.native
+        approved = "\0".join([*native.SOURCES, *native.HOST_SOURCES, "tools/qa/summoning/arena/native_floor.h"])
+        with patch.object(selector, "git", side_effect=[approved, "tools/qa/summoning/probe.py\0"]):
+            self.assertTrue(selector.validate_native_checkout(LINUX))
+        for unrelated in ("tools/qa/summoning_support/build.cpp", "game/overrides/other.cpp"):
+            with (patch.object(selector, "git", side_effect=[approved, unrelated + "\0"]),
+                  self.assertRaisesRegex(ValueError, "outside the v1.2.29 refresh")):
+                selector.validate_native_checkout(LINUX)
+
+    def test_git_free_checkout_checks_the_prior_corresponding_source(self):
+        native = selector.native
+        with tempfile.TemporaryDirectory() as folder:
+            root, prior = (Path(folder) / name for name in ("export", "prior"))
+            sources = {path: (native.ROOT / path).read_bytes() for path in native.SOURCES | native.HOST_SOURCES}
+            baseline = "tools/desktop/pipeline.py"
+            sources[baseline] = b"same line\r\n"
+            sources["tools/qa/summoning/probe.py"] = b"experimental"
+            for relative, contents in sources.items():
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(contents)
+            archived_pipeline = prior / baseline
+            archived_pipeline.parent.mkdir(parents=True)
+            archived_pipeline.write_bytes(b"same line\n")
+            for platform in (LINUX, WINDOWS):
+                with self.subTest(platform=platform), patch.object(native, "ROOT", root):
+                    self.assertTrue(selector.validate_native_checkout(platform, prior))
+                    archived_pipeline.write_bytes(b"unrelated change\n")
+                    with self.assertRaisesRegex(ValueError, baseline):
+                        selector.validate_native_checkout(platform, prior)
+                    archived_pipeline.write_bytes(b"same line\n")
 
     def test_windows_configuration_changes_invalidate_reuse(self):
         workflow = (Path(__file__).resolve().parents[2] / selector.WINDOWS_WORKFLOW).read_text()

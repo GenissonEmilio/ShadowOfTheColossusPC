@@ -389,3 +389,14 @@ Abrir sessão	Start session	Iniciar sesión	セッションを開始
 A prévia de invocação requer a edição americana (SCUS-97472).	The summoning preview requires the USA edition (SCUS-97472).	La vista previa de invocación requiere la edición estadounidense (SCUS-97472).	召喚プレビューには米国版（SCUS-97472）が必要です。
 Na edição americana, escolha o alvo inicial e selecione Novo Jogo. Você começa no santuário.	With the USA edition, choose the starting target and select New Game. You start in the shrine.	En la edición estadounidense, elige el objetivo inicial y selecciona Nueva partida. Empiezas en el santuario.	米国版で最初の標的を選び、ニューゲームを選択してください。祠から始まります。
 A sessão tem cartão de memória próprio e não registra conquistas da campanha.	This session has its own memory card and does not unlock campaign achievements.	Esta sesión tiene su propia tarjeta de memoria y no desbloquea logros de campaña.	このセッションには専用のメモリーカードがあり、キャンペーンの実績は解除されません。
+Campanha	Campaign	Campaña	キャンペーン
+Perfil dos saves	Save profile	Perfil de guardado	セーブプロファイル
+Invocação · {colossus}	Summoning · {colossus}	Invocación · {colossus}	召喚 · {colossus}
+Abrindo a sessão de invocação…	Starting the summoning session…	Iniciando la sesión de invocación…	召喚セッションを起動中…
+●  Sessão de invocação em execução	●  Summoning session running	●  Sesión de invocación en curso	●  召喚セッションを実行中
+A sessão de invocação falhou.	The summoning session failed.	La sesión de invocación falló.	召喚セッションに失敗しました。
+Detalhes em {path}	Details in {path}	Detalles en {path}	詳細は {path} を参照
+Em Meus saves, selecione o colosso para acessar o cartão e os estados da sessão.	In My saves, select the colossus to access the session's memory card and save states.	En Mis partidas, selecciona el coloso para acceder a la tarjeta y a los estados de la sesión.	「セーブデータ」で巨像を選ぶと、そのセッションのメモリーカードとステートにアクセスできます。
+Cartão importado. Abra a sessão de {colossus} e escolha Carregar jogo.	Memory card imported. Start the {colossus} session and choose Load Game.	Tarjeta importada. Abre la sesión de {colossus} y elige Cargar partida.	メモリーカードを読み込みました。{colossus} のセッションを起動し、「ロード」を選んでください。
+Cópia exportada. No outro PC, selecione {colossus} em Meus saves e importe o cartão.	Copy exported. On the other PC, select {colossus} in My saves and import the memory card.	Copia exportada. En el otro PC, selecciona {colossus} en Mis partidas e importa la tarjeta.	コピーを書き出しました。別の PC で「セーブデータ」から {colossus} を選び、メモリーカードを読み込んでください。
+A prévia de invocação requer uma versão compatível do pacote do launcher.	The summoning preview requires a compatible version of the launcher package.	La vista previa de invocación requiere una versión compatible del paquete del lanzador.	召喚プレビューには互換性のあるバージョンのランチャーパッケージが必要です。
