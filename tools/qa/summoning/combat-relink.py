@@ -6,7 +6,7 @@ import sys
 
 qa = Path(__file__).resolve().parent
 source = qa / 'source'
-reference = qa / 'combat-kit/ShadowOfTheColossusPC/compiler'
+reference = Path(os.environ.get("SOTC_QA_COMPILER", qa / 'combat-kit/ShadowOfTheColossusPC/compiler')).resolve()
 tc = reference / 'toolchain'
 iop = source / 'PS2Recomp/ps2xIOP/include'
 runtime = source / 'PS2Recomp/ps2xRuntime'
@@ -29,6 +29,7 @@ flags.extend(('-std=c++20', '-O2', '-DNDEBUG', '-msse4.1', '-fno-strict-aliasing
               '-DPS2_RUNTIME_LOGS=1', '-DPS2X_ENABLE_IOP_RPC_TRACE=0', '-DPS2X_VU1_TRUST_FPU=1',
               '-I'+str(runtime/'include'), '-I'+str(iop), '-I'+str(reference/'source/raylib'),
               '-iquote', str(overrides)))
+bacia = sys.argv[1:] == ["--bacia"]
 
 def link(kit, name, *extra):
     subprocess.run([sys.executable, linker, kit, objects, qa / name, *extra], check=True)
@@ -41,15 +42,17 @@ for item in reference.iterdir():
         (kit / item.name).symlink_to(item)
 for item in (reference / 'lib').iterdir():
     target = kit / 'lib' / item.name
-    if item.name == 'libbase.a':
-        shutil.copy2(item, target)
+    if item.name == 'libbase.a' or (bacia and item.name == 'libps2_runtime.a'):
+        replacement = target.with_suffix('.qa-copy')
+        shutil.copy2(item, replacement)
+        replacement.replace(target)
     elif not target.exists():
         target.symlink_to(item)
 unit = scratch / original.name
 probe_source = original.read_text().replace(
     '#include "sotc_free_roam.h"',
     '#include "sotc_free_roam.h"\n#include "temple_probe.h"')
-if sys.argv[1:] == ["--bacia"]:
+if bacia:
     probe_source = '#define SOTC_QA_BACIA_BUILD 1\n' + probe_source
 probe_source = probe_source.replace(
     'sotc_achievements::install<sotc_achievements::usa>(runtime);',
@@ -58,7 +61,14 @@ unit.write_text(probe_source)
 obj = scratch / member
 subprocess.run([*flags, '-c', unit, '-o', obj], env=environment, check=True)
 subprocess.run(['ar', 'r', kit/'lib/libbase.a', obj], check=True)
-if sys.argv[1:] == ["--bacia"]:
+if bacia:
+    entry = scratch / 'base-0.o'
+    subprocess.run([*flags, '-c', units[0], '-o', entry], env=environment, check=True)
+    subprocess.run(['ar', 'r', kit/'lib/libbase.a', entry], check=True)
+    menu = scratch / 'host_menu.cpp.o'
+    subprocess.run([*flags, '-DPS2X_DESKTOP_VIDEO', '-c', runtime/'src/lib/host_menu.cpp', '-o', menu],
+                   env=environment, check=True)
+    subprocess.run(['ar', 'r', kit/'lib/libps2_runtime.a', menu], check=True)
     native = overrides / "sotc_native.cpp"
     native_member = f"base-{units.index(native)}.o"
     native_unit = scratch / native.name
@@ -94,5 +104,5 @@ if sys.argv[1:] == ["--bacia"]:
     subprocess.run(['ar', 'r', kit/'lib/libbase.a', native_obj], check=True)
 live_pad = scratch / 'live_pad.o'
 subprocess.run([*flags, '-c', scratch / 'live_pad.cpp', '-o', live_pad], env=environment, check=True)
-link(kit, 'bacia-usa' if sys.argv[1:] == ["--bacia"] else 'combat-usa', live_pad,
+link(kit, 'bacia-usa' if bacia else 'combat-usa', live_pad,
      '-Wl,--wrap=_ZN12PSPadBackend9readStateEiiPhm')

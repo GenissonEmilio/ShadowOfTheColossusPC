@@ -21,7 +21,6 @@ import argparse
 import ctypes
 import json
 import os
-import random
 import subprocess
 import threading
 
@@ -78,7 +77,7 @@ def style(widget, *names):
 
 PAGES = (
     ("home", "Início", "⌂"), ("graphics", "Gráficos", "▥"), ("textures", "Texturas", "▧"),
-    ("controls", "Controles", "⌘"), ("summoning", "Invocação", "◈"),
+    ("controls", "Controles", "⌘"),
     ("achievements", "Conquistas", "✦"),
     ("settings", "Configurações", "⚙"),
     ("about", "Sobre o port", "i"),
@@ -231,7 +230,7 @@ class Launcher:
         self.achievements = AchievementsPage(self.library, self.preferences["language"])
         pages = {
             "home": Gtk.Box(), "graphics": self.graphics_page(), "textures": self.textures_page(),
-            "controls": self.controls(), "summoning": self.summoning_page(),
+            "controls": self.controls(),
             "achievements": self.achievements,
             "settings": self.settings_page(), "about": style(self.about(), "about-page"),
         }
@@ -1706,7 +1705,7 @@ class Launcher:
                 adjustment = scroll.get_vadjustment()
                 adjustment.set_value(adjustment.get_lower())
         for key, button in self.nav.items():
-            button.set_visible(key in ("summoning", "achievements", "settings", "about"))
+            button.set_visible(key in ("achievements", "settings", "about"))
             context = button.get_style_context()
             (context.add_class if key == name else context.remove_class)("active")
 
@@ -1801,9 +1800,6 @@ class Launcher:
     def refresh_prepare_controls(self):
         idle = not (self.busy or self.process or self.controller_process)
         self.compile_button.set_sensitive(bool(self.library.disc) and idle)
-        can_summon = idle and bool(self.library.disc) and not self.library.is_pal
-        self.summoning_picker.set_sensitive(can_summon)
-        self.summoning_start.set_sensitive(can_summon)
         self.texture_panel.set_sensitive(idle and not self.library.is_pal)
         self.refresh_texture_pack()
         self.campaign_language_choice.set_sensitive(idle and bool(self.library.disc))
@@ -1889,57 +1885,27 @@ class Launcher:
             elif self.args.screenshot: GLib.timeout_add(500,self.capture_and_exit)
         return False
 
-    def summoning_page(self):
-        page = box(spacing=12, classes=("panel", "graphics-panel"))
-        page.pack_start(label(tr("Invocação (prévia)"), "section-title"), False, False, 0)
-        page.pack_start(label(tr("Na edição americana, escolha o alvo inicial e selecione Novo Jogo. Você começa no santuário."), "muted", wrap=True),
-                        False, False, 0)
-        picker = self.summoning_picker = style(Gtk.ComboBoxText(), "graphics-select")
-        picker.append_text(tr("Sortear colosso"))
-        for name in COLOSSI:
-            picker.append_text(name)
-        picker.set_active(1)
-        page.pack_start(picker, False, False, 0)
-        page.pack_start(label(tr("A sessão tem cartão de memória próprio e não registra conquistas da campanha."), "small", wrap=True),
-                        False, False, 0)
-        page.pack_start(label(tr("Em Meus saves, selecione o colosso para acessar o cartão e os estados da sessão."),
-                              "small", wrap=True), False, False, 0)
-        self.summoning_start = style(FocusButton(label=tr("Abrir sessão")), "secondary")
-        self.summoning_start.set_halign(Gtk.Align.START)
-        self.summoning_start.connect("clicked", self.start_summoning)
-        page.pack_start(self.summoning_start, False, False, 0)
-        return page
-
-    def start_summoning(self, *_):
-        if not self.summoning_start.is_sensitive():
-            return
-        boss = self.summoning_picker.get_active() or random.randint(1, len(COLOSSI))
-        self.set_menu_open(False)
-        self.play(roam_boss=boss)
-
-    def play(self, *_, roam_boss=None):
+    def play(self, *_):
         if self.busy or self.process or self.controller_process: return False
         self.gamepad.suspend()
         self.busy=True; self.play_button.set_sensitive(False); self.choose_button.set_sensitive(False)
         self.refresh_prepare_controls()
-        self.update_status(tr("Abrindo o jogo…") if roam_boss is None else tr("Abrindo a sessão de invocação…"))
+        self.update_status(tr("Abrindo o jogo…"))
         self.progress_determinate = False
         self.progress.set_fraction(0)
         self.progress.show(); GLib.timeout_add(80,self.pulse)
         self.display_panel.set_sensitive(False); self.video_panel.set_sensitive(False)
         def worker():
             try:
-                options = {} if roam_boss is None else {"roam_boss": roam_boss}
                 process = self.library.launch(self.args.test_game,
-                                              lambda event: GLib.idle_add(self.update_prepare_progress, event),
-                                              **options)
-                GLib.idle_add(self.game_started, process, None, roam_boss)
+                                              lambda event: GLib.idle_add(self.update_prepare_progress, event))
+                GLib.idle_add(self.game_started, process, None)
             except Exception as exc:
-                GLib.idle_add(self.game_started, None, str(exc), roam_boss)
+                GLib.idle_add(self.game_started, None, str(exc))
         threading.Thread(target=worker,daemon=False).start()
         return False
 
-    def game_started(self, process, error, roam_boss=None):
+    def game_started(self, process, error):
         self.busy=False; self.progress.hide()
         self.prepare_detail.hide()
         if self.closing and (not self.library.appimage or process is None):
@@ -1947,37 +1913,23 @@ class Launcher:
         if error:
             self.failed=True; self.choose_button.set_sensitive(True); self.play_button.set_sensitive(True)
             self.display_panel.set_sensitive(True); self.video_panel.set_sensitive(True)
-            status = tr("Não foi possível abrir o jogo.") if roam_boss is None else tr("A sessão de invocação falhou.")
-            title = tr("O jogo não abriu") if roam_boss is None else status
-            self.update_status(status, True)
-            self.error(title, error)
+            self.update_status(tr("Não foi possível abrir o jogo."), True)
+            self.error(tr("O jogo não abriu"), error)
         else:
             self.process = process
             self.game_graphics = GameGraphics()
             self.feedback.close()
-            self.game_roam_boss = roam_boss
-            self.preview_ready = False
-            if roam_boss is None:
-                self.play_button.set_label(tr("Em jogo…"))
-                self.update_status(tr("●  Jogo em execução"))
+            self.play_button.set_label(tr("Em jogo…"))
+            self.update_status(tr("●  Jogo em execução"))
             GLib.timeout_add(300,self.watch_game)
         self.refresh_prepare_controls()
         return False
 
     def watch_game(self):
         code=self.process.poll()
-        preview = self.game_roam_boss is not None
-        preview_failed = False
-        if preview and (not self.preview_ready or code is not None):
-            ready, failed = self.library.preview_status(finished=code is not None)
-            if code is None and ready and not failed:
-                self.preview_ready = True
-                self.play_button.set_label(tr("Em jogo…"))
-                self.update_status(tr("●  Sessão de invocação em execução"))
-            preview_failed = code is not None and (failed or not ready)
         if self.game_graphics.active is None:
             self.game_graphics = self.graphics.last_game_api()
-            if self.game_graphics.fallback and not preview:
+            if self.game_graphics.fallback:
                 self.update_status(tr(VULKAN_FALLBACK))
         if code is None: return True
         if self.closing:
@@ -1987,12 +1939,7 @@ class Launcher:
         self.display_panel.set_sensitive(True); self.video_panel.set_sensitive(True)
         self.play_button.set_label(tr("▶   Iniciar jogo")); self.set_ready()
         self.refresh_achievements()
-        if preview and (preview_failed or code):
-            self.failed = True
-            message = tr("A sessão de invocação falhou.")
-            self.update_status(message, True)
-            self.error(message, tr("Detalhes em {path}").format(path=self.library.game_log))
-        elif code:
+        if code:
             self.failed=True
             self.update_status(tr("O jogo encerrou com um erro."),True)
             self.error(tr("O jogo foi encerrado"), tr("Código de saída {code}.\n\nDetalhes em {path}").format(code=code, path=self.library.game_log))

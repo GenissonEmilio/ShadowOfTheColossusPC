@@ -14,14 +14,13 @@ import tempfile
 PROBE = r'''
 import argparse
 from pathlib import Path
-import random
 import sys
 import time
 import traceback
 
 from main import Gdk, GLib, Gtk, Launcher, controller_focus
 from model import atomic_json
-from pipeline import BOOT, PAL_BOOT
+from pipeline import BOOT
 import json
 
 
@@ -368,55 +367,8 @@ def probe(out):
         (out / 'adaptive-preferences.json').write_text(json.dumps({'mouse_confirm': True, 'modes': 4,
              'health_and_grip_persisted': True, 'environment_verified': True}))
 
-        def open_summoning():
-            settle(lambda: not app.menu_open and not app.menu_popup.get_mapped()
-                   and not app.menu_overlay.get_mapped() and not app.menu_revealer.get_mapped()
-                   and not app.stack.get_transition_running(),
-                   'The previous menu still covers the Summoning rail button')
-            button = app.nav['summoning']
-            controller_focus.reveal(button)
-            settled_allocation(button)
-            click(window, button)
-            assert app.menu_page[0] == 'summoning'
-
-        assert key(window, Gdk.KEY_Escape)
-        if app.menu_open:
-            assert key(window, Gdk.KEY_Escape)
-        open_summoning()
-        assert app.summoning_picker.is_ancestor(app.menu_popup)
-        assert len(app.summoning_picker.get_model()) == 17
-        assert not app.menu_tabs.get_visible()
-        assert app.summoning_start.is_sensitive()
-        launches = []
-        app.play = lambda *, roam_boss: launches.append(roam_boss)
-        app.summoning_picker.set_active(3)
-        settled_allocation(app.summoning_start)
-        click(window, app.summoning_start)
-        assert launches == [3] and not app.menu_open
-        assert window.get_focus() == app.nav['summoning']
-        open_summoning()
-        app.summoning_picker.set_active(0)
-        settled_allocation(app.summoning_start)
-        draws = []
-
-        def draw(low, high):
-            draws.append((low, high))
-            return 16
-
-        original_randint = random.randint
-        random.randint = draw
-        try:
-            click(window, app.summoning_start)
-        finally:
-            random.randint = original_randint
-        assert draws == [(1, 16)]
-        assert launches == [3, 16] and not app.menu_open
-        (data / PAL_BOOT).touch()
-        app.library.state['disc'] = PAL_BOOT
-        app.refresh_prepare_controls()
-        assert not app.summoning_start.is_sensitive()
-        app.start_summoning()
-        assert launches == [3, 16]
+        assert "summoning" not in app.nav
+        assert app.stack.get_child_by_name("summoning") is None
     finally:
         app.gamepad.suspend()
         app.window.destroy()

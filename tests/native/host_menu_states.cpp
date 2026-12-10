@@ -146,7 +146,7 @@ namespace fixture
             if (value == item) return rectangle;
         assert(false && "missing action rectangle"); return {};
     }
-    void bounds()
+    void textBounds()
     {
         for (const auto &text : drawn)
         {
@@ -156,6 +156,11 @@ namespace fixture
                 assert(false);
             }
         }
+    }
+
+    void bounds()
+    {
+        textBounds();
         for (const auto &rectangle : hostmenu::g_tabRects)
             assert(rectangle.x >= 0 && rectangle.y >= 0 && rectangle.x + rectangle.width <= width && rectangle.y + rectangle.height <= height);
         for (const auto &[rectangle, item] : hostmenu::g_rowRects)
@@ -343,4 +348,39 @@ int main()
                 }
             }
     std::puts("PASS: settings labels and values stay inside separate columns in PT/EN and narrow/tall windows");
+
+#if defined(__linux__) && !defined(__ANDROID__)
+    key(KEY_F1);
+    assert(!hostmenu::isOpen());
+    key(KEY_RIGHT);
+    assert(!hostmenu::inputBlocked() && !contains("Arena  >"));
+    for (const int language : {1, 2})
+        for (const auto &[w, h] : {std::pair{640, 480}, std::pair{1920, 1080}})
+        {
+            hostmenu::settings().language = language;
+            width = w;
+            height = h;
+            arena_title::markTitleDraw();
+            frame();
+            assert(contains("Arena  >") && !hostmenu::inputBlocked());
+            textBounds();
+            key(KEY_RIGHT);
+            assert(hostmenu::inputBlocked() && contains("Arena"));
+            textBounds();
+            key(KEY_LEFT);
+            assert(!hostmenu::inputBlocked() && contains("Arena  >"));
+            click(hostmenu::g_arenaEntry);
+            assert(hostmenu::inputBlocked());
+            click(hostmenu::g_arenaCancel);
+            assert(!hostmenu::inputBlocked());
+            pad(GAMEPAD_BUTTON_LEFT_FACE_RIGHT);
+            assert(hostmenu::inputBlocked());
+            arena_title::lastTitleDraw = 0;
+            frame();
+            frame();
+            assert(!hostmenu::inputBlocked() && !contains("Arena  >") && !contains("Arena"));
+        }
+    assert(!hostmenu::quitRequested());
+    std::puts("PASS: Arena only appears at the title, and cancel releases keyboard, mouse and gamepad input");
+#endif
 }

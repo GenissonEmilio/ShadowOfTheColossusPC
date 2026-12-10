@@ -8,7 +8,7 @@ qa = Path(__file__).resolve().parent / "combat-runs"
 qa.mkdir(exist_ok=True)
 profile = qa / sys.argv[1]
 profile.mkdir(mode=0o700)
-kit = qa.parent / "combat-kit/ShadowOfTheColossusPC/compiler"
+kit = Path(os.environ.get("SOTC_QA_COMPILER", qa.parent / "combat-kit/ShadowOfTheColossusPC/compiler")).resolve()
 boot = Path(os.environ["SOTC_QA_BOOT"]).expanduser().resolve()
 audio_sink = os.environ.get("SOTC_QA_AUDIO_SINK")
 if audio_sink:

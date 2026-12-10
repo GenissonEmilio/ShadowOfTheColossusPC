@@ -20,6 +20,13 @@
 #include <algorithm>
 #include <cstdlib>
 
+#if defined(__linux__) && !defined(__ANDROID__)
+#include "lib/arena_title.h"
+#include <cerrno>
+#include <system_error>
+#include <unistd.h>
+#endif
+
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
@@ -599,6 +606,32 @@ int main(int argc, char *argv[])
         }
 
         runtime.run();
+
+#if defined(__linux__) && !defined(__ANDROID__)
+        if (!arena_title::pendingSession.empty())
+        {
+            const auto &session = arena_title::pendingSession;
+            auto boot = std::filesystem::absolute(filePathStr).string();
+            const auto cards = session / "memcards";
+            const auto states = session / "savestates";
+            const char *input = std::getenv("SOTC_QA_ARENA_TITLE_CHILD_INPUT");
+            if (!input || setenv("PS2X_INPUT_SCRIPT", input, 1) ||
+                setenv("PS2X_MEMCARD_DIR", cards.c_str(), 1) ||
+                setenv("PS2X_STATE_DIR", states.c_str(), 1) ||
+                setenv("SOTC_QA_ARENA_TITLE_CHILD", "1", 1) ||
+                setenv("PS2X_HIDDEN_WINDOW", "1", 1) ||
+                setenv("SOTC_FREE_ROAM_BOSS", "3", 1) ||
+                setenv("SOTC_PRIVATE_TEMPLE_PROBE", "1", 1) ||
+                unsetenv("SOTC_CAMPAIGN_PT_BR_BOOT"))
+                throw std::runtime_error("Unable to isolate the Arena session");
+
+            std::cout << "[arena-title] starting Gaius in " << session << std::endl;
+            std::cerr.flush();
+            char *const args[] = {argv[0], boot.data(), nullptr};
+            execv("/proc/self/exe", args);
+            throw std::system_error(errno, std::generic_category(), "Unable to start the Arena session");
+        }
+#endif
 
 #ifdef _DEBUG
         ps2_log::print_saved_location();

@@ -4,6 +4,9 @@
 #include "runtime/native_tuning.h"
 #include "runtime/ps2_pad.h"
 #include "runtime/state_manager.h"
+#if defined(PS2X_DESKTOP_VIDEO) && defined(__linux__) && !defined(__ANDROID__)
+#include "arena_title.h"
+#endif
 #ifdef PS2X_DESKTOP_VIDEO
 #include "runtime/native_renderer.h"
 #endif
@@ -622,6 +625,92 @@ namespace
         return false;
     }
 
+#if defined(PS2X_DESKTOP_VIDEO) && defined(__linux__) && !defined(__ANDROID__)
+    std::atomic<bool> g_arenaOpen{false};
+    bool g_arenaError = false;
+    Rectangle g_arenaEntry{}, g_arenaCancel{}, g_arenaFight{};
+
+    void closeArena()
+    {
+        g_arenaOpen = false;
+        g_arenaError = false;
+        g_holdBlock = true;
+    }
+
+    void updateArena()
+    {
+        if (!arena_title::visible())
+        {
+            g_arenaEntry = {};
+            if (g_arenaOpen)
+                closeArena();
+            return;
+        }
+        const auto clicked = [](Rectangle box)
+        {
+            return IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && CheckCollisionPointRec(GetMousePosition(), box);
+        };
+        if (!g_arenaOpen)
+        {
+            if (pressed(kRight) || clicked(g_arenaEntry))
+                g_arenaOpen = true;
+            return;
+        }
+        if (pressed(kCircle) || pressed(kLeft) || clicked(g_arenaCancel))
+        {
+            closeArena();
+            return;
+        }
+        if (pressed(kCross) || clicked(g_arenaFight))
+        {
+            if (arena_title::prepareSession())
+                g_quit = true;
+            else
+                g_arenaError = true;
+        }
+    }
+
+    void drawArena(int width, int height)
+    {
+        if (!arena_title::visible())
+            return;
+        const int font = std::clamp(height / 34, 14, 36);
+        const Color ink{16, 17, 18, 225}, parchment{233, 222, 190, 255}, border{184, 156, 106, 255};
+        const auto button = [&](const char *label, Rectangle bounds)
+        {
+            const bool hover = CheckCollisionPointRec(GetMousePosition(), bounds);
+            DrawRectangleRec(bounds, hover ? Color{75, 61, 39, 250} : ink);
+            DrawRectangle(bounds.x, bounds.y, bounds.width, 1, border);
+            DrawText(label, bounds.x + (bounds.width - MeasureText(label, font)) / 2,
+                     bounds.y + (bounds.height - font) / 2, font, parchment);
+        };
+        if (!g_arenaOpen)
+        {
+            const char *label = "Arena  >";
+            const int buttonWidth = MeasureText(label, font) + 2 * font;
+            g_arenaEntry = {float(width - buttonWidth - font), float(height - 3 * font),
+                            float(buttonWidth), float(font * 2)};
+            button(label, g_arenaEntry);
+            return;
+        }
+
+        DrawRectangle(0, 0, width, height, Color{0, 0, 0, 140});
+        const int panelWidth = std::min(width - 2 * font, 22 * font);
+        const int x = (width - panelWidth) / 2, y = (height - 8 * font) / 2;
+        DrawRectangle(x, y, panelWidth, 8 * font, ink);
+        DrawRectangle(x, y, panelWidth, 2, border);
+        DrawText("Arena", x + font, y + font, font, parchment);
+        DrawText(g_arenaError ? (portuguese() ? "Falha ao abrir a sessão" : "Unable to start the session")
+                              : (portuguese() ? "Gaius • Bacia do Basalto" : "Gaius • Basalt Basin"),
+                 x + font, y + 3 * font, font, parchment);
+        const int buttonWidth = (panelWidth - 3 * font) / 2;
+        g_arenaCancel = {float(x + font), float(y + 5 * font), float(buttonWidth), float(2 * font)};
+        g_arenaFight = {float(x + buttonWidth + 2 * font), float(y + 5 * font), float(buttonWidth), float(2 * font)};
+        button(portuguese() ? "<  Voltar" : "<  Back", g_arenaCancel);
+        button(portuguese() ? "Lutar" : "Fight", g_arenaFight);
+    }
+#endif
+
     void close()
     {
         g_open = false;
@@ -955,7 +1044,14 @@ CampaignLanguage chooseCampaignLanguage(bool systemPortuguese)
 
 bool isOpen() { return g_open; }
 bool quitRequested() { return g_quit; }
-bool inputBlocked() { return g_open || g_holdBlock; }
+bool inputBlocked()
+{
+#if defined(PS2X_DESKTOP_VIDEO) && defined(__linux__) && !defined(__ANDROID__)
+    if (g_arenaOpen)
+        return true;
+#endif
+    return g_open || g_holdBlock;
+}
 
 void update()
 {
@@ -975,10 +1071,18 @@ void update()
         }
         if (open)
         {
+#if defined(PS2X_DESKTOP_VIDEO) && defined(__linux__) && !defined(__ANDROID__)
+            if (g_arenaOpen)
+                closeArena();
+#endif
             g_open = true;
             g_help = false;
             g_item = std::min(g_item, std::max(itemCount(g_tab) - 1, 0));
         }
+#if defined(PS2X_DESKTOP_VIDEO) && defined(__linux__) && !defined(__ANDROID__)
+        else if (!g_holdBlock)
+            updateArena();
+#endif
         return;
     }
 
@@ -1138,7 +1242,12 @@ namespace
 void draw(int screenWidth, int screenHeight)
 {
     if (!g_open)
+    {
+#if defined(PS2X_DESKTOP_VIDEO) && defined(__linux__) && !defined(__ANDROID__)
+        drawArena(screenWidth, screenHeight);
+#endif
         return;
+    }
     const int size = std::max(10, screenHeight / 27 / 2 * 2); // ~20 px on the Vita
     const int small = std::max(10, size * 4 / 5);
     const int pad = size;
