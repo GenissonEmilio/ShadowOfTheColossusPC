@@ -14,6 +14,7 @@ import tempfile
 PROBE = r'''
 import argparse
 from pathlib import Path
+import random
 import sys
 import time
 import traceback
@@ -21,7 +22,6 @@ import traceback
 from main import Gdk, GLib, Gtk, Launcher, controller_focus
 from model import atomic_json
 from pipeline import BOOT, PAL_BOOT
-from unittest.mock import patch
 import json
 
 
@@ -42,6 +42,12 @@ def settle(predicate, description):
 def allocation(widget):
     rectangle = widget.get_allocation()
     return rectangle.x, rectangle.y, rectangle.width, rectangle.height
+
+
+def application_windows():
+    # GTK registers the save profile combo box's internal popup as a toplevel.
+    return {window for window in Gtk.Window.list_toplevels()
+            if window.get_window_type() == Gtk.WindowType.TOPLEVEL}
 
 
 def settled_allocation(widget):
@@ -243,7 +249,7 @@ def probe(out):
         assert key(window, Gdk.KEY_Escape)
         assert not app.more_popup.get_mapped() and window.get_focus() == app.more_button
         click(window, app.more_button)
-        toplevels = set(Gtk.Window.list_toplevels())
+        toplevels = application_windows()
         launcher_size = window.get_size()
         more = app.more_options
         controller_focus.grab(more.saves_button)
@@ -252,7 +258,7 @@ def probe(out):
         assert more.saves_panel.is_ancestor(more.page)
         settled_allocation(more.saves_panel)
         assert app.more_open and app.more_popup.get_mapped()
-        assert set(Gtk.Window.list_toplevels()) == toplevels, 'My saves opened a separate window'
+        assert application_windows() == toplevels, 'My saves opened a separate window'
         assert window.get_size() == launcher_size, 'My saves changed the launcher size'
         assert window.get_focus() == more.back_button
         assert not app.content_root.is_sensitive()
@@ -261,9 +267,14 @@ def probe(out):
         assert profiles.get_active() == 0 and len(profiles.get_model()) == 17
         profiles.set_active(3)
         folders = [widget for widget in save_controls if isinstance(widget, Gtk.Button)]
-        with patch.object(app, 'open_desktop_path') as open_path:
+        opened_paths = []
+        original_open_path = app.open_desktop_path
+        app.open_desktop_path = opened_paths.append
+        try:
             folders[0].clicked()
-            open_path.assert_called_once_with(data / 'player/free-roam/3/savestates')
+        finally:
+            app.open_desktop_path = original_open_path
+        assert opened_paths == [data / 'player/free-roam/3/savestates']
         assert key(window, Gdk.KEY_Escape)
         assert app.more_open and more.views.get_visible_child() == more.actions
         assert window.get_focus() == more.saves_button
@@ -376,9 +387,19 @@ def probe(out):
         click(window, app.nav['summoning'])
         app.summoning_picker.set_active(0)
         settled_allocation(app.summoning_start)
-        with patch('main.random.randint', return_value=16) as draw:
+        draws = []
+
+        def draw(low, high):
+            draws.append((low, high))
+            return 16
+
+        original_randint = random.randint
+        random.randint = draw
+        try:
             click(window, app.summoning_start)
-        draw.assert_called_once_with(1, 16)
+        finally:
+            random.randint = original_randint
+        assert draws == [(1, 16)]
         assert launches == [3, 16] and not app.menu_open
         (data / PAL_BOOT).touch()
         app.library.state['disc'] = PAL_BOOT
