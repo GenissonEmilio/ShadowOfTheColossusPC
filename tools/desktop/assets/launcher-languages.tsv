@@ -182,8 +182,8 @@ Restaurar padrão	Restore defaults	Restaurar valores predeterminados	初期設�
 Salvar perfil	Save profile	Guardar perfil	プロファイルを保存
 Clique numa atribuição para trocar a tecla ou o botão do mouse.\nF5 salva um estado rápido; F8 carrega. F1 gerencia estados e libera o cursor. F11 alterna a tela cheia.	Click a binding to change its key or mouse button.\nF5 quick saves and F8 quick loads. F1 manages states and releases the cursor. F11 toggles fullscreen.	Haz clic en una asignación para cambiar la tecla o el botón del ratón.\nF5 guarda y F8 carga. F1 gestiona estados y libera el cursor. F11 alterna la pantalla completa.	割り当てをクリックしてキーやマウスボタンを変更します。\nF5 でクイックセーブ、F8 でロードします。F1 でステートを管理し、カーソルを解放します。F11 で全画面を切り替えます。
 Mover a câmera com o mouse	Control the camera with the mouse	Controlar la cámara con el ratón	マウスでカメラを操作
-Inverter câmera horizontal	Invert horizontal camera	Invertir cámara horizontal	カメラの左右を反転
-Inverter câmera vertical	Invert vertical camera	Invertir cámara vertical	カメラの上下を反転
+Inverter mouse na horizontal	Invert horizontal mouse	Invertir ratón en horizontal	マウスの左右を反転
+Inverter mouse na vertical	Invert vertical mouse	Invertir ratón en vertical	マウスの上下を反転
 Sensibilidade do mouse	Mouse sensitivity	Sensibilidad del ratón	マウス感度
 Pressione uma tecla, ou clique nesta área com o botão desejado.\nEsc também pode ser atribuído. Delete remove a atribuição.	Press a key, or click here with the mouse button to assign.\nEsc can be assigned. Delete clears the binding.	Pulsa una tecla o haz clic aquí con el botón del ratón que quieras asignar.\nPuedes asignar Esc. Supr elimina la asignación.	キーを押すか、割り当てたいマウスボタンでここをクリックします。\nEsc も割り当てられます。Delete で割り当てを解除します。
 Tecla não suportada ou reservada (F1 / F5 / F8 / F9 / F11). Escolha outra ou cancele.	Key is unsupported or reserved (F1 / F5 / F8 / F9 / F11). Choose another or cancel.	Tecla no admitida o reservada (F1 / F5 / F8 / F9 / F11). Elige otra o cancela.	未対応または予約済みのキーです (F1 / F5 / F8 / F9 / F11)。別のキーを選ぶか、キャンセルしてください。
