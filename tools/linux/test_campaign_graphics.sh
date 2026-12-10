@@ -15,6 +15,7 @@ g++ -std=c++20 -O1 -msse4.1 -fno-strict-aliasing -ffunction-sections -fdata-sect
   -Wl,--wrap=_ZN15native_renderer13uploadTextureEmjjPKhj \
   -Wl,--wrap=_ZN15native_renderer10hasTextureEm \
   -Wl,--wrap=_ZN15native_renderer4drawEmPKfRKNS_9DrawStateE \
+  -Wl,--wrap=_ZN15native_renderer6detail16drawWithNearClipEmPKfRKNS_9DrawStateEf \
   -Wl,--start-group "$kit/lib/libps2_runtime.a" "$kit/lib/libps2_iop.a" "$kit/lib/libraylib.a" -Wl,--end-group \
   -L"$kit/lib" -Wl,-rpath-link,"$kit/lib" \
   -lavcodec -lavformat -lavutil -lswresample -lswscale -lGL -lX11 -pthread -ldl -lm -o "$out/check"

@@ -75,10 +75,10 @@ def windows_recipe(ref):
 
 
 def changed_inputs(base, system, *, working_tree=False):
-    current = () if working_tree else ("HEAD",)
-    changed = git("diff", "--name-only", "--no-renames", "-z", base, *current).split("\0")
+    ref = () if working_tree else ("HEAD",)
+    changed = git("diff", "--name-only", "--no-renames", "-z", base, *ref).split("\0")
     if working_tree:
-        changed += git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
+        changed.extend(git("ls-files", "--others", "--exclude-standard", "-z").split("\0"))
     inputs = [path for path in changed if path and not launcher_only_path(path, system)]
     if system == "windows-x86_64" and WINDOWS_WORKFLOW in changed:
         previous, current = windows_recipe(base), windows_recipe(None if working_tree else "HEAD")
@@ -95,33 +95,27 @@ def changed_inputs(base, system, *, working_tree=False):
 
 
 def corresponding_source_changes(prior, system):
-    """A source-only export can be checked against the verified kit's source."""
-    def inputs(root):
+    """Check a Git-free source export against the verified kit's source."""
+    def files(root):
         for name in SOURCE_FILES:
             if (root / name).is_file() and not launcher_only_path(name, system):
                 yield name
         for folder in SOURCE_DIRS:
             if launcher_only_path(folder + "/", system):
                 continue
-            for directory, dirs, files in os.walk(root / folder):
-                dirs[:] = [name for name in dirs if name not in IGNORED_NAMES
-                           and (Path(directory) / name).relative_to(root).as_posix() != SUMMONING_QA]
-                for name in files:
+            for directory, subdirs, filenames in os.walk(root / folder):
+                subdirs[:] = [name for name in subdirs if name not in IGNORED_NAMES
+                              and (Path(directory) / name).relative_to(root).as_posix() != SUMMONING_QA]
+                for name in filenames:
                     path = (Path(directory) / name).relative_to(root).as_posix()
                     if name not in IGNORED_NAMES and not name.endswith(".pyc") and not launcher_only_path(path, system):
                         yield path
 
-    def contents(path):
-        if path.is_file():
-            data = path.read_bytes()
-            return data if b"\0" in data else data.replace(b"\r\n", b"\n")
-
-    return [path for path in sorted(set(inputs(native.ROOT)) | set(inputs(prior)))
-            if contents(native.ROOT / path) != contents(prior / path)]
+    return [path for path in sorted(set(files(native.ROOT)) | set(files(prior)))
+            if native.comparable_source(native.ROOT / path) != native.comparable_source(prior / path)]
 
 
-def validate_native_checkout(system, prior_source=None):
-    """Check the source on disk before refreshing an extracted kit locally or in CI."""
+def validate_native_checkout(system, prior_source):
     if (native.ROOT / ".git").exists():
         inputs = changed_inputs(native.BASE_COMMIT, system, working_tree=True)
     elif prior_source is not None and prior_source.is_dir():
@@ -130,7 +124,6 @@ def validate_native_checkout(system, prior_source=None):
         raise ValueError("Provide the prior kit's corresponding source for a Git-free checkout")
     if not native.supports_refresh(inputs):
         raise ValueError("Compiler checkout is outside the v1.2.29 refresh: " + ", ".join(inputs))
-    return native.HOST_SOURCES <= set(inputs)
 
 
 def official_release(tag):
@@ -257,18 +250,14 @@ def select(system, archive, *, tag="", digest="", build_id="", force_build=False
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("system", choices=SYSTEMS)
-    parser.add_argument("archive", type=Path, nargs="?")
+    parser.add_argument("archive", type=Path)
     parser.add_argument("--force-build", action="store_true")
     parser.add_argument("--allow-recipe-refresh", action="store_true")
     parser.add_argument("--validate-native-checkout", action="store_true")
-    parser.add_argument("--prior-source", type=Path)
     args = parser.parse_args()
     if args.validate_native_checkout:
-        if validate_native_checkout(args.system, args.prior_source):
-            print("--refresh-base")
+        validate_native_checkout(args.system, args.archive)
         return
-    if args.archive is None:
-        parser.error("archive is required when selecting a kit")
     prior = select(args.system, args.archive, tag=os.environ.get("COMPILER_VERSION", ""),
                    digest=os.environ.get("COMPILER_SHA256", ""), build_id=os.environ.get("COMPILER_BUILD_ID", ""),
                    force_build=args.force_build, allow_recipe_refresh=args.allow_recipe_refresh)

@@ -45,6 +45,8 @@ extern "C" bool wrapHasTexture(uint64_t)
     asm("__wrap__ZN15native_renderer10hasTextureE" SOTC_TEST_UINT64_MANGLE);
 extern "C" void wrapDraw(uint64_t, const float *, const native_renderer::DrawState &)
     asm("__wrap__ZN15native_renderer4drawE" SOTC_TEST_UINT64_MANGLE "PKfRKNS_9DrawStateE");
+extern "C" void wrapDrawWithNearClip(uint64_t, const float *, const native_renderer::DrawState &, float)
+    asm("__wrap__ZN15native_renderer6detail16drawWithNearClipE" SOTC_TEST_UINT64_MANGLE "PKfRKNS_9DrawStateEf");
 #undef SOTC_TEST_UINT64_MANGLE
 
 extern "C" void wrapUploadTexture(uint64_t id, uint32_t w, uint32_t h, const uint8_t *pixels, uint32_t levels) {
@@ -57,6 +59,9 @@ extern "C" void wrapDraw(uint64_t, const float *clip, const native_renderer::Dra
     Draw &draw = draws.emplace_back();
     std::copy_n(clip, draw.clip.size(), draw.clip.begin());
     draw.state = state;
+}
+extern "C" void wrapDrawWithNearClip(uint64_t mesh, const float *clip, const native_renderer::DrawState &state, float) {
+    wrapDraw(mesh, clip, state);
 }
 
 int main() {

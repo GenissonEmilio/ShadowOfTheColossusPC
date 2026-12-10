@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import unittest
@@ -8,7 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"tools/desktop"))
 from graphics import Graphics
 from gpu import amd_environment, amd_is_integrated, nvidia_environment, prefer_discrete_gpu, prefer_windows_gpu, switcheroo_environment
-from model import Library, atomic_json
+from model import BOOT, PAL_BOOT, Library, atomic_json
 from saves import SaveCards
 from texture_mods import TextureMods
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"tools/linux"))
@@ -422,7 +423,7 @@ class GraphicsTests(unittest.TestCase):
 
     def test_texture_mod_selection_is_atomic_and_deactivates_without_deleting_files(self):
         mods = TextureMods(self.library)
-        pack = self.folder / "HD textures"
+        pack = self.folder.resolve() / "HD textures"
         pack.mkdir()
         image = pack / "0400123456789abc.png"
         # Header metadata is checked during selection and the native decoder checks the PNG.
@@ -441,6 +442,66 @@ class GraphicsTests(unittest.TestCase):
         self.assertTrue(image.is_file())
         mods.set_export(False)
         self.assertEqual(mods.environment()["SOTC_TEXTURE_EXPORT_DIR"], "")
+
+    def test_texture_pack_accepts_native_dds_and_explains_invalid_folders(self):
+        mods = TextureMods(self.library)
+        pack = self.folder.resolve() / "Texturas em São Paulo"
+        pack.mkdir()
+        header = bytearray(128)
+        header[:4] = b"DDS "
+        struct.pack_into("<7I", header, 4, 124, 0x81007, 4, 4, 8, 0, 1)
+        struct.pack_into("<II4s", header, 76, 32, 4, b"DXT1")
+        pixels = bytes(8)
+        path = pack / "0400123456789abc.dds"
+        path.write_bytes(header + pixels)
+        mods.set_pack(pack)
+        self.assertEqual(mods.preferences(), (pack, False))
+
+        incompatible = self.folder / "PCSX2"
+        incompatible.mkdir()
+        (incompatible / "123456789abcdef-876543210fedcba-0000100a.dds").write_bytes(header + pixels)
+        with self.assertRaisesRegex(ValueError, "PCSX2"):
+            mods.set_pack(incompatible)
+        invalid = incompatible / path.name
+        invalid.write_bytes(header + pixels[:-1])
+        with self.assertRaisesRegex(ValueError, "BC1"):
+            mods.set_pack(incompatible)
+        header[84:88] = b"DX10"
+        dx10 = struct.pack("<5I", 77, 3, 0, 1, 1)
+        invalid.write_bytes(header + dx10 + bytes(16))
+        mods.set_pack(incompatible)
+        self.assertEqual(mods.preferences(), (incompatible.resolve(), False))
+        invalid.write_bytes(header + struct.pack("<5I", 98, 3, 0, 1, 1) + bytes([64]) + bytes(15))
+        mods.set_pack(incompatible)
+        invalid.write_bytes(header + struct.pack("<5I", 95, 3, 0, 1, 1) + bytes(16))
+        with self.assertRaisesRegex(ValueError, "BC1"):
+            mods.set_pack(incompatible)
+        self.assertEqual(mods.preferences(), (incompatible.resolve(), False))
+
+    def test_texture_launch_distinguishes_selected_pack_from_eligible_edition(self):
+        mods = TextureMods(self.library)
+        pack = self.folder.resolve() / "exported"
+        pack.mkdir()
+        (pack / "0400123456789abc.png").write_bytes(
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" + b"\x00\x00\x00\x02" * 2 + bytes(16)
+        )
+        mods.set_pack(pack)
+        mods.set_export(True)
+        with patch("gpu.prefer_windows_gpu"), patch("gpu.prefer_discrete_gpu"), \
+             patch.object(self.library, "prepare_game", return_value=self.folder / "game"), \
+             patch("model.subprocess.Popen") as launch:
+            for name, eligible in ((BOOT, True), (PAL_BOOT, False), (BOOT, True)):
+                boot = self.folder / name
+                boot.touch()
+                self.library.state["disc"] = str(boot)
+                self.library.launch()
+                environment = launch.call_args.kwargs["env"]
+                self.assertEqual(environment["SOTC_TEXTURE_MOD_DIR"], str(pack) if eligible else "")
+                self.assertEqual(environment["SOTC_TEXTURE_EXPORT_DIR"], str(mods.exports) if eligible else "")
+                log = (self.library.directory / "last-game.log").read_text(encoding="utf-8")
+                self.assertIn(f"textureModsEligible={int(eligible)} texturePackConfigured=1 "
+                              f"texturePackSearchEnabled={int(eligible)}", log)
+                self.assertEqual(mods.preferences(), (pack, True))
 
     def test_gui_update_keeps_cache_but_runtime_and_pipeline_changes_invalidate_it(self):
         root=self.folder/"compiler"

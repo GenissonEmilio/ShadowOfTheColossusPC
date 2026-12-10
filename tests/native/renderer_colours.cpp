@@ -5,6 +5,7 @@
 #include "raylib.h"
 #include "runtime/native_renderer.h"
 #include "runtime/native_tuning.h"
+#include "../../PS2Recomp/ps2xRuntime/src/lib/native/native_backend.h"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -53,7 +54,7 @@ namespace {
         farMatrix[0] = farMatrix[5] = farMatrix[15] = 4.0f;
 
         auto render = [&](bool fogEnabled, int fogSteps, bool skyImage = true,
-                          const native_renderer::DrawState *cloud = nullptr) {
+                          const native_renderer::DrawState *cloud = nullptr, float cloudNear = 0.1f) {
             native_renderer::tuning().skyImage = skyImage;
             native_renderer::beginFrame();
             native_renderer::Fog fog;
@@ -68,7 +69,7 @@ namespace {
             background.blend = native_renderer::Blend::Opaque;
             native_renderer::draw(3, backgroundMatrix, background);
             if (cloud)
-                native_renderer::draw(6, backgroundMatrix, *cloud);
+                native_renderer::detail::drawWithNearClip(6, backgroundMatrix, *cloud, cloudNear);
             native_renderer::DrawState foreground;
             foreground.order = 2;
             foreground.blend = native_renderer::Blend::Opaque;
@@ -115,6 +116,12 @@ namespace {
               "layer 1 retains RGB when its alpha test fails with FB_ONLY");
         check(render(false, 0, true, &cloud) == cloudColour,
               "layer 1 retains FB_ONLY colour when distance fog is disabled");
+        check(render(true, 0, true, &cloud, 1.0f) == sharp,
+              "the sky seed clips layer-1 geometry in front of its near plane");
+        check(render(true, 2, true, &cloud, 1.0f) == fogged,
+              "clipped layer-1 geometry cannot leak into the distance-fog copy");
+        check(render(false, 0, true, &cloud, 1.0f) == sharp,
+              "the layer-1 near plane also applies when distance fog is disabled");
         cloud.blend = native_renderer::Blend::Normal;
         check(render(true, 0, true, &cloud) == sharp,
               "layer 1 still uses source alpha for blending with FB_ONLY");

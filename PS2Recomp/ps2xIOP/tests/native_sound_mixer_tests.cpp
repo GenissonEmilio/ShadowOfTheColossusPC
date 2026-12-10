@@ -205,7 +205,7 @@ namespace
         expectBounded("A source buffer longer than a quarter-second cannot supply carry credit");
     }
 
-    void testDeviceBurstLeavesPcmUnchanged()
+    void testDeviceBurstRetainsPcmCredit()
     {
         Fixture timed, baseline;
         std::array<uint8_t, 0x400> pcm;
@@ -234,11 +234,71 @@ namespace
             timed.mixer.readOutput(outTimed.data(), 3600u, AudioDeviceTiming::RetainBurstCredit, time);
             baseline.mixer.readOutput(outBaseline.data(), 3600u);
             timed.mixer.finishAudioDeviceBuffer();
-            expect(outTimed[0] != 0 && outTimed == outBaseline && refills[0] > 0u && refills[0] == refills[1],
-                   "Retaining ADPCM credit must preserve PCM samples and refill timing");
+            if (period == 0u)
+                expect(outTimed[0] != 0 && outTimed == outBaseline && refills[0] == kLead / 256u && refills[0] == refills[1],
+                       "A first device buffer must use the same PCM lookahead with or without retained credit");
         }
+        expect(outTimed.back() > 0 && outBaseline.back() == 0 && refills[0] == (kLead + 3600u) / 256u && refills[1] == 3u * kLead / 256u,
+               "A continuous burst must use earned guest time for PCM refills");
         expect(timed.mixer.nextAddress(kMusic) > baseline.mixer.nextAddress(kMusic),
-               "The PCM comparison must include output that used retained ADPCM credit");
+               "The shared budget must still retain ADPCM credit alongside PCM");
+    }
+
+    void testPcmFollowsGuestClock(AudioDeviceTiming timing)
+    {
+        SoundMixer mixer;
+        mixer.setRouting(1, 0xc0u);
+        mixer.setInputVolume(1, 0x7fffu, 0x7fffu);
+        mixer.setMasterVolume(1, 0x3fffu, 0x3fffu);
+        std::array<uint8_t, 0x400> pcm;
+        pcm.fill(0x20u);
+        mixer.pushInputBlock(1, pcm.data());
+        mixer.pushInputBlock(1, pcm.data());
+        unsigned refills = 0u;
+        mixer.setInputRefill([&](int core) {
+            ++refills;
+            mixer.pushInputBlock(core, pcm.data());
+        });
+        std::array<int16_t, (kLead + 64u) * 2u> stereo{};
+        const auto pull = [&](size_t frames, SoundMixer::Clock::time_point time) {
+            mixer.readOutput(stereo.data(), frames, timing, time);
+            if (timing == AudioDeviceTiming::RetainBurstCredit)
+                mixer.finishAudioDeviceBuffer();
+        };
+        pull(64u, kHostStart);
+        expect(stereo[0] == 0 && stereo[126] == 0 && refills == 0u,
+               "PCM must hold until the guest clock is known");
+
+        mixer.advanceTo(kStart);
+        pull(kLead + 8u, kHostStart + 10ms);
+        const auto last = stereo[kLead * 2u - 2u];
+        const auto firstHeld = stereo[kLead * 2u];
+        expect(last > 1000 && firstHeld > last * 9 / 10 && firstHeld < last,
+               "PCM must play with bounded lookahead and fade when the guest stops");
+        expect(refills == kLead / 256u, "PCM must stop refilling when the guest stops");
+
+        pull(64u, kHostStart + 5s);
+        expect(stereo[0] > 0 && stereo[126] == 0 && refills == kLead / 256u,
+               "Held PCM must fade to silence without refilling during a long pause");
+        mixer.advanceTo(kStart + 256u * kCycles);
+        pull(256u, kHostStart + 5010ms);
+        expect(stereo[0] > 0 && stereo[0] < last / 10 && stereo[510] == last && refills == kLead / 256u + 1u,
+               "PCM must fade back in and refill from its preserved position");
+
+        std::vector<uint8_t> state;
+        std::string error;
+        expect(mixer.captureState(state, error), "Could not save the PCM mixer state");
+        mixer.advanceTo(kStart + 512u * kCycles);
+        pull(256u, kHostStart + 5020ms);
+        expect(refills == kLead / 256u + 2u, "PCM must advance before restoring the earlier state");
+        expect(mixer.restoreState(state, error), "Could not restore the PCM mixer state");
+        pull(256u, kHostStart + 5030ms);
+        expect(stereo[0] == 0 && stereo[510] == 0 && refills == kLead / 256u + 2u,
+               "Loading a PCM stream must discard audio samples and credit from the abandoned timeline");
+        mixer.advanceTo(kStart + 256u * kCycles);
+        pull(256u, kHostStart + 5040ms);
+        expect(stereo[510] == last && refills == kLead / 256u + 3u,
+               "Restored PCM must resume from the saved queue when guest time becomes available");
     }
 
     void testStreamHoldEnvelope()
@@ -349,7 +409,9 @@ int main()
         testBacklogAndClockRewind();
         testContinuousDeviceBurst();
         testDiscontinuousDeviceBurst();
-        testDeviceBurstLeavesPcmUnchanged();
+        testDeviceBurstRetainsPcmCredit();
+        testPcmFollowsGuestClock(AudioDeviceTiming::Disabled);
+        testPcmFollowsGuestClock(AudioDeviceTiming::RetainBurstCredit);
         testStreamHoldEnvelope();
         testResetAndRestore();
         testRestoreWhileDevicePulls();

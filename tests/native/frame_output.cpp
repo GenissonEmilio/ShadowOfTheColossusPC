@@ -1,6 +1,8 @@
 #include "native_backend.h"
+#include "shared_presentation_slot.h"
 #include "../../PS2Recomp/ps2xRuntime/src/lib/desktop_frame_pacing.h"
 
+#include <array>
 #include <cassert>
 #include <cstdio>
 
@@ -59,6 +61,31 @@ int main()
     static_assert(!canBufferFrame(12, 13, 11, 12, 25000)); // precedes restored state
     static_assert(!canBufferFrame(12, 14, 11, 0, 25000)); // more than one frame behind
     static_assert(!canBufferFrame(12, 13, 11, 0, 25001)); // old frame after a pause
+
+    struct SharedSlot
+    {
+        struct Size { int width, height; } target;
+        bool sampled;
+        bool leased;
+    };
+    // Slot 0 is still being sampled, slot 1 is still published. Reuse a
+    // ready spare of the right size and leave the active reader untouched.
+    constexpr std::array<SharedSlot, 4> slots{{
+        {{640, 480}, true, false},
+        {{640, 480}, false, false},
+        {{512, 448}, false, false},
+        {{640, 480}, false, false},
+    }};
+    using native_renderer::detail::readySharedSpare;
+    const auto reusable = [](bool sampled) { return !sampled; };
+    static_assert(readySharedSpare(slots, 1, 0, 640, 480, reusable) == 3);
+    auto inUse = slots;
+    inUse[3].leased = true;
+    assert(readySharedSpare(inUse, 1, 0, 640, 480, reusable) == 2);
+    inUse[2].sampled = true;
+    assert(readySharedSpare(inUse, 1, 0, 640, 480, reusable) == -1);
+    std::puts("PASS: shared frame spare skips published, leased and pending slots");
+
     using desktop_video::midpointHold;
     static_assert(midpointHold(2, 1.0 / 60.0, true) == 1); // 60 on 120 Hz
     static_assert(midpointHold(2, 1.0 / 50.0, true) == 1); // 50 on 100 Hz

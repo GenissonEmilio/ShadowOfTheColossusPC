@@ -314,18 +314,23 @@ settings. ReShade `.fx` and RetroArch `.slangp` presets lack direct compatibilit
 
 ## Texture mods
 
-In **Textures**, choose the folder containing the texture pack’s PNGs. For an
-archived pack, extract it first and choose the folder containing the images.
-The selection takes effect the next time you start the game. **Disable pack**
-restores the original textures and keeps the mod’s files.
+On desktop with the USA edition (SCUS-97472), open **Textures** and choose the
+folder containing your native PNG or DDS replacements. Extract archives first.
+Each image must use the 16-digit hexadecimal texture ID exported by the port.
+PCSX2 packs use a different set of IDs and require
+[texture mapping](https://github.com/GenissonEmilio/ShadowOfTheColossusPC/issues/41).
+The selection takes effect on the next launch. **Disable pack** restores the
+original textures and keeps the mod’s files.
 
 To create a pack, enable **Export textures during gameplay**, visit the areas
 you want to modify, and select **Open export folder**. Each supported native
 texture is exported as a PNG with a 16-digit hexadecimal filename. Keep the
-filename and aspect ratio when editing. The port accepts PNGs up to 4096 px
-in either dimension, rebuilds mipmaps, and falls back to the original texture
-if it cannot load the PNG. The port generates the filenames. Each session can
-export up to 512 MiB of new images.
+ID and aspect ratio when editing. The port accepts files up to 64 MiB and
+4096 px in either dimension. DDS files must be 2D BC1 (DXT1), BC2 (DXT3),
+BC3 (DXT5), or BC7 (DX10). The port keeps mip levels supplied in DDS and generates missing
+levels when mipmapping is enabled. For the same ID it tries PNG first, then
+DDS, and uses the original texture if neither replacement loads. Each session
+can export up to 512 MiB of new PNGs.
 
 ## Controls
 

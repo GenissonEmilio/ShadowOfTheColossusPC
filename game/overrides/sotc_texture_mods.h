@@ -1,6 +1,7 @@
 #pragma once
 
 #include "raylib.h"
+#include "sotc_texture_dds.h"
 
 #include <algorithm>
 #include <chrono>
@@ -22,7 +23,7 @@ namespace sotc_texture_mods
 {
     namespace fs = std::filesystem;
     constexpr uint32_t MaxDimension = 4096;
-    constexpr uintmax_t MaxPngBytes = 64u * 1024u * 1024u;
+    constexpr uintmax_t MaxImageBytes = 64u * 1024u * 1024u;
     inline constexpr uint64_t DumpBudget = 512u * 1024u * 1024u;
 
     struct Texture
@@ -33,11 +34,17 @@ namespace sotc_texture_mods
 
     inline fs::path directory(const char *name)
     {
+#ifdef _WIN32
+        const std::string_view key(name);
+        const wchar_t *value = _wgetenv(std::wstring(key.begin(), key.end()).c_str());
+        return value ? fs::path(value) : fs::path{};
+#else
         const char *value = std::getenv(name);
         if (!value || !*value)
             return {};
         const std::string_view utf8(value);
         return fs::path(std::u8string(utf8.begin(), utf8.end()));
+#endif
     }
 
     inline const fs::path &replacements()
@@ -52,10 +59,10 @@ namespace sotc_texture_mods
         return path;
     }
 
-    inline fs::path texturePath(const fs::path &folder, uint64_t key)
+    inline fs::path texturePath(const fs::path &folder, uint64_t key, const char *extension = "png")
     {
         char filename[21];
-        std::snprintf(filename, sizeof(filename), "%016llx.png", static_cast<unsigned long long>(key));
+        std::snprintf(filename, sizeof(filename), "%016llx.%s", static_cast<unsigned long long>(key), extension);
         return folder / filename;
     }
 
@@ -76,6 +83,12 @@ namespace sotc_texture_mods
     {
         uint32_t w = texture.width, h = texture.height;
         size_t offset = 0;
+        for (uint32_t level = 1; level < texture.levels; ++level)
+        {
+            offset += size_t(w) * h * 4u;
+            w = std::max(1u, w / 2u);
+            h = std::max(1u, h / 2u);
+        }
         while (w > 1 || h > 1)
         {
             const uint32_t nextW = std::max(1u, w / 2u), nextH = std::max(1u, h / 2u);
@@ -109,6 +122,13 @@ namespace sotc_texture_mods
         }
     }
 
+    inline void normalizeAlpha(Texture &texture)
+    {
+        // Native shaders use the PS2 alpha range, with 0x80 fully opaque.
+        for (size_t i = 3; i < texture.pixels.size(); i += 4u)
+            texture.pixels[i] = static_cast<uint8_t>((uint32_t(texture.pixels[i]) + 1u) / 2u);
+    }
+
     inline bool load(const fs::path &path, uint32_t originalWidth, uint32_t originalHeight,
                      bool mipmaps, Texture &result)
     {
@@ -118,7 +138,7 @@ namespace sotc_texture_mods
             if (!fs::is_regular_file(path, ec))
                 return false;
             const auto bytes = fs::file_size(path, ec);
-            if (ec || bytes < 33 || bytes > MaxPngBytes)
+            if (ec || bytes < 33 || bytes > MaxImageBytes)
                 return false;
             std::ifstream stream(path, std::ios::binary);
             uint8_t header[24];
@@ -143,9 +163,7 @@ namespace sotc_texture_mods
                 return false;
             const auto *pixels = static_cast<const uint8_t *>(image.data);
             Texture decoded{width, height, 1, {pixels, pixels + size_t(width) * height * 4u}};
-            // Native shaders use the PS2 alpha range, with 0x80 fully opaque.
-            for (size_t i = 3; i < decoded.pixels.size(); i += 4u)
-                decoded.pixels[i] = static_cast<uint8_t>((uint32_t(decoded.pixels[i]) + 1u) / 2u);
+            normalizeAlpha(decoded);
             if (mipmaps)
                 appendMips(decoded);
             result = std::move(decoded);
@@ -155,6 +173,68 @@ namespace sotc_texture_mods
         {
             return false;
         }
+    }
+
+    inline bool loadDds(const fs::path &path, uint32_t originalWidth, uint32_t originalHeight,
+                        bool mipmaps, Texture &result)
+    {
+        try
+        {
+            std::error_code ec;
+            if (!fs::is_regular_file(path, ec))
+                return false;
+            const auto bytes = fs::file_size(path, ec);
+            if (ec || bytes < 128 || bytes > MaxImageBytes)
+                return false;
+            std::ifstream stream(path, std::ios::binary);
+            dds::Header header{};
+            if (!dds::readHeader(stream, bytes, MaxDimension, header) ||
+                uint64_t(header.width) * originalHeight != uint64_t(header.height) * originalWidth)
+                return false;
+            Texture decoded{header.width, header.height, mipmaps ? header.levels : 1u, {}};
+            uint32_t width = decoded.width, height = decoded.height;
+            size_t rgbaBytes = 0;
+            const uint32_t finalLevels = mipmaps ? std::bit_width(std::max(width, height)) : 1u;
+            for (uint32_t level = 0; level < finalLevels; ++level)
+                rgbaBytes += size_t(std::max(1u, width >> level)) * std::max(1u, height >> level) * 4u;
+            decoded.pixels.reserve(rgbaBytes);
+            std::vector<uint8_t> encoded;
+            for (uint32_t level = 0; level < decoded.levels; ++level)
+            {
+                encoded.resize(dds::levelSize(width, height, header));
+                if (!stream.read(reinterpret_cast<char *>(encoded.data()), encoded.size()))
+                    return false;
+                const size_t offset = decoded.pixels.size();
+                decoded.pixels.resize(offset + size_t(width) * height * 4u);
+                if (!dds::decodeLevel(encoded.data(), header, width, height, decoded.pixels.data() + offset))
+                    return false;
+                width = std::max(1u, width / 2u);
+                height = std::max(1u, height / 2u);
+            }
+            normalizeAlpha(decoded);
+            if (mipmaps)
+                appendMips(decoded);
+            result = std::move(decoded);
+            return true;
+        }
+        catch (const std::bad_alloc &)
+        {
+            return false;
+        }
+    }
+
+    inline bool loadReplacement(const fs::path &folder, uint64_t key, uint32_t width,
+                                uint32_t height, bool mipmaps, Texture &result)
+    {
+        const bool png = load(texturePath(folder, key), width, height, mipmaps, result);
+        if (!png && !loadDds(texturePath(folder, key, "dds"), width, height, mipmaps, result))
+            return false;
+        static std::once_flag pngDecoded, ddsDecoded;
+        std::call_once(png ? pngDecoded : ddsDecoded, [key, png] {
+            std::fprintf(stderr, "[sotc:textures] decoded replacement %016llx.%s\n",
+                         static_cast<unsigned long long>(key), png ? "png" : "dds");
+        });
+        return true;
     }
 
     inline void dump(const fs::path &folder, uint64_t key, uint32_t width, uint32_t height, const uint8_t *pixels)

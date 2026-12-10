@@ -59,6 +59,7 @@ extern "C" unsigned int _newlib_heap_size_user;      // ps2_vita_runtime.cpp
 #endif
 #if defined(PS2X_NATIVE_GL_DESKTOP) || defined(__ANDROID__)
 #define PS2X_NATIVE_GL_SHARED 1
+#include "shared_presentation_slot.h"
 #endif
 
 #include "ThreadNaming.h"
@@ -241,7 +242,7 @@ layout(location = 2) in vec4 aColor;
 layout(location = 3) in vec2 aUV;
 uniform vec4 uClip[4], uDirections[4], uColours[4]; // matrix columns
 uniform vec4 uMisc;  // lit, opacity, uv offset
-uniform vec4 uFogB;  // size, vertex fog, base
+uniform vec4 uFogB;  // clip near, unused, vertex fog, base
 uniform vec4 uFogC;  // scale, lod K, lod scale, max lod
 #ifdef GL_ES
 uniform bool uClampShadowDepth;
@@ -252,8 +253,8 @@ out vec4 vScreen;    // clip x, y, w
 void main()
 {
     vec4 c = uClip[0] * aPos.x + uClip[1] * aPos.y + uClip[2] * aPos.z + uClip[3];
-    // Depth from w, near plane at w = 0.1: depth = 1 - 0.1 / w.
-    gl_Position = vec4(c.x, c.y, c.w - 0.2, c.w);
+    // Depth from w: window depth = 1 - clipNear / w.
+    gl_Position = vec4(c.x, c.y, c.w - 2.0 * uFogB.x, c.w);
 #ifdef GL_ES
     if (uClampShadowDepth && c.w > 0.0)
         gl_Position.z = max(gl_Position.z, -c.w);
@@ -548,7 +549,7 @@ void main(float3 aPos, float3 aNormal, float4 aColor, float2 aUV,
           float4 out vScreen : TEXCOORD2)
 {
     float4 c = uClip[0] * aPos.x + uClip[1] * aPos.y + uClip[2] * aPos.z + uClip[3];
-    oPosition = float4(c.x, c.y, c.w - 0.2, c.w);
+    oPosition = float4(c.x, c.y, c.w - 2.0 * uFogB.x, c.w);
     float fog = uFogB.z > 0.5 ? clamp(uFogB.w + uFogC.x / max(c.w, 1e-3), 0.0, 255.0) / 255.0 : 1.0;
     vUV = float4(aUV + uMisc.zw, c.w, fog * c.w);
     vColor = aColor / 128.0;
@@ -807,9 +808,13 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 
     struct Draw
     {
-        Draw(uint64_t m, const float c[16], const native_renderer::DrawState &s) : mesh(m), state(s) { std::memcpy(clip, c, sizeof(clip)); }
+        Draw(uint64_t m, const float c[16], const native_renderer::DrawState &s, float nearPlane) : mesh(m), state(s), nearClip(nearPlane)
+        {
+            std::memcpy(clip, c, sizeof(clip));
+        }
         uint64_t mesh;
         native_renderer::DrawState state;
+        float nearClip;
         float clip[16];
     };
 
@@ -1306,6 +1311,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         uint64_t pixelRevision = 0;
         uint64_t bufferedAfter = 0;
         bool sharePresentation = false;
+#if defined(_WIN32) && !defined(__linux__)
+        uint64_t nextSharedFenceTrace = 0;
+        unsigned sharedFenceSamples = 0, sharedFencePending = 0, sharedFenceSpares = 0;
+#endif
 #if defined(__ANDROID__)
         static constexpr bool bufferPresentation = false;
 #else
@@ -1854,7 +1863,22 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #ifdef PS2X_NATIVE_GL_SHARED
         bool publishShared(uint32_t w, uint32_t h)
         {
+#if defined(_WIN32) && !defined(__linux__)
+            static const bool useSpare = [] {
+                const char *value = std::getenv("SOTC_GL_SHARED_SPARE");
+                return value && std::strcmp(value, "1") == 0;
+            }();
+            static const bool traceSpare = std::getenv("SOTC_PRESENT_STALL_TRACE") != nullptr;
+            const bool inspectFence = (useSpare || traceSpare) && desktop_video::focusedBorderlessVsync();
+#elif defined(__ANDROID__)
+            constexpr bool useSpare = true;
+            constexpr bool inspectFence = true;
+#endif
             int index = -1;
+#if defined(_WIN32) && !defined(__linux__)
+            bool preferredPending = false;
+            int readySpare = -1;
+#endif
             {
                 const std::lock_guard lock(output.mutex);
                 for (size_t i = 0; i < sharedSlots.size(); ++i)
@@ -1865,35 +1889,47 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         if (!bufferPresentation)
                             break;
                     }
-#if defined(__ANDROID__)
-                // On a tiled GPU, waiting on a recently sampled slot can
-                // serialize the next frame with the window context. Prefer
-                // another free slot if the first one's fence is still pending.
+#if defined(__ANDROID__) || (defined(_WIN32) && !defined(__linux__))
+                // A pending sampling fence can serialize the next frame with
+                // the window context. Reuse a free slot only once its reader
+                // has finished.
                 const auto reusable = [](GLsync sampled) {
                     if (!sampled) return true;
                     const GLenum status = glClientWaitSync(sampled, 0, 0);
                     return status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED;
                 };
-                if (index >= 0 && !reusable(sharedSlots[index].sampled))
+                if (inspectFence && index >= 0 && !reusable(sharedSlots[index].sampled))
                 {
-                    int spare = -1;
-                    for (size_t i = 0; i < sharedSlots.size(); ++i)
-                    {
-                        const auto &candidate = sharedSlots[i];
-                        if (static_cast<int>(i) == index || static_cast<int>(i) == sharedLatest || candidate.leased ||
-                            !reusable(candidate.sampled))
-                            continue;
-                        spare = static_cast<int>(i);
-                        if (candidate.target.width == w && candidate.target.height == h)
-                            break;
-                    }
-                    if (spare >= 0)
+                    const int spare = native_renderer::detail::readySharedSpare(sharedSlots, sharedLatest, index,
+                                                                               w, h, reusable);
+#if defined(_WIN32) && !defined(__linux__)
+                    preferredPending = true;
+                    readySpare = spare;
+#endif
+                    if (useSpare && spare >= 0)
                         index = spare;
                 }
 #endif
                 if (index >= 0)
                     sharedSlots[index].revision = 0; // unavailable before its resources change
             }
+#if defined(_WIN32) && !defined(__linux__)
+            if (traceSpare && inspectFence && index >= 0)
+            {
+                ++sharedFenceSamples;
+                sharedFencePending += preferredPending;
+                sharedFenceSpares += readySpare >= 0;
+                const uint64_t now = native_renderer::nowUs();
+                if (now >= nextSharedFenceTrace)
+                {
+                    std::fprintf(stderr, "[present-fence] t=%.3f samples=%u pending=%u readySpares=%u usedSpares=%u\n",
+                                 glfwGetTime(), sharedFenceSamples, sharedFencePending, sharedFenceSpares,
+                                 useSpare ? sharedFenceSpares : 0);
+                    sharedFenceSamples = sharedFencePending = sharedFenceSpares = 0;
+                    nextSharedFenceTrace = now + 1000000u;
+                }
+            }
+#endif
             if (index < 0)
                 return false;
 
@@ -3035,7 +3071,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
                         const float misc[4] = {0, 1, 0, 0}, none[4] = {0, 0, 0, 0};
                         uniform4(uMisc, misc, 1);
-                        uniform4(uFogB, none, 1);
+                        const float vertexParams[4] = {native_renderer::detail::kDefaultNearClip, 0, 0, 0};
+                        uniform4(uFogB, vertexParams, 1);
                         uniform4(uFogC, none, 1);
                         uniform4(uFogA, none, 1);
                         uniform4(uFogColour, none, 1);
@@ -3197,7 +3234,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 const bool zFogged = false;
 #endif
                 const float fogA[4] = {fog.start, fog.width, static_cast<float>(fog.steps), (!backgroundOnly && fogOn && (d.state.fogged || zFogged)) ? 1.0f : 0.0f};
-                const float fogB[4] = {static_cast<float>(w), static_cast<float>(h), vertexFog ? 1.0f : 0.0f, fog.base};
+                const float fogB[4] = {d.nearClip, 0.0f, vertexFog ? 1.0f : 0.0f, fog.base};
                 // The mirror's ripple (t, H) where a reflection reads no mip level.
                 const float fogC[4] = {fog.scale, d.state.reflectionSample ? d.state.mirrorRipple[0] : d.state.lodK,
                                        d.state.reflectionSample ? d.state.mirrorRipple[1] : d.state.lodScale, d.state.reflectionSample ? 0.0f : maxLod};
@@ -4048,8 +4085,15 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             return;
         }
 #ifdef PS2X_NATIVE_GL_SHARED
-        if (sharePresentation && publishShared(w, h))
-            return;
+        if (sharePresentation)
+        {
+            const uint64_t start = timed ? native_renderer::nowUs() : 0;
+            const bool published = publishShared(w, h);
+            if (timed)
+                stats.presentUs += native_renderer::nowUs() - start;
+            if (published)
+                return;
+        }
 #endif
         // Read back, top row first (the GL picture is y-up).
         readbackPixels.resize(static_cast<size_t>(w) * h * 4u);
@@ -4281,7 +4325,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             flushIfLarge();
         }
         void beginFrame() override { clearFrame(); }
-        void draw(uint64_t mesh, const float clip[16], const native_renderer::DrawState &state) override { m_rec.draws.emplace_back(mesh, clip, state); }
+        void draw(uint64_t mesh, const float clip[16], const native_renderer::DrawState &state, float nearClip) override
+        {
+            m_rec.draws.emplace_back(mesh, clip, state, nearClip);
+        }
         void setFog(const native_renderer::Fog &fog) override { m_rec.fog = fog; }
         void setBloom(const native_renderer::Bloom &bloom) override { m_rec.bloom = bloom; }
         void addScreenBlur(const native_renderer::ScreenBlur &blur) override { m_rec.blurs.push_back(blur); }

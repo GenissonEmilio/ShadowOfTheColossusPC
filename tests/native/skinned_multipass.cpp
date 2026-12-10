@@ -21,6 +21,7 @@ namespace {
         uint64_t mesh;
         std::array<float,16> transform;
         native_renderer::DrawState state;
+        float nearClip;
     };
     std::map<uint64_t,CapturedMesh> meshes;
     std::vector<CapturedDraw> draws;
@@ -337,6 +338,34 @@ namespace {
               "PAL retains its existing EQUAL handling");
         sotc_native::g_palNativeCompare=false;
     }
+    void verifyBackdropNearClip() {
+        setup(false, true, true, false);
+        put(surface + 0x18u, 1u << 14u);
+        put(0x118C480u, 1000.0f); // Far distance
+        put(0x118C474u, 200.0f);  // Far margin
+        put(0x118C470u, 300.0f);  // Fog width
+        put(0x118C478u, 100.0f);  // Scissor margin
+        R5900Context ctx{};
+        SET_GPR_U32(&ctx, 4, instance);
+        SET_GPR_U32(&ctx, 5, matrix);
+        sotc_native::modelDispHook(ram.data(), &ctx, nullptr);
+        check(draws.size() == 2 && draws[0].state.background && draws[1].state.background &&
+              near(draws[0].nearClip, 400.0f) && near(draws[1].nearClip, 400.0f),
+              "both passes of a USA layer-1 material use the game's backdrop near plane");
+
+        draws.clear();
+        put(0x118C478u, 501.0f);
+        sotc_native::modelDispHook(ram.data(), &ctx, nullptr);
+        check(draws.size() == 2 && near(draws[0].nearClip, 10.0f) && near(draws[1].nearClip, 10.0f),
+              "the backdrop near plane is at least ten world units");
+
+        draws.clear();
+        put(surface + 0x18u, 0u);
+        sotc_native::modelDispHook(ram.data(), &ctx, nullptr);
+        check(draws.size() == 2 && near(draws[0].nearClip, 0.1f) && near(draws[1].nearClip, 0.1f),
+              "foreground geometry keeps the usual near plane");
+    }
+
     void verifyClothMaterial() {
         using namespace sotc_native;
         constexpr uint32_t cloth = 0xe000u, buffer = 0xf000u;
@@ -422,7 +451,12 @@ extern "C" bool __wrap__ZN2GS10skipRasterEv(){return true;}
 extern "C" bool __wrap__ZN15native_renderer7hasMeshEm(uint64_t id){return meshes.count(id)!=0;}
 extern "C" bool __wrap__ZN15native_renderer11gpuSkinningEv(){return useGpu;}
 extern "C" void __wrap__ZN15native_renderer4drawEmPKfRKNS_9DrawStateE(uint64_t id,const float *m,const native_renderer::DrawState &s){
-    CapturedDraw d{id,{},s};std::copy(m,m+16,d.transform.begin());draws.push_back(d);
+    CapturedDraw d{id,{},s,0.1f};std::copy(m,m+16,d.transform.begin());draws.push_back(d);
+}
+extern "C" void __wrap__ZN15native_renderer6detail16drawWithNearClipEmPKfRKNS_9DrawStateEf(
+    uint64_t id, const float *matrix, const native_renderer::DrawState &state, float nearClip) {
+    __wrap__ZN15native_renderer4drawEmPKfRKNS_9DrawStateE(id, matrix, state);
+    draws.back().nearClip = nearClip;
 }
 extern "C" void __wrap__ZN15native_renderer10uploadMeshEmPKNS_6VertexEjb(uint64_t id,const native_renderer::Vertex *v,uint32_t n,bool){meshes[id].vertices.assign(v,v+n);}
 extern "C" void __wrap__ZN15native_renderer17uploadSkinnedMeshEmPKNS_10SkinVertexEjPKjj(uint64_t id,const native_renderer::SkinVertex *v,uint32_t n,const uint32_t *ix,uint32_t ni){
@@ -471,6 +505,7 @@ int main(){
     verifyModelDetail(2, 3, {{0, true}, {2}, {3}}, 0u, 2, "finest selects a drawable intermediate level when the highest detail is hidden");
     verifyModelDetail(2, 3, {{0, true}, {0}, {3}}, 0u, 0, "a hidden surface does not disqualify other packets at the same level");
     verifyAlphaMetadata();
+    verifyBackdropNearClip();
     verifyClothMaterial();
     std::printf("%s: %u checks; %u failures (synthetic skinned, rigid and cloth materials, no GPU)\n",failures?"FAIL":"PASS",checks,failures);
     return failures?1:0;

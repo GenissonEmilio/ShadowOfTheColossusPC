@@ -35,6 +35,7 @@
 #include "runtime/gs/ps2_gs_psmt4.h"
 #include "runtime/gs/ps2_gs_psmt8.h"
 #include "runtime/ps2_stats.h"
+#include "../../PS2Recomp/ps2xRuntime/src/lib/native/native_backend.h"
 #include "../../PS2Recomp/ps2xRuntime/src/lib/native/native_pal_solar_flare.h"
 
 #include <algorithm>
@@ -832,8 +833,7 @@ namespace sotc_native
             static const bool mipmaps = std::getenv("SOTC_NATIVE_NOMIPS") == nullptr;
             const auto applyReplacement = [&]
             {
-                return replace && sotc_texture_mods::load(
-                    sotc_texture_mods::texturePath(replacementDir, key), width, height, mipmaps, texture);
+                return replace && sotc_texture_mods::loadReplacement(replacementDir, key, width, height, mipmaps, texture);
             };
             if (!exportOriginal && !rawDump && applyReplacement())
                 return true;
@@ -5016,7 +5016,16 @@ namespace sotc_native
                     std::fprintf(stderr, "[native-id] %06x header %08x layer %u blend %d tex %08llx surface %u flags %08x\n", state.debugColour & 0xFFFFFFu, header, state.order,
                                  static_cast<int>(surfaceBlend(s)), static_cast<unsigned long long>(state.texture), surface, word(s + 0x18u));
             }
-            state.background = state.order == 1u;            // the sky
+            state.background = state.order == 1u;
+            float nearClip = native_renderer::detail::kDefaultNearClip;
+            if (state.background && !g_palNativeCompare)
+            {
+                // The USA layer-1 camera starts just ahead of the distance fog
+                // (manager_sub_01098E20, 0x10991f8–0x1099278). Its near plane
+                // cuts the distant proxies out of the near world.
+                const float fogStart = real(0x118C480u) - real(0x118C474u) - real(0x118C470u);
+                nearClip = std::max(10.0f, fogStart - real(0x118C478u));
+            }
             // modelDisp binds the off-screen boss mask for bit-17 surfaces,
             // not the placeholder texture carried by the material.
             uint64_t bossMask = 0;
@@ -5075,7 +5084,7 @@ namespace sotc_native
                 state.writeDepth = true;
             if (!bossMask && !state.debugColour && state.texture)
                 surfaceAlphaTest(header, surface, state);
-            native_renderer::draw(mesh, transform, state);
+            native_renderer::detail::drawWithNearClip(mesh, transform, state, nearClip);
             if (g_palNativePreview && state.reflectionSource)
                 logPalWaterDraw(layer);
             ++g_frameDraws;
@@ -5106,7 +5115,7 @@ namespace sotc_native
                 }
                 second.writeDepth = false;
                 second.overlay = true;
-                native_renderer::draw(secondMesh, transform, second);
+                native_renderer::detail::drawWithNearClip(secondMesh, transform, second, nearClip);
                 ++g_frameDraws;
             }
             // Reflecting surfaces (flags 0x2200, modelDisp): their pass packet

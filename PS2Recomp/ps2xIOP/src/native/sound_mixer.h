@@ -85,8 +85,8 @@ namespace ps2x::iop::detail
         // Sound data input of a core: blocks of 256 left then 256 right
         // samples; the callback runs (lock held) when one block is left.
         void pushInputBlock(int core, const uint8_t *block);
-        void clearInput(int core) { m_cores[core].input.clear(); }
-        void setInputRefill(std::function<void(int core)> refill) { m_inputRefill = std::move(refill); }
+        void clearInput(int core);
+        void setInputRefill(std::function<void(int core)> refill);
         void setStreamVoices(int core, uint32_t mask, bool enabled);
 
         void advanceTo(uint64_t iopCycle);
@@ -170,6 +170,8 @@ namespace ps2x::iop::detail
         void render(int16_t *destination, uint32_t frames, uint32_t streamFrames, bool guestClock = false);
         void pushOutput(const int16_t *frames, size_t count);
         void resetStreamClock();
+        [[nodiscard]] bool hasStream() const { return m_streamVoices[0] || m_streamVoices[1] || m_inputRefill; }
+        void updateStreamActivity(bool wasActive);
         void resetDeviceClock();
         void recordDeviceRequest(size_t frames, Clock::time_point now);
         uint32_t streamBudget(uint32_t frames, size_t continuousDeviceFrames);
@@ -188,6 +190,7 @@ namespace ps2x::iop::detail
         std::array<uint32_t, 2> m_streamVoices{};
         // Host-only smoothing of the routed stream sends during a clock hold.
         std::array<std::array<int32_t, 4>, 2> m_lastStreamSends{};
+        std::array<std::array<int32_t, 2>, 2> m_lastStreamInput{};
         int32_t m_streamGain = 0;
         uint64_t m_streamFramesMixed = 0, m_streamFramesHeld = 0;
         std::chrono::steady_clock::time_point m_streamStatsTime{};

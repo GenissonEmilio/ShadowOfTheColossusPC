@@ -1,4 +1,4 @@
-"""Refresh the desktop host libraries while retaining the v1.2.29 guest kit."""
+"""Refresh desktop host archives while retaining the v1.2.29 guest kit."""
 import argparse
 from contextlib import ExitStack
 import hashlib
@@ -23,6 +23,7 @@ BASE_SHA256 = {
 }
 BASE_IDS = {"linux-x86_64": "95865799f5010949bb274b2d", "windows-x86_64": "0b6ec1fc47be80f8309d79c3"}
 RUNTIME = "lib/libps2_runtime.a"
+IOP = "lib/libps2_iop.a"
 BASE_LIBRARIES = {"linux-x86_64": "lib/libbase.a", "windows-x86_64": "lib/libsotc-windows-base.a"}
 SOURCES = {"PS2Recomp/ps2xRuntime/src/lib/" + name for name in (
     "Kernel/Stubs/CD.cpp", "Kernel/Stubs/MPEG.cpp", "Kernel/Stubs/MPEG.h",
@@ -30,18 +31,46 @@ SOURCES = {"PS2Recomp/ps2xRuntime/src/lib/" + name for name in (
     "native/vulkan/shaders/geometry.vert", "native/vulkan/shaders/geometry.frag",
     "native/vulkan/shaders/native_geometry_spv.h",
 )}
-HOST_SOURCES = {"game/overrides/sotc_overrides.cpp", "game/overrides/sotc_free_roam.h"}
+RUNTIME_SOURCES = SOURCES | {"PS2Recomp/ps2xRuntime/src/lib/" + name for name in (
+    "desktop_frame_pacing.h", "native/shared_presentation_slot.h", "native/native_backend.h",
+    "native/native_renderer.cpp", "native/native_renderer_metal.mm",
+    "native/vulkan/vk_recorded_draw.h", "native/vulkan/vk_desktop_render_worker.h",
+    "native/vulkan/shaders/native_geometry_layout.h",
+)}
+IOP_SOURCES = {"PS2Recomp/ps2xIOP/src/native/" + name for name in ("sound_mixer.cpp", "sound_mixer.h")}
+SUMMONING_SOURCES = {"game/overrides/sotc_overrides.cpp", "game/overrides/sotc_free_roam.h"}
+BASE_SOURCES = {"game/overrides/" + name for name in (
+    "sotc_native.cpp", "sotc_texture_mods.h", "sotc_texture_dds.h", "sotc_texture_bc7.h",
+)} | {"PS2Recomp/ps2xRuntime/src/lib/native/native_backend.h"} | SUMMONING_SOURCES
+HOST_SOURCES = RUNTIME_SOURCES | IOP_SOURCES | BASE_SOURCES
 SUPPORT = {"tools/desktop/compile_inputs.py", "tools/desktop/release/runtime_refresh.py",
            "tools/desktop/release/select_compiler.py", "tools/windows/package.py",
-           "tools/linux/build.sh", "tools/linux/build_base.py", "tools/linux/stage_source.py",
-           "tools/linux/prepare_compiler.py", "tools/linux/compiler_key.py",
-           "tools/linux/test_mpeg_cd_drain.sh", "tests/native/mpeg_cd_drain.cpp"}
+           "tools/linux/build.sh", "tools/linux/build_base.py", "tools/linux/prepare_compiler.py",
+           "tools/linux/stage_source.py", "tools/linux/compiler_key.py", "tools/linux/test_mpeg_cd_drain.sh",
+           "tools/linux/test_campaign_graphics.sh", "tools/linux/test_skinned_multipass.sh",
+           "tests/native/mpeg_cd_drain.cpp", "tests/native/campaign_graphics.cpp",
+           "tests/native/skinned_multipass.cpp", "PS2Recomp/ps2xIOP/tests/native_sound_mixer_tests.cpp"}
 
 
 def supports_refresh(inputs):
     inputs = set(inputs)
-    return (SOURCES <= inputs <= SOURCES | HOST_SOURCES | SUPPORT
-            and (not HOST_SOURCES & inputs or HOST_SOURCES <= inputs))
+    return (SOURCES <= inputs <= HOST_SOURCES | SUPPORT
+            and (not SUMMONING_SOURCES & inputs or SUMMONING_SOURCES <= inputs))
+
+
+def comparable_source(path):
+    if path.is_file():
+        data = path.read_bytes()
+        return data if b"\0" in data else data.replace(b"\r\n", b"\n")
+
+
+def changed_host_sources(compiler):
+    sources = compiler / "source"
+    changed = {relative for relative in HOST_SOURCES
+               if comparable_source(ROOT / relative) != comparable_source(sources / relative)}
+    if not supports_refresh(changed):
+        raise ValueError("Prior source does not match the v1.2.29 runtime refresh")
+    return changed
 
 
 def production_runtime(compiler, build, system, prefix):
@@ -90,45 +119,45 @@ def production_runtime(compiler, build, system, prefix):
     return target / "libps2_runtime.a"
 
 
-def verify_invocation_base(archive, prefix):
-    nm = prefix / "bin/nm.exe" if prefix is not None else "nm"
-    verify_summoning_base(archive, nm)
-
-
-def refresh_runtime(compiler, build, system, *, prefix=None, refresh_base=False):
+def refresh_runtime(compiler, build, system, *, prefix=None):
     metadata = compiler / "manifest.json"
     manifest = json.loads(metadata.read_bytes())
     generator = compiler / ("bin/ps2_recomp.exe" if system == "windows-x86_64" else "bin/ps2_recomp")
     expected = manifest["guest_compile_inputs"]
-    archives = [RUNTIME]
-    if refresh_base:
-        archives.append(BASE_LIBRARIES[system])
     if (manifest["build_id"] != BASE_IDS[system]
-            or any(manifest["link_inputs"].count(archive) != 1 for archive in archives)
             or guest_generator_metadata(generator) != manifest["guest_generator"]
             or raw_guest_compile_inputs(compiler) != expected):
         raise ValueError("Prior guest compiler inputs or generator mismatch")
+    changed = changed_host_sources(compiler)
     runtime = production_runtime(compiler, build, system, prefix)
-    sources = SOURCES | SUPPORT | (HOST_SOURCES if refresh_base else set())
+    archives = {RUNTIME: runtime}
+    base = BASE_LIBRARIES[system]
+    if changed & BASE_SOURCES:
+        archives[base] = build / "desktop-windows" / Path(base).name if system == "windows-x86_64" else None
+    if changed & IOP_SOURCES:
+        archives[IOP] = build / "ps2xIOP" / Path(IOP).name
+    if any(manifest["link_inputs"].count(archive) != 1 for archive in archives):
+        raise ValueError("Missing host archive in the published v1.2.29 manifest")
+
+    sources = changed | SUPPORT
     identity = hashlib.sha256(b"sotc-desktop-runtime-v1\0" + bytes.fromhex(manifest["build_id"]))
-    # Prepare replacements first. If publication fails, restore the prior kit.
     with tempfile.TemporaryDirectory(prefix=".host-refresh-", dir=compiler) as folder:
         pending = Path(folder)
         (pending / "lib").mkdir()
-        shutil.copy2(runtime, pending / RUNTIME)
-        if refresh_base:
-            base = BASE_LIBRARIES[system]
-            if system == "windows-x86_64":
-                shutil.copy2(build / "desktop-windows" / Path(base).name, pending / base)
+        for archive, library in archives.items():
+            replacement = pending / archive
+            if library is None:
+                build_base(ROOT, build, replacement)
             else:
-                build_base(ROOT, build, pending / base)
-            verify_invocation_base(pending / base, prefix)
-            manifest["colossus_summoning"] = COLOSSUS_SUMMONING_PROTOCOL
-        for archive in archives:
-            digest = file_sha256(pending / archive)
+                shutil.copy2(library, replacement)
+            digest = file_sha256(replacement)
             if digest == file_sha256(compiler / archive):
                 raise ValueError(f"Host archive was not updated: {archive}")
             identity.update(bytes.fromhex(digest))
+        if SUMMONING_SOURCES <= changed:
+            nm = prefix / "bin/nm.exe" if prefix is not None else "nm"
+            verify_summoning_base(pending / base, nm)
+            manifest["colossus_summoning"] = COLOSSUS_SUMMONING_PROTOCOL
 
         for relative in sources:
             dest = pending / "source" / relative
@@ -143,6 +172,7 @@ def refresh_runtime(compiler, build, system, *, prefix=None, refresh_base=False)
         manifest.pop("compatible_build_ids", None)
         (pending / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
+        # Restore the extracted kit if validation or a file replacement fails.
         with ExitStack() as rollback:
             def install(relative):
                 dest = compiler / relative
@@ -164,7 +194,8 @@ def refresh_runtime(compiler, build, system, *, prefix=None, refresh_base=False)
                 install(archive)
             install("manifest.json")
             rollback.pop_all()
-    print(f"Refreshed {system} runtime {manifest['build_id']}, guest input fingerprint {expected}", flush=True)
+    print(f"Refreshed {system} runtime {manifest['build_id']} ({', '.join(archives)}), "
+          f"guest input fingerprint {expected}", flush=True)
 
 
 if __name__ == "__main__":
@@ -173,6 +204,5 @@ if __name__ == "__main__":
     parser.add_argument("build", type=Path)
     parser.add_argument("system", choices=BASE_SHA256)
     parser.add_argument("--prefix", type=Path)
-    parser.add_argument("--refresh-base", action="store_true")
     args = parser.parse_args()
-    refresh_runtime(args.compiler, args.build, args.system, prefix=args.prefix, refresh_base=args.refresh_base)
+    refresh_runtime(args.compiler, args.build, args.system, prefix=args.prefix)

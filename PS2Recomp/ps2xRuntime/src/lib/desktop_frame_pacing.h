@@ -25,6 +25,10 @@ namespace desktop_video
 
     constexpr bool presentationStalled(uint64_t durationUs) { return durationUs >= 100000u; }
 
+#if defined(_WIN32) && !defined(__linux__)
+    bool focusedBorderlessVsync();
+#endif
+
     // A catch-up frame can cushion the next host swap if it is new to the
     // presenter, immediately precedes the latest frame and is still fresh.
     constexpr bool canBufferFrame(uint64_t previous, uint64_t latest, uint64_t shown, uint64_t restored, uint64_t ageUs)
