@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 from build_base import build_base
+from build_input_tool import build_input_tool
 from compiler_key import compiler_key
 from stage_source import stage_source
 
@@ -66,13 +67,7 @@ subprocess.run(['g++','-std=c++20','-O2','-static-libstdc++','-static-libgcc',
     str(ROOT / 'tools/linux/video_tool.cpp'), str(ROOT / 'PS2Recomp/ps2xRuntime/src/lib/desktop_video.cpp'),
     str(next(BUILD.rglob('libraylib.a'))),'-lGL','-lX11','-ldl','-pthread','-lm',
     '-o',str(OUT / 'bin/sotc-video-tool')],check=True)
-subprocess.run(['g++', '-std=c++20', '-O2', '-static-libstdc++', '-static-libgcc',
-    '-I'+str(ROOT / 'PS2Recomp/ps2xRuntime/include'),
-    '-I'+str(BUILD / '_deps/raylib-src/src'),
-    '-I'+str(BUILD / '_deps/raylib-src/src/external/glfw/include'),
-    str(ROOT / 'tools/linux/input_tool.cpp'), str(next(BUILD.rglob('libraylib.a'))),
-    '-lGL', '-lX11', '-ldl', '-pthread', '-lm',
-    '-o', str(OUT / 'bin/sotc-input-tool')], check=True)
+build_input_tool(ROOT, BUILD, OUT / 'bin/sotc-input-tool')
 
 build_base(ROOT, BUILD, OUT / 'lib/libbase.a')
 link_inputs=['lib/libbase.a']

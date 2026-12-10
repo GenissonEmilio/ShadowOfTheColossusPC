@@ -366,6 +366,48 @@ namespace {
               "foreground geometry keeps the usual near plane");
     }
 
+    void verifySceneryTrace() {
+        using namespace sotc_native;
+        setup(false, false, false, false);
+        g_sceneryTrace = {};
+        g_frame = kSceneryTraceInterval;
+        ps2_stats::vif1Chains.store(g_frame);
+        put(surface + 0x18u, 1u << 14u);
+        put(0x01465990u, 220.5f);
+        R5900Context ctx{};
+        SET_GPR_U32(&ctx, 4, instance);
+        SET_GPR_U32(&ctx, 5, matrix);
+        modelDispHook(ram.data(), &ctx, nullptr);
+        check(g_sceneryTrace.camera == camera && g_sceneryTrace.position[0] == 220.5f &&
+              g_sceneryTrace.stages[SceneryTrace::Candidate].count == 1u &&
+              g_sceneryTrace.stages[SceneryTrace::Submitted].count == 1u,
+              "scenery trace captures the sampled camera and submitted backdrop packet");
+
+        put(header + 0x18u, 0u);
+        put(header + 0x54u, 2u);
+        constexpr uint32_t bounds = 0x12000u;
+        put(header + 0x30u, bounds);
+        put(bounds, 2.0f);
+        put(bounds + 0x10u, 3.0f);
+        put(bounds + 0x20u, 0xffffffffu);
+        put(bounds + 0x24u, 0xffffffffu);
+        modelDispHook(ram.data(), &ctx, nullptr);
+        check(g_sceneryTrace.stages[SceneryTrace::RootCulled].header == header &&
+              g_sceneryTrace.stages[SceneryTrace::RootCulled].count == 1u && draws.size() == 1u,
+              "scenery trace distinguishes a model rejected by the frustum");
+        logSceneryTrace();
+        check(g_sceneryTrace.camera == 0u && g_sceneryTraceLines == 1u,
+              "emitting the trace resets its per-frame sample");
+
+        put(header + 0x18u, 1u);
+        put(header + 0x54u, 1u);
+        g_sceneryTraceLines = kSceneryTraceLimit;
+        modelDispHook(ram.data(), &ctx, nullptr);
+        check(g_sceneryTrace.camera == 0u && draws.size() == 2u,
+              "the diagnostic limit leaves subsequent draws enabled");
+        g_sceneryTraceLines = 0u;
+    }
+
     void verifyClothMaterial() {
         using namespace sotc_native;
         constexpr uint32_t cloth = 0xe000u, buffer = 0xf000u;
@@ -457,6 +499,7 @@ extern "C" void __wrap__ZN15native_renderer6detail16drawWithNearClipEmPKfRKNS_9D
     uint64_t id, const float *matrix, const native_renderer::DrawState &state, float nearClip) {
     __wrap__ZN15native_renderer4drawEmPKfRKNS_9DrawStateE(id, matrix, state);
     draws.back().nearClip = nearClip;
+    ++native_renderer::frameCounters().draws;
 }
 extern "C" void __wrap__ZN15native_renderer10uploadMeshEmPKNS_6VertexEjb(uint64_t id,const native_renderer::Vertex *v,uint32_t n,bool){meshes[id].vertices.assign(v,v+n);}
 extern "C" void __wrap__ZN15native_renderer17uploadSkinnedMeshEmPKNS_10SkinVertexEjPKjj(uint64_t id,const native_renderer::SkinVertex *v,uint32_t n,const uint32_t *ix,uint32_t ni){
@@ -480,6 +523,11 @@ extern "C" void __wrap__ZN15native_renderer19rewriteFramePaletteEjPKfj(uint32_t 
 }
 
 int main(){
+#ifdef _WIN32
+    _putenv_s("SOTC_SCENERY_TRACE", "1");
+#else
+    setenv("SOTC_SCENERY_TRACE", "1", 1);
+#endif
     verifyCase("GPU two textures",true,true,true,true);
     verifyCase("CPU fast two textures",true,true,true,false);
     verifyCase("CPU slow two textures",true,true,false,false);
@@ -506,6 +554,7 @@ int main(){
     verifyModelDetail(2, 3, {{0, true}, {0}, {3}}, 0u, 0, "a hidden surface does not disqualify other packets at the same level");
     verifyAlphaMetadata();
     verifyBackdropNearClip();
+    verifySceneryTrace();
     verifyClothMaterial();
     std::printf("%s: %u checks; %u failures (synthetic skinned, rigid and cloth materials, no GPU)\n",failures?"FAIL":"PASS",checks,failures);
     return failures?1:0;

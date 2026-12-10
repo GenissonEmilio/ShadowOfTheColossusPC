@@ -4337,15 +4337,24 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         void endFrame(uint32_t width, uint32_t height) override
         {
             const bool timed = native_renderer::tuning().frameLog;
+#if defined(PS2X_NATIVE_GL_DESKTOP)
+            static const bool logSlowWorker = std::getenv("PS2X_STATS") != nullptr;
+#else
+            constexpr bool logSlowWorker = false;
+#endif
+            const bool measureWorker = timed || logSlowWorker;
 #if defined(__ANDROID__)
             const bool diagnostic = native_renderer::detail::androidFrameStatsEnabled();
 #else
             constexpr bool diagnostic = false;
 #endif
-            const uint64_t start = (timed || diagnostic) ? native_renderer::nowUs() : 0u;
+            const uint64_t start = (measureWorker || diagnostic) ? native_renderer::nowUs() : 0u;
             std::unique_lock<std::mutex> lock(m_mutex);
             waitIdle(lock);
-            const uint64_t waitedPrevious = timed ? native_renderer::nowUs() - start : 0u;
+            const uint64_t waitEnd = measureWorker ? native_renderer::nowUs() : 0u;
+            const uint64_t waitedPrevious = waitEnd ? waitEnd - start : 0u;
+            const auto previous = r->stats;
+            const uint32_t previousWidth = m_width, previousHeight = m_height;
             // The render thread waits: what it holds changes hands. What the
             // last frame drawn cost goes into this frame's counters.
             if (timed)
@@ -4392,7 +4401,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             }
             m_width = width;
             m_height = height;
-            m_timed = timed;
+            m_timed = measureWorker;
             m_queued = true;
             m_work.notify_one();
             const bool threaded = native_renderer::tuning().renderThread;
@@ -4406,6 +4415,17 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 c.submitUs += handoff - start - waitedPrevious;
                 c.renderWorker = true;
                 c.renderThread = threaded;
+            }
+            // These are wall-clock intervals, including time inside the driver.
+            if (logSlowWorker && waitEnd >= m_nextSlowWorkerLog &&
+                std::max(waitedPrevious, previous.renderUs + previous.presentUs + previous.readbackUs) >= 50000u)
+            {
+                m_nextSlowWorkerLog = waitEnd + 5000000u;
+                lock.unlock();
+                std::fprintf(stderr, "[native-gl-slow] internal=%ux%u queueWaitMs=%.2f workerRenderMs=%.2f "
+                                     "workerPublishMs=%.2f workerReadbackMs=%.2f\n",
+                             previousWidth, previousHeight, waitedPrevious / 1000.0, previous.renderUs / 1000.0,
+                             previous.presentUs / 1000.0, previous.readbackUs / 1000.0);
             }
 #if defined(__ANDROID__)
             if (diagnostic)
@@ -4558,19 +4578,26 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 
         void releasePresentationFrame(uint32_t texture) override
         {
-            const std::lock_guard lock(r->output.mutex);
+            std::unique_lock lock(r->output.mutex);
             for (auto &slot : r->sharedSlots)
                 if (slot.leased && slot.target.texture == texture)
                 {
-                    if (slot.sampled)
-                        glDeleteSync(slot.sampled); // the new fence also covers earlier sampling
-                    slot.sampled = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-                    if (slot.sampled)
+                    // The lease keeps this slot out of the producer's pool until
+                    // the fence is flushed. Other slots can be published while
+                    // the window context is inside the driver.
+                    GLsync previous = std::exchange(slot.sampled, nullptr);
+                    lock.unlock();
+                    GLsync sampled = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+                    if (previous)
+                        glDeleteSync(previous);
+                    if (sampled)
                         glFlush();
                     else
                         glFinish();
+                    lock.lock();
+                    slot.sampled = sampled;
                     slot.leased = false;
-                    break;
+                    return;
                 }
         }
 
@@ -5092,6 +5119,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         bool m_started = false, m_initOk = false, m_stopping = false;
         bool m_skipStateFrame = false;
         bool m_timed = false;
+        uint64_t m_nextSlowWorkerLog = 0;
         bool m_queued = false; // a frame handed over, not started yet
         bool m_busy = false;   // the render thread drawing
         bool m_uploadsOnly = false; // what is handed over is uploads alone (flushUploads, SOTC_GL_FLUSH_WAIT)

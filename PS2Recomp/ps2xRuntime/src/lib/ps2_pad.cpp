@@ -10,7 +10,7 @@
 #include <tuple>
 #include <vector>
 #include <cstdlib>
-#include "runtime/ps2_pad.h"
+#include "host_gamepad.h"
 #if defined(__ANDROID__)
 #include "runtime/ps2_android_runtime.h"
 #endif
@@ -209,7 +209,7 @@ void ps2pad::resetAfterStateLoad()
     stateReleaseGate = true;
 }
 
-ps2pad::GamepadState ps2pad::readGamepad()
+ps2pad::GamepadState ps2pad::readHostGamepad()
 {
     std::lock_guard<std::mutex> lock(gamepadMutex);
     if (stateReleaseGate) {
@@ -243,7 +243,18 @@ ps2pad::GamepadState ps2pad::readGamepad()
     return first >= 0 ? gamepads[first] : GamepadState{};
 }
 
-int ps2pad::activeGamepad() { return readGamepad().index; }
+ps2pad::GamepadState ps2pad::readGamepad()
+{
+    auto pad = readHostGamepad();
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    if ((pad.buttons[GAMEPAD_BUTTON_MIDDLE_LEFT] && pad.buttons[GAMEPAD_BUTTON_MIDDLE_RIGHT]) ||
+        (pad.buttons[GAMEPAD_BUTTON_LEFT_THUMB] && pad.buttons[GAMEPAD_BUTTON_RIGHT_THUMB]))
+        return {};
+#endif
+    return pad;
+}
+
+int ps2pad::activeGamepad() { return readHostGamepad().index; }
 
 namespace
 {

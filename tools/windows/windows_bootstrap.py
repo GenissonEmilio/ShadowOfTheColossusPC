@@ -8,7 +8,7 @@ import runpy
 import sys
 import traceback
 
-from model import Library
+from model import Library, data_directory
 
 main_script = Path(__file__).with_name("main.py")
 if sys.argv[1:2] in (["--prepare"], ["--play"]) or "--install-shortcut" in sys.argv:
@@ -16,9 +16,11 @@ if sys.argv[1:2] in (["--prepare"], ["--play"]) or "--install-shortcut" in sys.a
 
 parser = argparse.ArgumentParser(add_help=False)
 parser.add_argument("--data-dir", type=Path, default=os.environ.get("SOTC_DATA_DIR"))
+parser.add_argument("--recomplauncher-controls", action="store_true")
 args, _ = parser.parse_known_args()
 try:
-    library = Library.for_launch(args.data_dir)
+    directory = data_directory() if args.recomplauncher_controls and args.data_dir is None else args.data_dir
+    library = Library.for_launch(directory)
     log_directory = library.directory
     log_path = log_directory / "last-launcher.log"
     log_directory.mkdir(parents=True, exist_ok=True)

@@ -220,11 +220,10 @@ def package(build, prefix, destination, previous=None, *, refresh=False, recipe_
         reuse_compiler(root, *previous, recipe_refresh=recipe_refresh)
         if native_refresh:
             if previous[1] != native.BASE_SHA256[PLATFORM]:
-                raise ValueError("Runtime refresh requires the published v1.2.29 Windows kit")
+                raise ValueError(f"Runtime refresh requires the published {native.BASE_TAG} Windows kit")
             compiler = root / "compiler"
             validate_native_checkout(PLATFORM, compiler / "source")
             native.refresh_runtime(compiler, build, PLATFORM, prefix=prefix)
-            copy(exactly_one(build, "sotc-video-tool.exe"), root / "compiler/bin/sotc-video-tool.exe")
         elif refresh:
             refresh_runtime(root, build, prefix)
     else:
