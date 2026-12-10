@@ -4,6 +4,24 @@
 }
 
 window { background: #151611; color: #f3ead5; }
+.input-editor { background: #141917; color: #f0efe5; }
+.input-editor .input-mapping-group {
+    background: #1d2420;
+    border: 1px solid #384038;
+    border-radius: 9px;
+    padding: 10px;
+}
+.input-editor .input-mapping-heading {
+    color: #e3d2a3;
+    font-weight: bold;
+    margin-bottom: 4px;
+}
+.input-editor drawingarea:focus { outline: 2px solid #bca76c; }
+.input-editor button.input-down {
+    background: #40865c;
+    border-color: #88cb9c;
+    color: #f5fff8;
+}
 .launcher-header {
     background: linear-gradient(to right, #161913, #343326);
     color: #e6dcc1;

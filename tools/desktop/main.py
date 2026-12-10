@@ -24,7 +24,7 @@ import os
 import subprocess
 import threading
 
-from model import Library, SAVE_STATES_AVAILABLE, VERSION, assets_directory, atomic_json, program_directory
+from model import Library, SAVE_STATES_AVAILABLE, VERSION, assets_directory, atomic_json, data_directory, program_directory
 from graphics import (GRAPHICS_PROFILES, LEGACY_PROFILES, MENU_LANGUAGES, VULKAN_FALLBACK,
                       WINDOW_RESOLUTIONS, GameGraphics, Graphics)
 from gamepad import Gamepad
@@ -1014,24 +1014,24 @@ class Launcher:
     def controls(self):
         page=box(spacing=18)
         page.pack_start(label(tr("Controles"), "section-title"),False,False,0)
-        page.pack_start(label(tr("Teclado e mouse ou controle USB/Bluetooth.\nF1 abre o menu, libera o cursor e oferece Voltar ao launcher. Esc pausa o jogo."),"muted",wrap=True),False,False,0)
+        page.pack_start(label(tr("F1 ou Select + Start abre o menu. F3 ou L3 + R3 abre a confirmação para fechar o jogo."),"muted",wrap=True),False,False,0)
+        editors = Gtk.Box(spacing=8, homogeneous=True)
         edit=style(Gtk.Button(label=tr("Personalizar teclado e mouse…")),"secondary")
         edit.connect("clicked", self.configure_desktop_input)
-        page.pack_start(edit,False,False,0)
+        editors.pack_start(edit, True, True, 0)
+        self.controller_button = style(Gtk.Button(label=tr("Configurar meu controle…")), "secondary")
+        self.controller_button.connect("clicked", self.configure_controller)
+        editors.pack_start(self.controller_button, True, True, 0)
+        page.pack_start(editors, False, False, 0)
+        self.controller_detection = label("", "status", wrap=True)
+        page.pack_start(self.controller_detection, False, False, 0)
+        self.controller_status = label("", "muted", wrap=True)
+        page.pack_start(self.controller_status, False, False, 0)
         self.keyboard_summary = label("", "muted", wrap=True)
         page.pack_start(self.keyboard_summary,False,False,0)
         self.refresh_keyboard_summary()
         if SAVE_STATES_AVAILABLE:
             page.pack_start(label(tr("F5 · Salvar estado rápido    /    F8 · Carregar estado rápido\nF1 · Gerenciar estados, configurações e sair    /    F11 · Tela cheia"), "small", wrap=True),False,False,0)
-        page.pack_start(label(tr("Controle USB / Bluetooth"), "panel-title"),False,False,8)
-        self.controller_detection = label("", "status", wrap=True)
-        page.pack_start(self.controller_detection, False, False, 0)
-        self.controller_status = label(tr("Perfis automáticos para Xbox, PlayStation e genéricos.\nSe os botões não responderem ou estiverem trocados, configure seu controle."), "muted", wrap=True)
-        page.pack_start(self.controller_status, False, False, 0)
-        self.controller_button = style(Gtk.Button(label=tr("Configurar meu controle…")), "secondary")
-        self.controller_button.connect("clicked", self.configure_controller)
-        page.pack_start(self.controller_button, False, False, 0)
-        page.pack_start(label(tr("Dica: os sigilos dos colossos brilham com a espada equipada."), "small", wrap=True),False,False,0)
         page.pack_start(Gtk.Box(),True,True,0)
         return page
 
@@ -1098,6 +1098,8 @@ class Launcher:
         self.controller_button.set_sensitive(True)
         if code == 3:
             self.controller_status.set_text(tr("Controle reconhecido automaticamente. Os botões padrão estão prontos para jogar."))
+        elif code == 4:
+            self.controller_status.set_text(tr("Mapeamento personalizado removido. O jogo usará o automático, quando disponível."))
         elif code == 0:
             self.controller_status.set_text(tr("Perfil salvo. Ele será usado na próxima abertura do jogo."))
         else:
@@ -2113,7 +2115,14 @@ def main():
     parser.add_argument("--install-shortcut",action="store_true",help=argparse.SUPPRESS)
     parser.add_argument("--no-update-check",action="store_true",help=argparse.SUPPRESS)
     parser.add_argument("--page", choices=tuple(key for key, *_ in PAGES) + ("more",), default="home", help=argparse.SUPPRESS)
+    parser.add_argument("--recomplauncher-controls", action="store_true",
+                        help="open Controls using the profile shared with RecompLauncher")
     args=parser.parse_args()
+    if args.recomplauncher_controls:
+        args.page = "controls"
+        args.no_update_check = True
+        if args.data_dir is None:
+            args.data_dir = data_directory()
     if args.install_shortcut:
         print(Library(args.data_dir).install_desktop_entry()); return 0
     library = globals().pop("BOOTSTRAP_LIBRARY", None)

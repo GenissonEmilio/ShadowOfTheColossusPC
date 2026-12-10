@@ -31,7 +31,8 @@ def automatic_check(tool, out, caps, UInput, e):
     profile, status, database = (out / name for name in ('profiles.txt', 'status.json', 'database.txt'))
     known_guid = '03000000edfe00000399000007010000'
     database.write_text(f'{known_guid},Known fixture,a:b0,platform:Linux,\n')
-    custom = f'{known_guid},Custom fixture,a:b1,platform:Linux,\n'.encode()
+    custom = f'{known_guid},Custom fixture,a:b1,start:b8,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,platform:Linux,\n'.encode()
+    other = b'03000000edfe00000899000007010000,Other device,a:b0,platform:Linux,\n'
     env = dict(os.environ, PS2X_GAMEPAD_DATABASE=str(database))
     env.pop('PS2X_GAMEPAD_MAPPINGS', None)
     env.pop('SDL_GAMECONTROLLERCONFIG', None)
@@ -41,7 +42,7 @@ def automatic_check(tool, out, caps, UInput, e):
 
     for saved, language, ready, missing in (
         (False, 'en', 'Automatic mapping ready', 'No automatic mapping for this controller.'),
-        (True, 'pt', 'Mapeamento automático pronto', 'Este controle precisa de configuração manual.'),
+        (True, 'pt', 'Mapeamento personalizado ativo', 'Este controle precisa de configuração manual.'),
     ):
         if saved:
             profile.write_bytes(custom)
@@ -56,7 +57,7 @@ def automatic_check(tool, out, caps, UInput, e):
                 for _ in range(2):
                     with pad(0x9903) as known:
                         state = wait_status(process, status, lambda s: s['mode'] == 'automatic')
-                        assert state['step'] == -1 and state['message'] == ready, state
+                        assert state['step'] == -1 and state['message'] == ready and state['custom'] == saved, state
                         confirm = e.BTN_JOYSTICK + int(saved)
                         known.write(e.EV_KEY, confirm, 1)
                         known.syn()
@@ -81,6 +82,64 @@ def automatic_check(tool, out, caps, UInput, e):
         else:
             assert not profile.exists()
         assert screenshot.stat().st_size > 0
+
+    def tap(device, kind, code, value=1, rest=0, duration=.12):
+        device.write(kind, code, value)
+        device.syn()
+        time.sleep(duration)
+        device.write(kind, code, rest)
+        device.syn()
+        time.sleep(.12)
+
+    profile.write_bytes(custom + other)
+    status.unlink(missing_ok=True)
+    with pad(0x9903) as known, (out / 'reset.log').open('w') as log:
+        process = subprocess.Popen([str(tool.resolve()), '--output', str(profile), '--status', str(status), '--hidden'],
+                                   env=env, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            wait_status(process, status, lambda s: s['mode'] == 'automatic' and s['custom'])
+            for confirm in (False, True):
+                tap(known, e.EV_ABS, e.ABS_HAT0Y, -1)
+                tap(known, e.EV_KEY, e.BTN_JOYSTICK + 8, duration=.8)
+                wait_status(process, status, lambda s: s['confirming_reset'])
+                if confirm:
+                    tap(known, e.EV_ABS, e.ABS_HAT0X)
+                tap(known, e.EV_KEY, e.BTN_JOYSTICK + 8, duration=.8)
+                if not confirm:
+                    wait_status(process, status, lambda s: not s['confirming_reset'])
+                    assert profile.read_bytes() == custom + other
+                    # Return focus from Automatic Mapping to Done for the next pass.
+                    tap(known, e.EV_ABS, e.ABS_HAT0Y)
+            assert process.wait(timeout=5) == 4
+            assert profile.read_bytes() == other
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=3)
+
+    fixtures = ((0x045e, 'Xbox'), (0x054c, 'PlayStation'), (0x057e, 'Nintendo'))
+    database.write_text(''.join(
+        f'03000000{vendor.to_bytes(2, "little").hex()}00000699000007010000,Layout fixture,a:b0,leftx:a0,platform:Linux,\n'
+        for vendor, _ in fixtures
+    ))
+    for vendor, family in fixtures:
+        screenshot = out / f'{family.lower()}.png'
+        status.unlink(missing_ok=True)
+        with pad(0x9906, vendor=vendor) as device, (out / f'{family.lower()}.log').open('w') as log:
+            process = subprocess.Popen([str(tool.resolve()), '--output', str(profile), '--status', str(status),
+                                        '--screenshot', str(screenshot), '--hidden'],
+                                       env=env, stdout=log, stderr=subprocess.STDOUT)
+            try:
+                state = wait_status(process, status, lambda s: s['mode'] == 'automatic')
+                assert state['family'] == family, state
+                device.write(e.EV_ABS, e.ABS_X, 255)
+                device.syn()
+                wait_status(process, status, lambda s: s['active'] & (1 << 15))
+                assert screenshot.stat().st_size > 0
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait(timeout=3)
 
 
 def main():

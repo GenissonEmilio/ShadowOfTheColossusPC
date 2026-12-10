@@ -73,7 +73,18 @@ int main()
         const size_t start = loaded.size() - 3;
         check(loaded[start] == initial + "\n" && loaded[start + 1] == expected && loaded[start + 2] == "environment",
               "Mapping precedence must be database, custom profile, then SDL override.");
-        std::puts("PASS: Unicode controller profiles, replacement and mapping precedence");
+        check(controller_setup::hasProfile(expected, firstGuid) &&
+              !controller_setup::hasProfile(expected, "03000000edfe00000399000007010000"),
+              "The selected controller's saved mapping was not identified.");
+        check(saveProfile(profile, firstGuid, {}), "Reset did not remove the selected GUID.");
+        check(ps2pad::readGamepadMappings(profile) == other + "\n", "Reset changed another device's mapping.");
+        check(!saveProfile(profile, firstGuid, {}), "Reset reported changing a missing mapping.");
+        check(ps2pad::readGamepadMappings(profile) == other + "\n", "No-op reset modified the profile.");
+        loaded.clear();
+        ps2pad::loadGamepadMappings({}, profile);
+        check(loaded.size() >= 3 && loaded[loaded.size() - 3] == initial + "\n" &&
+              loaded[loaded.size() - 2] == other + "\n", "Reset did not fall back to the database on restart.");
+        std::puts("PASS: Unicode controller profiles, replacement, scoped reset and mapping precedence");
     } catch (const std::exception &error) {
         std::fprintf(stderr, "FAIL: %s\n", error.what());
         result = 1;

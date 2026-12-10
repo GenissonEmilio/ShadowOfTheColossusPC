@@ -334,6 +334,10 @@ can export up to 512 MiB of new PNGs.
 
 ## Controls
 
+In the game, **F1** or **Select + Start** opens the settings menu. **F3** or
+**L3 + R3** asks before closing the game. Use the mouse, keyboard, or controller
+to confirm or cancel.
+
 In the launcher, use the D-pad or stick to move focus, **A/✕** to confirm, and
 **B/○** to go back or close dialogs. **LB/RB** or **L1/R1** switch tabs.
 **Start/Options** starts the prepared game, and **←/→** adjust the selected
@@ -390,13 +394,15 @@ the memory card.
 | ← / → / Page Up / Page Down | Move camera with keyboard |
 | Left Ctrl / V | L3 / R3 |
 | F1 | Settings, release cursor, and **System → Return to launcher** |
+| F3 | Confirm before closing the game |
 | F5 / F8 | Quick save / quick load |
 | F11 | Toggle windowed and full screen |
 
 Under **Controls → Customize keyboard and mouse…**, rebind actions to a key
 or mouse button. Adjust sensitivity, invert either axis, or disable mouse
 camera controls. The profile is saved locally and applied the next time you
-start the game. F1, F5, F8, F9 (diagnostics), and F11 are reserved. Delete
+start the game. The preview highlights keys and mouse buttons while held.
+F1, F3, F5, F8, F9 (diagnostics), and F11 are reserved. Delete
 clears a binding in the editor. Opening the F1 menu or switching windows
 releases the cursor. Release any controls held during the transition before
 resuming play. Esc pauses the game.
@@ -411,13 +417,15 @@ The runtime also bundles 743 Linux entries from the community
 GUIDs adapted for GLFW. The game and the F1 menu respond to the recognized
 controller currently sending input, regardless of USB position. Reconnecting a
 controller works without restarting the game. **Controls → Configure my controller…**
-opens a live button/stick preview for a recognized device, using its automatic
-mapping without writing over custom profiles. The setup tool follows the launcher
+opens a live diagram for a recognized device. Xbox, PlayStation, and Nintendo
+layouts highlight held buttons and show stick and trigger movement. Use
+**Automatic mapping** to remove the selected device’s custom mapping and
+restore its default when one is available. The setup tool follows the launcher
 language (English, Portuguese or Spanish; Japanese currently falls back to English).
 Manual remapping remains available for unknown devices or an explicit custom
 layout: select the device, release the sticks, and follow the 20 steps.
 The profile persists across launches and also works
-in the F1 menu. Xbox/XInput, PlayStation, and generic controllers work when
+in the F1 menu. Xbox/XInput, PlayStation, Nintendo, and generic controllers work when
 Linux exposes them as joysticks. Mappings are independent of the device’s
 marketing name or physical layout. Enter skips unavailable inputs, Backspace
 repeats the previous step, and Esc cancels and keeps the existing profile.
@@ -425,6 +433,25 @@ Each device has its own profile. Developers can also specify mapping files
 through `PS2X_GAMEPAD_MAPPINGS` or use `SDL_GAMECONTROLLERCONFIG`. Windows loads
 the bundled controller database before custom overrides; an explicit database
 can be provided with `PS2X_GAMEPAD_DATABASE`.
+
+### Editing controls for a RecompLauncher installation
+
+For a game installed through RecompLauncher, close the game, open its
+installation folder, and run the packaged launcher with the command below.
+This opens **Controls** on the same profile used by RecompLauncher’s Play
+button. On Windows, use PowerShell from the game folder. On Linux, use a
+terminal next to the unpacked launcher executable.
+
+```powershell
+.\ShadowOfTheColossusPC.exe --recomplauncher-controls
+```
+
+```sh
+./ShadowOfTheColossusPC --recomplauncher-controls
+```
+
+Pass `--data-dir` with the same path as Play if your installation uses a custom
+profile directory. Reopen the game from RecompLauncher to apply the mappings.
 
 ## Fidelity fixes under validation
 
