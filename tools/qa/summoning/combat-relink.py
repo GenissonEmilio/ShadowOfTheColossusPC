@@ -34,20 +34,29 @@ bacia = sys.argv[1:] == ["--bacia"]
 def link(kit, name, *extra):
     subprocess.run([sys.executable, linker, kit, objects, qa / name, *extra], check=True)
 
+
+def link_reference(item, target):
+    if target.is_symlink():
+        if target.resolve() == item.resolve():
+            return
+        target.unlink()
+    target.symlink_to(item)
+
+
 scratch = qa / 'combat-work'
 kit = scratch / 'compiler'
 (kit / 'lib').mkdir(parents=True, exist_ok=True)
 for item in reference.iterdir():
-    if item.name != 'lib' and not (kit / item.name).exists():
-        (kit / item.name).symlink_to(item)
+    if item.name != 'lib':
+        link_reference(item, kit / item.name)
 for item in (reference / 'lib').iterdir():
     target = kit / 'lib' / item.name
-    if item.name == 'libbase.a' or (bacia and item.name == 'libps2_runtime.a'):
+    if item.name in ('libbase.a', 'libps2_runtime.a'):
         replacement = target.with_suffix('.qa-copy')
         shutil.copy2(item, replacement)
         replacement.replace(target)
-    elif not target.exists():
-        target.symlink_to(item)
+    else:
+        link_reference(item, target)
 unit = scratch / original.name
 probe_source = original.read_text().replace(
     '#include "sotc_free_roam.h"',

@@ -619,7 +619,6 @@ int main(int argc, char *argv[])
                 setenv("PS2X_MEMCARD_DIR", cards.c_str(), 1) ||
                 setenv("PS2X_STATE_DIR", states.c_str(), 1) ||
                 setenv("SOTC_QA_ARENA_TITLE_CHILD", "1", 1) ||
-                setenv("PS2X_HIDDEN_WINDOW", "1", 1) ||
                 setenv("SOTC_FREE_ROAM_BOSS", "3", 1) ||
                 setenv("SOTC_PRIVATE_TEMPLE_PROBE", "1", 1) ||
                 unsetenv("SOTC_CAMPAIGN_PT_BR_BOOT"))

@@ -5,8 +5,8 @@ built into the isolated USA QA executable. The campaign runtime and the normal
 release build do not load them.
 
 Copy this directory into a separate writable QA workspace. Link the repository
-there as `source` and place the matching v1.2.29 Linux compiler kit under
-`combat-kit/ShadowOfTheColossusPC/compiler`. Set `SOTC_QA_BOOT` to the imported
+there as `source` and set `SOTC_QA_COMPILER` to the v1.2.31 Linux compiler kit
+or place it under `combat-kit/ShadowOfTheColossusPC/compiler`. Set `SOTC_QA_BOOT` to the imported
 USA boot ELF, `SOTC_QA_OBJECTS` to its directory of 284 guest object files, and
 `SOTC_QA_CARD` to a local USA test card with Quadratus defeated and Gaius next.
 The runner copies the card into its own profile. It uses Gamescope headless,
@@ -19,6 +19,23 @@ exported render JSON to `pack_render.py` and save
 `build_collision_db.py --relocatable --full-mesh` and save
 `arena/bacia-do-basalto.complete-floor`. Materials are read from the player's
 imported disc during play.
+
+### In-game Arena entry
+
+Relink with `combat-relink.py --bacia` and open the QA executable in OpenGL.
+Set `SOTC_QA_ARENA_TITLE_ROOT` to the private session directory and
+`SOTC_QA_ARENA_TITLE_CARD` to the test card described above. Set
+`SOTC_QA_ARENA_TITLE_CHILD_INPUT` to the input script that loads this card.
+With the reference card, the script is
+`800v:START:12v;950v:DOWN:12v;1030v:CROSS:12v;1250v:CROSS:12v;1360v:CROSS:12v;1520v:CROSS:12v`.
+Use the same Bacia environment as `stage-evidence/run-field-qa.sh field`,
+with `SOTC_PRIVATE_BACIA_NATIVE_FIELD=1` and `SOTC_PRIVATE_BACIA_SKIP_SHRINE=1`.
+The title session starts without `SOTC_FREE_ROAM_BOSS`.
+
+Select **Arena** on the title screen with Right or the mouse, then choose
+**Fight**. The executable opens Gaius using a copy of the test card and a
+private save-state directory. The original title entries still load the
+usual campaign profile. This path is available in the Linux USA QA build.
 
 ### Arena profiles
 

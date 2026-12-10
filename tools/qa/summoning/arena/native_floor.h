@@ -427,8 +427,7 @@ inline void probe(uint8_t *ram, R5900Context *ctx, PS2Runtime *runtime, uint64_t
     const auto &playerStart = nativeField ? duelEntrance : bacia_qa::playerStart;
     static const bool isolated = (std::getenv("SOTC_PRIVATE_CAMPAIGN_RECORDING") ||
                                   (std::getenv("SOTC_QA_BACIA_DUEL") && sotc_free_roam::chosenBoss)) &&
-                                 std::getenv("PS2X_HIDDEN_WINDOW") &&
-                                 std::getenv("PS2X_MEMCARD_DIR") && std::getenv("PS2X_STATE_DIR");
+                                 bacia_qa::isolatedProfile();
     static const bool walk = independent || std::getenv("SOTC_QA_BACIA_WALK");
     static bool attempted = false;
     static bool contact = false;

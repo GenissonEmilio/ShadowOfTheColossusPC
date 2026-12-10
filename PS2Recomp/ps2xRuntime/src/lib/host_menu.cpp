@@ -719,8 +719,8 @@ namespace
         DrawRectangle(x, y, panelWidth, 8 * font, ink);
         DrawRectangle(x, y, panelWidth, 2, border);
         DrawText("Arena", x + font, y + font, font, parchment);
-        DrawText(g_arenaError ? (portuguese() ? "Falha ao abrir a sessão" : "Unable to start the session")
-                              : (portuguese() ? "Gaius • Bacia do Basalto" : "Gaius • Basalt Basin"),
+        DrawText(g_arenaError ? (portuguese() ? "Falha ao abrir a Arena" : "Unable to start the Arena")
+                              : (portuguese() ? "Gaius - Bacia do Basalto" : "Gaius - Basalt Basin"),
                  x + font, y + 3 * font, font, parchment);
         const int buttonWidth = (panelWidth - 3 * font) / 2;
         g_arenaCancel = {float(x + font), float(y + 5 * font), float(buttonWidth), float(2 * font)};

@@ -58,7 +58,7 @@ inline bool enabled()
 {
     static const bool isolated =
         (std::getenv("SOTC_FREE_ROAM_BOSS") || std::getenv("SOTC_PRIVATE_CAMPAIGN_RECORDING")) &&
-        std::getenv("PS2X_HIDDEN_WINDOW") && std::getenv("PS2X_MEMCARD_DIR") && std::getenv("PS2X_STATE_DIR");
+        isolatedProfile();
     return isolated && std::getenv("SOTC_QA_BACIA_MESH");
 }
 

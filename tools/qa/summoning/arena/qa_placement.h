@@ -24,13 +24,20 @@ inline constexpr std::array<float, 4> playerRotation{0.f, 0.f, 0.f, 1.f};
 inline constexpr std::array<float, 4> colossusRotation{0.f, 1.f, 0.f, 0.f};
 inline std::atomic<bool> independentArenaActive{false};
 
+inline bool isolatedProfile()
+{
+    const char *cards = std::getenv("PS2X_MEMCARD_DIR");
+    const char *states = std::getenv("PS2X_STATE_DIR");
+    return cards && *cards && states && *states &&
+           (std::getenv("PS2X_HIDDEN_WINDOW") || std::getenv("SOTC_QA_ARENA_TITLE_CHILD"));
+}
+
 inline bool independentArenaRequested()
 {
     static const bool enabled = std::getenv("SOTC_QA_BACIA_ARENA") &&
                                 std::getenv("SOTC_QA_BACIA_COLLISION") &&
                                 std::getenv("SOTC_QA_BACIA_MESH") &&
-                                std::getenv("PS2X_HIDDEN_WINDOW") &&
-                                std::getenv("PS2X_MEMCARD_DIR") && std::getenv("PS2X_STATE_DIR");
+                                isolatedProfile();
     return enabled;
 }
 }
