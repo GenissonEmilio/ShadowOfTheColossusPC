@@ -51,8 +51,9 @@ fixed actor markers.
 
 Gaius's layout marks the main floor and the raised central plate as part of
 his battle area. The collision packer assigns the plate the surface class
-checked by the native sword script. The original swing, bracelet and damage
-callbacks drive the fight.
+checked by the native sword script. Its wider floor leaves room to bait the
+attack and approach the blade away from the walls. The original swing,
+bracelet and damage callbacks drive the fight.
 
 Generate a variant in a separate output directory from the repository root.
 
@@ -79,6 +80,29 @@ control point with the impact filter. `SOTC_PRIVATE_GAIUS_NATIVE_REFERENCE=1`
 runs the original arena as a control. Start the live pad guide after
 the arena-ready marker and pass `--plate X Y Z` for the tested layout.
 
+For a repeatable section of the fight, run the hidden profile with
+`SOTC_QA_LIVE_CHECKPOINT=1`. Atomically replace its `live-checkpoint.txt`
+with a new increasing sequence number followed by `save` or `load` and a
+newline. Wait for the game's quick-state message after acceptance. Use
+`--bracelet-broken` to resume a guide from a state saved after the native
+bracelet break. When restoring across processes, check that the player,
+colossus and floor pointers on the `[bacia-arena] active=1` line match the
+recorded run before using the replay as collision evidence. Reapply R1
+immediately after loading a climbing checkpoint because the QA pad clears its
+previous command on rewind.
+
 A ray contact with the plate is only the first step in combat validation.
 Confirm the native bracelet callback, Wander's attachment to the blade,
 damage at the sigils and the native defeat marker before counting the fight.
+
+### Gaius checkpoint
+
+The Linux USA run confirmed the bracelet break, a native grip on blade part
+20, and the transition onto the arm with the same arena floor in the
+recorded and resumed runs. The latest private quick state was saved at VBlank
+14124 after native grip contact on upper-arm part 18 (face `0x1200000f`).
+Gaius had full health at this point. The recorded grip was nearly depleted, so
+the forearm and blade checkpoints remain useful for a fresh ascent.
+
+The head and abdomen sigils, victory transition, and fights against the other
+colossi remain pending.

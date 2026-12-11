@@ -12,6 +12,7 @@ if [[ -n ${SOTC_QA_BACIA_MESH:-} ]]; then
           arena/qa_placement.h -nt bacia-usa || arena/stage_resource_probe.h -nt bacia-usa ||
           arena/gaius_impact_trace.h -nt bacia-usa ||
           combat-work/gaius_blade_probe.h -nt bacia-usa || combat-work/temple_probe.h -nt bacia-usa ||
+          combat-work/live_pad.cpp -nt bacia-usa ||
           combat-relink.py -nt bacia-usa ||
           "$overrides/sotc_overrides.cpp" -nt bacia-usa || "$overrides/sotc_native.cpp" -nt bacia-usa ||
           "$runtime/main.cpp" -nt bacia-usa || "$runtime/lib/host_menu.cpp" -nt bacia-usa ||

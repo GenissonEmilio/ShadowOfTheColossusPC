@@ -11,7 +11,7 @@ from input_basis_read_only import _from_to, _inverse_rotate
 
 sample = re.compile(
     rb"\[combat-qa\] v=(\d+) wander=\(([^)]*)\)[^\n]*? hp=([\d.]+)[^\n]*\n"
-    rb"\[combat-pad\][^\n]*\n"
+    rb"\[combat-pad\][^\n]*? mode=(.*?) raw=[^\n]*\n"
     rb"\[combat-basis\][^\n]*r=\(([^)]*)\) u=\(([^)]*)\) n=\(([^)]*)\) "
     rb"q=\(([^)]*)\) parent=([0-9a-f]+) grip=([\d.]+) health=([\d.]+)[^\n]*\n"
     rb"\[temple-probe\] actor=([0-9a-f]+) pos=\(([^)]*)\)[^\n]*\n"
@@ -19,12 +19,17 @@ sample = re.compile(
 knight_pose = re.compile(rb"\[qa-knight-nodes\] v=(\d+)(?: elbow=\d+:\(([^)]*)\))?"
                          rb"(?: neck=\d+:\(([^)]*)\))?([^\n]*)")
 right_hand = re.compile(rb" hand=20:\(([^)]*)\)")
+right_shoulder = re.compile(rb" shoulder=17:\(([^)]*)\)")
+sigil_anchors = re.compile(rb" (head|abdomen)=\d+:\(([^)]*)\)")
 weak_spot = re.compile(rb" weak=(\d+):\(([^)]*)\)")
 blade_surface = re.compile(rb"\[qa-knight-blade\] v=(\d+) object=([0-9a-f]+) part=\d+ face=\d+ "
                            rb"attr=[0-9a-f]+ aim=\(([^)]*)\)")
 blade_axis = re.compile(rb"\[qa-knight-blade-axis\] v=(\d+) hilt=\(([^)]*)\) tip=\(([^)]*)\)")
 blade_contact = re.compile(rb"\[qa-knight-contact\] v=(\d+) owner=([0-9a-f]+) kind=(\d+) "
                            rb"face=([0-9a-f]+) attr=([0-9a-f]+)")
+blade_hang = "ぶら下がり".encode("euc_jp")
+fur_cling = "へばり".encode("euc_jp")
+one_hand = "片手ぶら下がり".encode("euc_jp")
 
 
 def numbers(raw):
@@ -34,12 +39,22 @@ def numbers(raw):
 def low_sword_point(player, hilt, tip):
     # Remain on the outer half of the blade, even when the tip passes below
     # the floor. Find a point close to Wander's jump and grip height.
-    dx, dy, dz = (end - start for start, end in zip(tip, hilt))
+    dx, dy, dz = (start - end for start, end in zip(hilt, tip))
     if not 8.0 <= math.hypot(dx, dy, dz) <= 22.0:
         return None
     offset = (player[1] + 0.7 - tip[1]) / dy if abs(dy) > 0.1 else 0.1
     fraction = max(0.06, min(0.55, offset))
     return tip[0] + fraction * dx, tip[1] + fraction * dy, tip[2] + fraction * dz
+
+
+def across_blade(player, hilt, tip):
+    dx, dz = tip[0] - hilt[0], tip[2] - hilt[2]
+    length = math.hypot(dx, dz)
+    if length < 1.0:
+        return hilt
+    along = ((player[0] - hilt[0]) * dx + (player[2] - hilt[2]) * dz) / (length * length)
+    along = max(0.15, min(0.93, along))
+    return hilt[0] + along * dx, hilt[1] + along * (tip[1] - hilt[1]), hilt[2] + along * dz
 
 
 def bait_across_plate(player, boss, plate):
@@ -51,6 +66,18 @@ def bait_across_plate(player, boss, plate):
     # Gaius is out of range, then back away along the line of the attack.
     offset = max(0.0, min(15.0, 23.0 - distance))
     return plate[0] + offset * dx / distance, player[1], plate[2] + offset * dz / distance
+
+
+def bait_on_dirt(player, boss, plate):
+    target = bait_across_plate(player, boss, plate)
+    dx, dz = target[0] - boss[0], target[2] - boss[2]
+    length = math.hypot(dx, dz)
+    if length < 1.0:
+        return target
+    nx, nz = -dz / length, dx / length
+    side = (player[0] - plate[0]) * nx + (player[2] - plate[2]) * nz
+    offset = math.copysign(9.0, side)
+    return target[0] + nx * offset, target[1], target[2] + nz * offset
 
 
 def steering(player, target, r, u, n, q, climbing=False):
@@ -78,16 +105,19 @@ def publish(path, duration, lx, ly, buttons):
     tmp.replace(path)
 
 
-def guide(profile, seconds, aim_at_arm, lock_camera, lure, aim_at_blade=False, plate=None):
+def guide(profile, seconds, aim_at_arm, lock_camera, lure, aim_at_blade=False, plate=None,
+          bracelet_broken=False, jump_hold=18):
     log, destination = profile / "game.log", profile / "live-pad.txt"
     deadline = time.monotonic() + seconds
-    previous = jump = climb_jump = 0
+    previous = jump = climb_jump = arm_jump = 0
     previous_boss = None
     heading = None
     gripped_at = charging = None
     last_release = 0
-    bracelet_broken = False
+    roll = 0
     previous_tip = None
+    leap_target = None
+    arm_part = 0
     while time.monotonic() < deadline:
         with log.open("rb") as stream:
             stream.seek(max(0, log.stat().st_size - 16000))
@@ -96,7 +126,7 @@ def guide(profile, seconds, aim_at_arm, lock_camera, lure, aim_at_blade=False, p
         matches = list(sample.finditer(tail))
         poses = {int(f): (elbow, neck, effects) for f, elbow, neck, effects in knight_pose.findall(tail)}
         if matches:
-            nframe, raw_player, hp, *data = matches[-1].groups()
+            nframe, raw_player, hp, player_mode, *data = matches[-1].groups()
             frame = int(nframe)
             if frame > previous:
                 previous = frame
@@ -124,6 +154,7 @@ def guide(profile, seconds, aim_at_arm, lock_camera, lure, aim_at_blade=False, p
                 aim = "body"
                 hand = right_hand.search(effects)
                 blade_candidates = []
+                sword = None
                 contact_owner = contact_kind = blade_part = 0
                 sword_danger = None
                 if aim_at_blade:
@@ -133,10 +164,11 @@ def guide(profile, seconds, aim_at_arm, lock_camera, lure, aim_at_blade=False, p
                     for blade_frame, raw_hilt, raw_tip in blade_axis.findall(tail):
                         if int(blade_frame) == frame:
                             hilt, tip = numbers(raw_hilt), numbers(raw_tip)
+                            sword = hilt, tip
                             waypoint = low_sword_point(player, hilt, tip)
                             if waypoint is not None:
                                 blade_candidates.append(("blade-axis", waypoint))
-                            if previous_tip and tip[1] < previous_tip[1] - 0.55:
+                            if previous_tip and tip[1] < previous_tip[1] - 0.95 and frame >= jump + 48:
                                 dx, dz = tip[0] - hilt[0], tip[2] - hilt[2]
                                 reach = math.hypot(dx, dz)
                                 if reach > 4.0:
@@ -166,18 +198,40 @@ def guide(profile, seconds, aim_at_arm, lock_camera, lure, aim_at_blade=False, p
                         aim, target = min(low_blade, key=lambda candidate:
                                           math.dist(player, candidate[1]) + (candidate[0] != "blade") * 0.5)
                     elif plate is not None:
-                        target, aim = bait_across_plate(player, boss_position, plate), "plate"
+                        if bracelet_broken:
+                            target, aim = bait_on_dirt(player, boss_position, plate), "dirt"
+                        else:
+                            target, aim = bait_across_plate(player, boss_position, plate), "plate"
                 if aim_at_arm and not aim_at_blade and elbow and math.dist(player, target) < 22.0:
                     pose = numbers(hand[1]) if hand else numbers(elbow)
                     if math.dist(pose, target) < 18.0 and (not lure or pose[1] <= player[1] + 4.0):
                         target, aim = pose, "hand" if hand else "elbow"
+                if not attached or blade_part == 20:
+                    arm_part = 0
+                elif blade_part:
+                    arm_part = blade_part if blade_part in (18, 19) else 0
                 if parent == boss and neck and math.dist(player, numbers(neck)) < 16.0:
                     target, aim = numbers(neck), "neck"
-                    nearby_spots = [(int(slot), numbers(xyz)) for slot, xyz in weak_spot.findall(effects)
-                                    if math.dist(numbers(xyz), target) < 8.0]
-                    if nearby_spots:
-                        slot, target = min(nearby_spots, key=lambda spot: math.dist(player, spot[1]))
-                        aim = f"weak{slot}"
+                    shoulder = right_shoulder.search(effects)
+                    if arm_part and elbow:
+                        if arm_part == 19 and math.dist(player, numbers(elbow)) > 2.5:
+                            target = numbers(elbow)
+                        elif shoulder:
+                            target = numbers(shoulder[1])
+                        else:
+                            target = tuple(a * 0.48 + b * 0.52 for a, b in zip(numbers(elbow), target))
+                        aim = "arm-to-shoulder"
+                    else:
+                        anchors = {name: numbers(xyz) for name, xyz in sigil_anchors.findall(effects)}
+                        if b"head" in anchors and math.dist(player, target) < 3.5:
+                            target, aim = anchors[b"head"], "head"
+                        sigil_targets = tuple(anchors.values()) or (target,)
+                        nearby_spots = [(int(slot), numbers(xyz)) for slot, xyz in weak_spot.findall(effects)
+                                        if any(math.dist(numbers(xyz), anchor) < 4.5
+                                               for anchor in sigil_targets)]
+                        if nearby_spots:
+                            slot, target = min(nearby_spots, key=lambda spot: math.dist(player, spot[1]))
+                            aim = f"weak{slot}"
                 distance = math.hypot(target[0] - player[0], target[2] - player[2])
                 buttons = 0x0400 if lock_camera else 0
                 try:
@@ -194,29 +248,63 @@ def guide(profile, seconds, aim_at_arm, lock_camera, lure, aim_at_blade=False, p
                             target, aim = numbers(elbow), "blade-to-elbow"
                         distance = math.hypot(target[0] - player[0], target[2] - player[2])
                         climb_to_elbow = aim == "blade-to-elbow" and target[1] > player[1] + 1.2
-                        lx, ly = steering(player, target, r, u, n, q, climbing=contact_kind == 4 or climb_to_elbow)
-                        if climb_to_elbow and distance < 3.0 and frame > climb_jump + 90:
-                            climb_jump = frame
-                            buttons |= 0x1000
-                    elif aim != "body" and distance < 3.0 and target[1] > player[1] + 1.2:
+                        if contact_kind == 2:
+                            # A landing on the sword gives the normal walk state.
+                            # Running along its length is faster than crouching with R1.
+                            buttons = 0x0400 if lock_camera else 0
+                            lx, ly = steering(player, target, r, u, n, q)
+                            if climb_to_elbow and distance < 5.0 and frame >= jump + 55:
+                                jump = frame
+                                leap_target = target
+                                buttons |= 0x1000
+                        elif blade_hang in player_mode and sword:
+                            target, aim = across_blade(player, *sword), "blade-pull-up"
+                            lx, ly = steering(player, target, r, u, n, q)
+                            if frame >= climb_jump + 70:
+                                climb_jump = frame
+                            if frame < climb_jump + 28:
+                                buttons |= 0x1000
+                                lx = ly = 0
+                        else:
+                            lx, ly = steering(player, target, r, u, n, q, climbing=True)
+                            if climb_to_elbow and distance < 3.0 and frame > climb_jump + 90:
+                                climb_jump = frame
+                                buttons |= 0x1000
+                    elif aim == "arm-to-shoulder" and one_hand in player_mode:
+                        # Wait for the second hand to reconnect during a shake.
+                        lx = ly = 0
+                    elif aim == "arm-to-shoulder":
                         lx, ly = steering(player, target, r, u, n, q, climbing=True)
-                        if frame > climb_jump + 90:
+                        if fur_cling in player_mode and target[1] > player[1] + 2.0 and frame >= arm_jump + 105:
+                            arm_jump = frame
+                        if frame < arm_jump + 48:
+                            buttons |= 0x1000
+                            lx = ly = 0
+                    elif aim != "body" and (fur_cling in player_mode or contact_kind in (3, 4)):
+                        lx, ly = steering(player, target, r, u, n, q, climbing=True)
+                        if distance < 3.0 and target[1] > player[1] + 1.5 and frame > climb_jump + 90:
                             climb_jump = frame
                             buttons |= 0x1000
+                    elif aim != "body" and contact_kind == 2:
+                        buttons = 0
+                        lx, ly = steering(player, target, r, u, n, q)
                     can_stab = aim.startswith("weak") and math.dist(player, target) < 2.0
                     if can_stab and charging is None and frame > last_release + 45 and frame - gripped_at >= 60:
                         charging = frame
                     if charging is not None:
                         lx = ly = 0
-                        if frame < charging + 90:
+                        age = frame - charging
+                        if age < 12 or 90 <= age < 104:
                             buttons = 0x8800
+                        elif age < 128:
+                            buttons = 0x0800
                         else:
                             charging = None
                             last_release = frame
                             buttons = 0x0800
                 else:
                     gripped_at = charging = None
-                    if aim == "plate" and (distance < 0.7 or abs(target[1] - player[1]) > 4.0):
+                    if aim in ("plate", "dirt") and (distance < 0.7 or abs(target[1] - player[1]) > 4.0):
                         lx = ly = 0
                     if lure and aim == "body":
                         if heading and distance > 0.2:
@@ -239,14 +327,22 @@ def guide(profile, seconds, aim_at_arm, lock_camera, lure, aim_at_blade=False, p
                         elif distance < 19.0:
                             lx = ly = 0
                     should_grip = aim.startswith("blade") if aim_at_blade else not lure or aim == "hand"
-                    grip_range = 3.4 if aim_at_blade else 5.5
-                    if aim_at_blade and jump and frame < jump + 42:
-                        buttons |= 0x1000 if frame < jump + 10 else 0x0800
-                    elif aim_at_blade and should_grip and distance < grip_range and grip > 0.1:
-                        if target[1] <= player[1] + 2.5 and frame >= jump + 55:
+                    if aim == "dodge" and frame >= roll + 75:
+                        roll = frame
+                    if roll and frame < roll + 14:
+                        buttons |= 0x1800
+                    elif aim_at_blade and leap_target is not None and frame < jump + 48:
+                        buttons |= 0x1000 if frame < jump + jump_hold else 0x0800
+                        lx, ly = steering(player, leap_target, r, u, n, q)
+                    elif aim_at_blade and should_grip and distance < 2.6 and grip > 0.1:
+                        if target[1] <= player[1] + 2.7 and frame >= jump + 55:
                             jump = frame
+                            dx, dz = target[0] - player[0], target[2] - player[2]
+                            length = max(0.1, distance)
+                            leap_target = (target[0] + dx / length, target[1], target[2] + dz / length)
                             buttons |= 0x1000
-                    elif not aim_at_blade and distance < grip_range and grip > 0.1 and should_grip:
+                            lx, ly = steering(player, leap_target, r, u, n, q)
+                    elif not aim_at_blade and distance < 5.5 and grip > 0.1 and should_grip:
                         buttons |= 0x0800
                         if aim_at_arm and distance < 0.8:
                             lx = ly = 0
@@ -273,10 +369,12 @@ if __name__ == "__main__":
                         help="lure the attack onto the impact plate, then approach the blade")
     parser.add_argument("--free-camera", action="store_true")
     parser.add_argument("--lure", action="store_true", help="stay at sword attack distance while waiting to approach")
+    parser.add_argument("--bracelet-broken", action="store_true", help="resume a checkpoint after the bracelet broke")
+    parser.add_argument("--jump-hold", type=int, choices=range(6, 31), default=18, metavar="6..30")
     args = parser.parse_args()
     if not args.profile.startswith("qa-card-") or Path(args.profile).name != args.profile:
         parser.error("expected a local QA profile name")
     if args.plate is not None and not all(math.isfinite(axis) for axis in args.plate):
         parser.error("expected finite impact plate coordinates")
     guide(root / "combat-runs" / args.profile, args.seconds, args.arm, not args.free_camera, args.lure,
-          args.blade or args.plate is not None, args.plate)
+          args.blade or args.plate is not None, args.plate, args.bracelet_broken, args.jump_hold)

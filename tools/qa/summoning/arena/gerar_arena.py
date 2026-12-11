@@ -171,8 +171,8 @@ if OPTIONS.colossus == 'gaius':
     sectors = 16
     radius = 5.2
     disk = [(0.0, 0.0, .22)] + [
-        (radius * math.cos(i * math.tau / sectors),
-         radius * math.sin(i * math.tau / sectors), .22)
+        (radius * math.cos(i * math.tau / sectors) / SX,
+         radius * math.sin(i * math.tau / sectors) / SY, .22)
         for i in range(sectors)
     ]
     faces = [(0, i + 1, (i + 1) % sectors + 1) for i in range(sectors)]

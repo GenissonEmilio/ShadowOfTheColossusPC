@@ -39,7 +39,7 @@ PROFILES = {
         "Raised hoof vulnerability, knockdown and recovery.",
         (Feature("Left flank shelter", -22, 1, 5, 13, 2),
          Feature("Right flank shelter", 22, 1, 5, 13, 2))),
-    "gaius": ArenaProfile(3, (1, 1), (-6, -16), (5, 14),
+    "gaius": ArenaProfile(3, (1.5, 1.5), (-6, -16), (5, 14),
         "Sword impact surface, wrist armor break, sword grip and sigils."),
     "phaedra": ArenaProfile(4, (1.25, 1.25), (-7, -18), (6, 17),
         "Traversable concealed routes, linked entrances and head-lowering search behavior.",

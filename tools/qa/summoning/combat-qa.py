@@ -1,12 +1,31 @@
 from pathlib import Path
 import os
+import re
 import subprocess
 import shutil
 import sys
 
+
+def checkpoint_startup(script):
+    buttons = {"START": 0x0008, "DOWN": 0x0040, "CROSS": 0x4000}
+    intervals = []
+    for entry in script.split(";"):
+        match = re.fullmatch(r"([0-9]{1,9})v:([A-Z]+):([0-9]{1,9})v", entry)
+        if not match or match[2] not in buttons or int(match[3]) == 0:
+            raise SystemExit(f"Unsupported QA checkpoint startup entry {entry!r}; "
+                             "expected <vblank>v:<START|DOWN|CROSS>:<duration>v")
+        start, duration = int(match[1]), int(match[3])
+        intervals.append(f"{start} {start + duration} {buttons[match[2]]}")
+    return "\n".join(intervals)
+
+
 qa = Path(__file__).resolve().parent / "combat-runs"
 qa.mkdir(exist_ok=True)
-profile = qa / sys.argv[1]
+name = sys.argv[1]
+checkpoint = os.environ.get("SOTC_QA_LIVE_CHECKPOINT") == "1" and bool(os.environ.get("SOTC_QA_LIVE"))
+if checkpoint and (Path(name).name != name or name in ("", ".", "..")):
+    raise SystemExit("QA checkpoints need a new profile under combat-runs")
+profile = qa / name
 profile.mkdir(mode=0o700)
 kit = Path(os.environ.get("SOTC_QA_COMPILER", qa.parent / "combat-kit/ShadowOfTheColossusPC/compiler")).resolve()
 boot = Path(os.environ["SOTC_QA_BOOT"]).expanduser().resolve()
@@ -218,6 +237,10 @@ if sys.argv[1].startswith(("qa-card-early-pool-doorway", "qa-card-campaign-recor
         env.pop("SOTC_PRIVATE_SPARE_HEAP", None)
 if os.environ.get("SOTC_QA_LIVE"):
     env["SOTC_QA_LIVE_PAD"] = str(profile / "live-pad.txt")
+    if checkpoint:
+        env["SOTC_QA_STARTUP_PAD"] = checkpoint_startup(env.pop("PS2X_INPUT_SCRIPT"))
+        (profile / "savestates").mkdir(mode=0o700)
+        env["SOTC_QA_LIVE_CHECKPOINT"] = "1"
     env["PS2X_EXIT_AT_FRAME"] = "0"
     env["SOTC_BENCHMARK_STOP_VBLANK"] = os.environ.get("SOTC_QA_STOP_VBLANK", "18000")
     env["PS2X_SNAPSHOT_FRAMES"] = "180"

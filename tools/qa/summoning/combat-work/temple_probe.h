@@ -832,13 +832,17 @@ void reportKnightNodes(const uint8_t *ram, uint32_t actor, uint64_t frame)
         if (std::isfinite(pos[0]) && std::isfinite(pos[1]) && std::isfinite(pos[2]))
             std::fprintf(stderr, " %s=%u:(%.2f,%.2f,%.2f)", focus.first, node, pos[0], pos[1], pos[2]);
     }
-    constexpr unsigned rightHand = 20u;
-    if (inRam(matrices, (rightHand + 1u) * 64u))
+    for (const auto &focus : std::array{
+             std::pair{"hand", 20u}, std::pair{"shoulder", 17u},
+             std::pair{"head", 12u}, std::pair{"abdomen", 9u}})
     {
-        std::array<float, 3> hand{};
-        std::memcpy(hand.data(), ram + matrices + rightHand * 64u + 48u, sizeof(hand));
-        if (std::isfinite(hand[0]) && std::isfinite(hand[1]) && std::isfinite(hand[2]))
-            std::fprintf(stderr, " hand=%u:(%.2f,%.2f,%.2f)", rightHand, hand[0], hand[1], hand[2]);
+        const auto [name, node] = focus;
+        if (!inRam(matrices, (node + 1u) * 64u))
+            continue;
+        std::array<float, 3> pos{};
+        std::memcpy(pos.data(), ram + matrices + node * 64u + 48u, sizeof(pos));
+        if (std::isfinite(pos[0]) && std::isfinite(pos[1]) && std::isfinite(pos[2]))
+            std::fprintf(stderr, " %s=%u:(%.2f,%.2f,%.2f)", name, node, pos[0], pos[1], pos[2]);
     }
     for (uint32_t slot = 0; slot < 8u; ++slot)
     {
@@ -860,8 +864,12 @@ void reportCombat(const uint8_t *ram, uint64_t frame)
     using namespace sotc_free_roam;
     static const bool enabled = std::getenv("SOTC_PRIVATE_COMBAT_TELEMETRY");
     static uint64_t next = 0;
+    static uint64_t previousFrame = 0;
     static const bool campaignRecording = std::getenv("SOTC_PRIVATE_CAMPAIGN_RECORDING");
     static const bool nativeField = std::getenv("SOTC_PRIVATE_BACIA_NATIVE_FIELD");
+    if (frame < previousFrame)
+        next = 0;
+    previousFrame = frame;
     if (!enabled || (!stageRow && !campaignRecording && !nativeField) || frame < next || frame < 2150u)
         return;
     const uint32_t player = actualPlayer(ram);
