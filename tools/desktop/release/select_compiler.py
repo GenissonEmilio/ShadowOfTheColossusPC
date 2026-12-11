@@ -16,7 +16,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import runtime_refresh as native
 from compiler_recipe import RECIPE_BASE_COMMIT, RECIPE_BASE_SHA256, RECIPE_BASE_TAG, RECIPE_VERSION, VERSION
-from stage_source import IGNORED_NAMES, SOURCE_DIRS, SOURCE_FILES
+from stage_source import IGNORED_NAMES, SOURCE_DIRS, SOURCE_FILES, SUMMONING_QA
 from updates import MAX_METADATA, NAME, REPOSITORY, download, https_context, release_package, release_version
 
 TAG = re.compile(r"v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}")
@@ -35,13 +35,17 @@ WINDOWS_RUNTIME_SOURCES = {
 
 
 def launcher_only_path(path, system):
+    if path.startswith(f"{SUMMONING_QA}/"):
+        return True
     if path.startswith("tools/desktop/"):
         # The pipeline controls game recompilation and consumes these disc helpers.
         return path not in {PIPELINE, "tools/desktop/import_disc.py",
                             "tools/desktop/compile_inputs.py"}
     if path.startswith(("tests/", "docs/", ".github/workflows/")):
         return True
-    if path in {"README.md", ".recomp.json", "recomplauncher.json", "tools/linux/reuse_compiler.py"}:
+    if path in {"README.md", ".recomp.json", "recomplauncher.json",
+                "tools/linux/reuse_compiler.py", "tools/linux/test_launcher_motion.py",
+                "tools/linux/test_sotc_achievements.sh"}:
         return True
     if system == "linux-x86_64" and path.startswith("tools/windows/"):
         return True
@@ -103,7 +107,8 @@ def corresponding_source_changes(prior, system):
             if launcher_only_path(folder + "/", system):
                 continue
             for directory, subdirs, filenames in os.walk(root / folder):
-                subdirs[:] = [name for name in subdirs if name not in IGNORED_NAMES]
+                subdirs[:] = [name for name in subdirs if name not in IGNORED_NAMES
+                              and (Path(directory) / name).relative_to(root).as_posix() != SUMMONING_QA]
                 for name in filenames:
                     path = (Path(directory) / name).relative_to(root).as_posix()
                     if name not in IGNORED_NAMES and not name.endswith(".pyc") and not launcher_only_path(path, system):
@@ -116,8 +121,10 @@ def corresponding_source_changes(prior, system):
 def validate_native_checkout(system, prior_source):
     if (native.ROOT / ".git").exists():
         inputs = changed_inputs(native.BASE_COMMIT, system, working_tree=True)
-    else:
+    elif prior_source is not None and prior_source.is_dir():
         inputs = corresponding_source_changes(prior_source, system)
+    else:
+        raise ValueError("Provide the prior kit's corresponding source for a Git-free checkout")
     if not native.supports_refresh(inputs):
         raise ValueError(f"Compiler checkout is outside the {native.BASE_TAG} refresh: " + ", ".join(inputs))
 

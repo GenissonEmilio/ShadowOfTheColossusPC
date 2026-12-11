@@ -2,9 +2,12 @@
 
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
+import shutil
 import stat
+import subprocess
 
 
 INCLUDE_ROOTS = (
@@ -22,6 +25,16 @@ TOOLCHAIN_HEADERS = (
 )
 COMPILE_DRIVERS = {"g++", "clang++", "as", "g++.exe", "clang++.exe", "as.exe"}
 GUEST_HEADER_LAYOUT = "quoted-local-v1"
+COLOSSUS_SUMMONING_PROTOCOL = 1
+
+
+def verify_summoning_base(archive, nm="nm"):
+    if isinstance(nm, Path) and not nm.is_file():
+        nm = shutil.which("llvm-nm") or nm
+    symbols = subprocess.check_output([str(nm), "-C", "--defined-only", str(archive)])
+    with archive.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as binary:
+        if b"sotc_free_roam::selectBoss(" not in symbols or binary.find(b"[free roam] session ready\n") == -1:
+            raise ValueError(f"Host archive is missing the Invocation protocol: {archive.name}")
 
 # Exact kit digests after host MPEG/CD stub refreshes in v1.2.30 and v1.2.31.
 # Neither generated units nor their headers include these stubs, and only

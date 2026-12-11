@@ -17,7 +17,7 @@ class LinkerPackageTests(unittest.TestCase):
     def test_linker_bytes_and_version_change_only_the_full_kit_id(self):
         with tempfile.TemporaryDirectory() as temporary:
             compiler = Path(temporary) / "compiler"
-            link_input = "lib/base.a"
+            link_input = package.native.BASE_LIBRARIES[package.PLATFORM]
             paths = (
                 package.LLD_EXECUTABLE, "bin/ps2_recomp.exe", "toolchain/bin/clang++.exe",
                 "lib/utf8.o", link_input, "source/tools/desktop/pipeline.py",
@@ -35,8 +35,20 @@ class LinkerPackageTests(unittest.TestCase):
                 package.write_compiler_manifest(compiler, [link_input])
                 return json.loads((compiler / "manifest.json").read_text(encoding="utf-8"))
 
-            with patch.object(package, "run", return_value="lld version 1") as pacman:
+            with (patch.object(package, "run", return_value="lld version 1") as pacman,
+                  patch("compile_inputs.subprocess.check_output") as nm):
+                nm.return_value = b"sotc_free_roam::selectBoss(unsigned char*)"
+                with self.assertRaisesRegex(ValueError, "missing the Invocation protocol"):
+                    manifest()
+                self.assertFalse((compiler / "manifest.json").exists())
+                (compiler / link_input).write_bytes(b"test archive [free roam] session ready\n")
+                nm.return_value = b"unrelated symbols"
+                with self.assertRaisesRegex(ValueError, "missing the Invocation protocol"):
+                    manifest()
+                self.assertFalse((compiler / "manifest.json").exists())
+                nm.return_value = b"sotc_free_roam::selectBoss(unsigned char*)"
                 first = manifest()
+                self.assertEqual(first["colossus_summoning"], 1)
                 self.assertIn(package.UCRT_PACKAGE + "lld", pacman.call_args.args)
                 self.assertNotIn("lld", package.COMPILER_PACKAGES)
                 linker = compiler / package.LLD_EXECUTABLE

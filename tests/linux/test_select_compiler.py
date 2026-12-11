@@ -171,6 +171,10 @@ class StableCompilerTests(unittest.TestCase):
                     paths.append("PS2Recomp/ps2xIOP/src/emulator/unrelated.cpp")
                     self.assertIsNone(selector.select(platform, archive))
                     paths.pop()
+                    missing = "game/overrides/sotc_free_roam.h"
+                    paths.remove(missing)
+                    self.assertIsNone(selector.select(platform, archive))
+                    paths.append(missing)
                     download.assert_not_called()
                     result = selector.select(platform, archive)
                     self.assertEqual(result["COMPILER_REFRESH_NATIVE"], "true")
@@ -215,11 +219,15 @@ class StableCompilerTests(unittest.TestCase):
                 self.assertEqual(library.read_bytes(), b"new runtime")
                 self.assertEqual(generator.read_bytes(), b"original generator")
 
-    def test_reports_refresh_replaces_only_changed_host_artifacts(self):
+    def test_refresh_replaces_only_changed_host_artifacts(self):
         native = selector.native
         for platform in (LINUX, WINDOWS):
-            for refresh_base, refresh_iop, refresh_input in ((False, True, False), (True, False, True), (True, True, False)):
-                with self.subTest(platform=platform, base=refresh_base, iop=refresh_iop, input=refresh_input), \
+            cases = ((False, True, False, False), (True, False, False, True), (True, True, False, False),
+                     (False, False, True, False), (True, True, True, True))
+            for refresh_textures, refresh_iop, summoning, refresh_input in cases:
+                refresh_base = refresh_textures or summoning
+                with self.subTest(platform=platform, base=refresh_base, iop=refresh_iop,
+                                  summoning=summoning, input=refresh_input), \
                         tempfile.TemporaryDirectory() as folder:
                     kit = Path(folder) / "kit"
                     build = Path(folder) / "build"
@@ -249,10 +257,12 @@ class StableCompilerTests(unittest.TestCase):
                     metadata = kit / "manifest.json"
                     metadata.write_text(json.dumps(manifest))
                     changed = set(native.SOURCES)
-                    if refresh_base:
+                    if refresh_textures:
                         changed.add("game/overrides/sotc_texture_mods.h")
                     if refresh_iop:
                         changed.update(native.IOP_SOURCES)
+                    if summoning:
+                        changed.update(native.SUMMONING_SOURCES)
 
                     if refresh_input:
                         changed.update(native.INPUT_SOURCES)
@@ -268,6 +278,7 @@ class StableCompilerTests(unittest.TestCase):
                     with (patch.object(native, "production_runtime", return_value=runtime),
                           patch.object(native, "changed_host_sources", return_value=changed),
                           patch.object(native, "build_base", side_effect=linux_build) as build_base,
+                          patch.object(native, "verify_summoning_base") as verify_base,
                           patch.object(native, "build_input_tool", side_effect=linux_input) as build_input_tool,
                           patch.object(native, "raw_guest_compile_inputs",
                                        return_value=native.BASE_RAW_GUEST_INPUTS[platform]),
@@ -277,18 +288,24 @@ class StableCompilerTests(unittest.TestCase):
                         for archive in archives:
                             self.assertEqual((kit / archive).read_bytes(), b"old archive")
                         self.assertEqual(json.loads(metadata.read_bytes()), manifest)
-                        self.assertFalse((kit / "source/game/overrides/sotc_texture_mods.h").exists())
+                        for source in changed - native.SOURCES:
+                            self.assertFalse((kit / "source" / source).exists())
                         self.assertEqual((kit / "bin" / input_tool).read_bytes(), b"old input tool")
                         guest.return_value = "verified"
                         native.refresh_runtime(kit, build, platform)
 
                     self.assertEqual(build_base.call_count, 2 if refresh_base and platform == LINUX else 0)
+                    self.assertEqual(verify_base.call_count, 2 if summoning else 0)
                     self.assertEqual(build_input_tool.call_count, 2 if refresh_input and platform == LINUX else 0)
                     self.assertEqual((kit / "bin" / input_tool).read_bytes(),
                                      b"current input tool" if refresh_input else b"old input tool")
                     refreshed = json.loads(metadata.read_bytes())
                     self.assertNotEqual(refreshed["build_id"], manifest["build_id"])
                     self.assertNotIn("compatible_build_ids", refreshed)
+                    if summoning:
+                        self.assertEqual(refreshed["colossus_summoning"], native.COLOSSUS_SUMMONING_PROTOCOL)
+                    else:
+                        self.assertNotIn("colossus_summoning", refreshed)
                     for field in ("link_inputs", "guest_compile_inputs", "guest_generator"):
                         self.assertEqual(refreshed[field], manifest[field])
                     self.assertEqual((kit / base).read_bytes(), b"current base" if refresh_base else b"old archive")
@@ -297,6 +314,20 @@ class StableCompilerTests(unittest.TestCase):
                     for source in changed - native.SOURCES:
                         data = (kit / "source" / source).read_bytes()
                         self.assertEqual(data, (native.ROOT / source).read_bytes())
+
+    def test_invocation_base_requires_the_native_override_protocol(self):
+        native = selector.native
+        with tempfile.TemporaryDirectory() as folder, patch.object(native.subprocess, "check_output") as symbols:
+            archive = Path(folder) / "libbase.a"
+            archive.write_bytes(b"ordinary override")
+            symbols.return_value = b"ordinary override"
+            with self.assertRaisesRegex(ValueError, "missing the Invocation protocol"):
+                native.verify_summoning_base(archive)
+            symbols.return_value = b"00000000 W sotc_free_roam::selectBoss(unsigned char*, R5900Context*, PS2Runtime*)"
+            with self.assertRaisesRegex(ValueError, "missing the Invocation protocol"):
+                native.verify_summoning_base(archive)
+            archive.write_bytes(b"ordinary override [free roam] session ready\n")
+            native.verify_summoning_base(archive)
 
     def test_host_source_detection_ignores_checkout_line_endings(self):
         native = selector.native
@@ -407,12 +438,13 @@ class StableCompilerTests(unittest.TestCase):
 
     def test_refresh_checkout_rejects_uncommitted_compiler_inputs(self):
         native = selector.native
-        approved = "\0".join(native.HOST_SOURCES)
-        with patch.object(selector, "git", side_effect=[approved, ""]):
+        approved = "\0".join([*native.HOST_SOURCES, "tools/qa/summoning/arena/native_floor.h"])
+        with patch.object(selector, "git", side_effect=[approved, "tools/qa/summoning/probe.py\0"]):
             selector.validate_native_checkout(LINUX, None)
-        with (patch.object(selector, "git", side_effect=[approved, "game/overrides/other.h\0"]),
-              self.assertRaisesRegex(ValueError, f"outside the {native.BASE_TAG} refresh")):
-            selector.validate_native_checkout(LINUX, None)
+        for unrelated in ("tools/qa/summoning_support/build.cpp", "game/overrides/other.h"):
+            with (patch.object(selector, "git", side_effect=[approved, unrelated + "\0"]),
+                  self.assertRaisesRegex(ValueError, f"outside the {native.BASE_TAG} refresh")):
+                selector.validate_native_checkout(LINUX, None)
 
     def test_windows_working_tree_ignores_crlf_from_a_different_git(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -441,7 +473,9 @@ class StableCompilerTests(unittest.TestCase):
         native = selector.native
         with tempfile.TemporaryDirectory() as folder:
             root, prior = (Path(folder) / name for name in ("export", "prior"))
-            for relative in native.SOURCES | native.IOP_SOURCES:
+            for relative in native.SOURCES | native.IOP_SOURCES | native.SUMMONING_SOURCES | {
+                "tools/qa/summoning/probe.py"
+            }:
                 path = root / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"current source")

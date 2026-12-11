@@ -28,7 +28,8 @@ sys.path[:0] = [str(ROOT / "tools" / part) for part in ("desktop", "desktop/rele
 from compiler_manifest import enable_utf8
 from compiler_recipe import refresh_recipe
 import runtime_refresh as native
-from compile_inputs import guest_compile_inputs, guest_generator_metadata
+from compile_inputs import (COLOSSUS_SUMMONING_PROTOCOL, guest_compile_inputs, guest_generator_metadata,
+                            verify_summoning_base)
 from model import VERSION
 from select_compiler import validate_native_checkout
 from stage_source import stage_source
@@ -342,10 +343,15 @@ def stage_compiler(build, prefix, root):
                   for line in packages if line.startswith(UCRT_PACKAGE)) + "\n",
         encoding="utf-8",
     )
-    write_compiler_manifest(compiler, link_inputs)
+    write_compiler_manifest(compiler, link_inputs, nm=prefix / "bin/nm.exe")
 
 
-def write_compiler_manifest(compiler, link_inputs):
+def write_compiler_manifest(compiler, link_inputs, *, nm="nm"):
+    capabilities = {}
+    base = native.BASE_LIBRARIES[PLATFORM]
+    if base in link_inputs:
+        verify_summoning_base(compiler / base, nm)
+        capabilities["colossus_summoning"] = COLOSSUS_SUMMONING_PROTOCOL
     # Launcher/python/GTK updates need not invalidate the recompiled game.
     kit_packages = (*COMPILER_PACKAGES, "clang", "clang-libs", "llvm-libs", "lld", "ffmpeg")
     versions = run("pacman", "-Q", *(UCRT_PACKAGE + name for name in kit_packages))
@@ -366,6 +372,7 @@ def write_compiler_manifest(compiler, link_inputs):
         "guest_compile_inputs": compile_inputs,
         "guest_generator": guest_generator_metadata(compiler / "bin/ps2_recomp.exe"),
         "guest_linker": {"driver": "clang-lld", "sha256": linker_digest},
+        **capabilities,
     }) + "\n", encoding="utf-8")
 
 

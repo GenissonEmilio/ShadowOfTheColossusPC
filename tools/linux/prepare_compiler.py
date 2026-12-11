@@ -6,13 +6,14 @@ import re
 import shutil
 import subprocess
 import sys
-from build_base import build_base
 from build_input_tool import build_input_tool
 from compiler_key import compiler_key
+from build_base import build_base
 from stage_source import stage_source
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'desktop'))
-from compile_inputs import guest_compile_inputs, guest_generator_metadata
+from compile_inputs import (COLOSSUS_SUMMONING_PROTOCOL, guest_compile_inputs, guest_generator_metadata,
+                            verify_summoning_base)
 
 ROOT=Path(__file__).resolve().parents[2]
 BUILD=ROOT / 'build/cmake'
@@ -70,6 +71,7 @@ subprocess.run(['g++','-std=c++20','-O2','-static-libstdc++','-static-libgcc',
 build_input_tool(ROOT, BUILD, OUT / 'bin/sotc-input-tool')
 
 build_base(ROOT, BUILD, OUT / 'lib/libbase.a')
+verify_summoning_base(OUT / 'lib/libbase.a')
 link_inputs=['lib/libbase.a']
 for pattern in ('libps2_runtime.a','libps2_iop.a','libraylib.a'):
     found=list(BUILD.rglob(pattern))
@@ -121,5 +123,6 @@ for doc in Path('/usr/share/doc').iterdir():
     'guest_compile_inputs': guest_compile_inputs(OUT),
     'guest_generator': guest_generator_metadata(OUT / 'bin/ps2_recomp'),
     'pal_vu1_aot': 1,
+    'colossus_summoning': COLOSSUS_SUMMONING_PROTOCOL,
 }, indent=2)+'\n')
 print('Compiler staged:',OUT,flush=True)

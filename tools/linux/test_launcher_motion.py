@@ -43,6 +43,12 @@ def allocation(widget):
     return rectangle.x, rectangle.y, rectangle.width, rectangle.height
 
 
+def application_windows():
+    # GTK registers the save profile combo box's internal popup as a toplevel.
+    return {window for window in Gtk.Window.list_toplevels()
+            if window.get_window_type() == Gtk.WindowType.TOPLEVEL}
+
+
 def settled_allocation(widget):
     frames = []
 
@@ -242,19 +248,35 @@ def probe(out):
         assert key(window, Gdk.KEY_Escape)
         assert not app.more_popup.get_mapped() and window.get_focus() == app.more_button
         click(window, app.more_button)
-        toplevels = set(Gtk.Window.list_toplevels())
+        toplevels = application_windows()
         launcher_size = window.get_size()
         more = app.more_options
+        panel = app.build_saves_panel(window)
+        assert not any(isinstance(child, Gtk.ComboBoxText) for child in panel.get_children())
+        app.library.save_profile_directory(3).mkdir(parents=True)
         controller_focus.grab(more.saves_button)
         settled_allocation(more.saves_button)
         click(window, more.saves_button)
         assert more.saves_panel.is_ancestor(more.page)
         settled_allocation(more.saves_panel)
         assert app.more_open and app.more_popup.get_mapped()
-        assert set(Gtk.Window.list_toplevels()) == toplevels, 'My saves opened a separate window'
+        assert application_windows() == toplevels, 'My saves opened a separate window'
         assert window.get_size() == launcher_size, 'My saves changed the launcher size'
         assert window.get_focus() == more.back_button
         assert not app.content_root.is_sensitive()
+        save_controls = more.saves_panel.get_children()
+        profiles = next(widget for widget in save_controls if isinstance(widget, Gtk.ComboBoxText))
+        assert profiles.get_active_id() == "0" and len(profiles.get_model()) == 2
+        assert profiles.set_active_id("3"), "An existing preview profile must stay selectable"
+        folders = [widget for widget in save_controls if isinstance(widget, Gtk.Button)]
+        opened_paths = []
+        original_open_path = app.open_desktop_path
+        app.open_desktop_path = opened_paths.append
+        try:
+            folders[0].clicked()
+        finally:
+            app.open_desktop_path = original_open_path
+        assert opened_paths == [data / 'player/free-roam/3/savestates']
         assert key(window, Gdk.KEY_Escape)
         assert app.more_open and more.views.get_visible_child() == more.actions
         assert window.get_focus() == more.saves_button
@@ -347,6 +369,9 @@ def probe(out):
         assert not app.library.config.exists(), 'Preferences changed disc/progress state'
         (out / 'adaptive-preferences.json').write_text(json.dumps({'mouse_confirm': True, 'modes': 4,
              'health_and_grip_persisted': True, 'environment_verified': True}))
+
+        assert "summoning" not in app.nav
+        assert app.stack.get_child_by_name("summoning") is None
     finally:
         app.gamepad.suspend()
         app.window.destroy()

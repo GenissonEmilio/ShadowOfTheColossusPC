@@ -24,7 +24,7 @@ import os
 import subprocess
 import threading
 
-from model import Library, SAVE_STATES_AVAILABLE, VERSION, assets_directory, atomic_json, data_directory, program_directory
+from model import COLOSSI, Library, SAVE_STATES_AVAILABLE, VERSION, assets_directory, atomic_json, data_directory, program_directory
 from graphics import (GRAPHICS_PROFILES, LEGACY_PROFILES, MENU_LANGUAGES, VULKAN_FALLBACK,
                       WINDOW_RESOLUTIONS, GameGraphics, Graphics)
 from gamepad import Gamepad
@@ -77,7 +77,8 @@ def style(widget, *names):
 
 PAGES = (
     ("home", "Início", "⌂"), ("graphics", "Gráficos", "▥"), ("textures", "Texturas", "▧"),
-    ("controls", "Controles", "⌘"), ("achievements", "Conquistas", "✦"),
+    ("controls", "Controles", "⌘"),
+    ("achievements", "Conquistas", "✦"),
     ("settings", "Configurações", "⚙"),
     ("about", "Sobre o port", "i"),
 )
@@ -229,7 +230,8 @@ class Launcher:
         self.achievements = AchievementsPage(self.library, self.preferences["language"])
         pages = {
             "home": Gtk.Box(), "graphics": self.graphics_page(), "textures": self.textures_page(),
-            "controls": self.controls(), "achievements": self.achievements,
+            "controls": self.controls(),
+            "achievements": self.achievements,
             "settings": self.settings_page(), "about": style(self.about(), "about-page"),
         }
         for name, page in pages.items():
@@ -1885,7 +1887,7 @@ class Launcher:
             elif self.args.screenshot: GLib.timeout_add(500,self.capture_and_exit)
         return False
 
-    def play(self,*_):
+    def play(self, *_):
         if self.busy or self.process or self.controller_process: return False
         self.gamepad.suspend()
         self.busy=True; self.play_button.set_sensitive(False); self.choose_button.set_sensitive(False)
@@ -1897,14 +1899,15 @@ class Launcher:
         self.display_panel.set_sensitive(False); self.video_panel.set_sensitive(False)
         def worker():
             try:
-                process=self.library.launch(self.args.test_game,lambda event: GLib.idle_add(self.update_prepare_progress, event))
-                GLib.idle_add(self.game_started,process,None)
+                process = self.library.launch(self.args.test_game,
+                                              lambda event: GLib.idle_add(self.update_prepare_progress, event))
+                GLib.idle_add(self.game_started, process, None)
             except Exception as exc:
-                GLib.idle_add(self.game_started,None,str(exc))
+                GLib.idle_add(self.game_started, None, str(exc))
         threading.Thread(target=worker,daemon=False).start()
         return False
 
-    def game_started(self,process,error):
+    def game_started(self, process, error):
         self.busy=False; self.progress.hide()
         self.prepare_detail.hide()
         if self.closing and (not self.library.appimage or process is None):
@@ -1912,11 +1915,13 @@ class Launcher:
         if error:
             self.failed=True; self.choose_button.set_sensitive(True); self.play_button.set_sensitive(True)
             self.display_panel.set_sensitive(True); self.video_panel.set_sensitive(True)
-            self.update_status(tr("Não foi possível abrir o jogo."),True); self.error(tr("O jogo não abriu"),error)
+            self.update_status(tr("Não foi possível abrir o jogo."), True)
+            self.error(tr("O jogo não abriu"), error)
         else:
-            self.process=process; self.play_button.set_label(tr("Em jogo…"))
+            self.process = process
             self.game_graphics = GameGraphics()
             self.feedback.close()
+            self.play_button.set_label(tr("Em jogo…"))
             self.update_status(tr("●  Jogo em execução"))
             GLib.timeout_add(300,self.watch_game)
         self.refresh_prepare_controls()
@@ -1939,7 +1944,7 @@ class Launcher:
         if code:
             self.failed=True
             self.update_status(tr("O jogo encerrou com um erro."),True)
-            self.error(tr("O jogo foi encerrado"), tr("Código de saída {code}.\n\nDetalhes em {path}").format(code=code, path=self.library.directory / "last-game.log"))
+            self.error(tr("O jogo foi encerrado"), tr("Código de saída {code}.\n\nDetalhes em {path}").format(code=code, path=self.library.game_log))
         elif self.args.test_game:
             directory = self.library.directory / "game-test"
             captures = sorted(directory.glob("frame_*.png"))
@@ -1993,25 +1998,50 @@ class Launcher:
         panel.pack_start(label(tr("Leve sua aventura para outro PC"), "section-title"), False, False, 0)
         panel.pack_start(label(tr("Importe seu cartão ou exporte uma cópia para usar em outro computador.\n"
                                "Depois, escolha Carregar jogo no menu do próprio jogo."), "muted", wrap=True), False, False, 0)
+        profile = style(Gtk.ComboBoxText(), "graphics-select")
+        profile.get_accessible().set_name(tr("Perfil dos saves"))
+        profile.append("0", tr("Campanha"))
+        for boss, name in enumerate(COLOSSI, 1):
+            if self.library.save_profile_directory(boss).is_dir():
+                profile.append(str(boss), tr("Invocação · {colossus}").format(colossus=name))
+        profile.set_active(0)
+        if len(profile.get_model()) > 1:
+            panel.pack_start(profile, False, False, 0)
         location = label(str(cards.directory), "muted", wrap=True)
         location.set_selectable(True)
         panel.pack_start(location, False, False, 0)
-        if SAVE_STATES_AVAILABLE and not self.library.is_pal:
-            panel.pack_start(label(tr("Estados rápidos: F5 salva e F8 carrega durante o jogo.\n"
-                                   "No menu F1 → Estados, escolha o slot rápido ou um dos cinco slots manuais.\n"
-                                   "Os estados salvos continuam compatíveis após atualizações do aplicativo para a mesma edição do jogo. Continue salvando também nos altares."), "muted", wrap=True), False, False, 0)
-            states_folder = Gtk.Button(label=tr("Abrir pasta dos estados ↗"))
-            def open_states_folder(*_):
-                try:
-                    destination = self.library.player_directory / "savestates"
-                    destination.mkdir(parents=True, exist_ok=True)
-                    self.open_desktop_path(destination)
-                except OSError as exc:
-                    self.error(tr("Não foi possível abrir a pasta"), str(exc))
-            states_folder.connect("clicked", open_states_folder)
-            panel.pack_start(states_folder, False, False, 0)
-        status = label(tr("Cartão 1 disponível.") if cards.card.is_file() else tr("Nenhum cartão salvo neste computador."), wrap=True)
+        states_info = label(tr("Estados rápidos: F5 salva e F8 carrega durante o jogo.\n"
+                               "No menu F1 → Estados, escolha o slot rápido ou um dos cinco slots manuais.\n"
+                               "Os estados salvos continuam compatíveis após atualizações do aplicativo para a mesma edição do jogo. Continue salvando também nos altares."), "muted", wrap=True)
+        states_folder = Gtk.Button(label=tr("Abrir pasta dos estados ↗"))
+
+        def open_states_folder(*_):
+            try:
+                cards.states_directory.mkdir(parents=True, exist_ok=True)
+                self.open_desktop_path(cards.states_directory)
+            except OSError as exc:
+                self.error(tr("Não foi possível abrir a pasta"), str(exc))
+
+        states_folder.connect("clicked", open_states_folder)
+        panel.pack_start(states_info, False, False, 0)
+        panel.pack_start(states_folder, False, False, 0)
+        status = label("", wrap=True)
         panel.pack_start(status, False, False, 0)
+
+        def show_profile(*_):
+            nonlocal cards
+            boss = int(profile.get_active_id()) or None
+            cards = SaveCards(self.library, roam_boss=boss)
+            location.set_text(str(cards.directory))
+            status.set_text(tr("Cartão 1 disponível.") if cards.card.is_file()
+                            else tr("Nenhum cartão salvo neste computador."))
+            show_states = SAVE_STATES_AVAILABLE and (boss is not None or not self.library.is_pal)
+            for widget in (states_info, states_folder):
+                widget.set_no_show_all(not show_states)
+                widget.set_visible(show_states)
+
+        profile.connect("changed", show_profile)
+        show_profile()
         row = box(Gtk.Orientation.HORIZONTAL, spacing=12)
         folder = Gtk.Button(label=tr("Abrir pasta ↗"))
         def open_folder(*_):
@@ -2029,6 +2059,8 @@ class Launcher:
                 if self.busy or self.process is not None:
                     status.set_text(tr("Feche o jogo antes de importar ou exportar o cartão."))
                     return
+                selected_cards = cards
+                selected_boss = int(profile.get_active_id())
                 chooser = Gtk.FileChooserDialog(title=tr("Importar cartão PS2") if importing else tr("Exportar cartão PS2"),
                     transient_for=parent, action=Gtk.FileChooserAction.OPEN if importing else Gtk.FileChooserAction.SAVE)
                 chooser.add_buttons(tr("Cancelar"), Gtk.ResponseType.CANCEL, tr("Importar") if importing else tr("Exportar"), Gtk.ResponseType.OK)
@@ -2037,19 +2069,28 @@ class Launcher:
                     pattern = Gtk.FileFilter(); pattern.set_name(tr("Cartão PS2 (.ps2)"))
                     pattern.add_pattern("*.ps2"); pattern.add_pattern("*.PS2"); chooser.add_filter(pattern)
                 else:
-                    chooser.set_current_name("Mcd001.ps2"); chooser.set_do_overwrite_confirmation(True)
+                    name = f"Mcd001-{COLOSSI[selected_boss - 1]}.ps2" if selected_boss else "Mcd001.ps2"
+                    chooser.set_current_name(name)
+                    chooser.set_do_overwrite_confirmation(True)
                 self.configure_file_chooser(chooser)
                 response = chooser.run(); selected = chooser.get_filename(); chooser.destroy()
                 if response != Gtk.ResponseType.OK or not selected:
                     return
                 try:
                     if importing:
-                        backup = cards.import_card(selected)
-                        status.set_text(tr("Cartão importado. Abra o jogo e escolha Carregar jogo.") +
-                                        ("\n" + tr("Cartão anterior preservado em {path}").format(path=backup) if backup else ""))
+                        backup = selected_cards.import_card(selected)
+                        message = (tr("Cartão importado no perfil de {colossus}.")
+                                   .format(colossus=COLOSSI[selected_boss - 1]) if selected_boss else
+                                   tr("Cartão importado. Abra o jogo e escolha Carregar jogo."))
+                        if backup:
+                            message += "\n" + tr("Cartão anterior preservado em {path}").format(path=backup)
+                        status.set_text(message)
                     else:
-                        cards.export_card(selected)
-                        status.set_text(tr("Cópia exportada. No outro PC, use Meus saves → Importar cartão."))
+                        selected_cards.export_card(selected)
+                        message = (tr("Cópia exportada. No outro PC, selecione {colossus} em Meus saves e importe o cartão.")
+                                   .format(colossus=COLOSSI[selected_boss - 1]) if selected_boss else
+                                   tr("Cópia exportada. No outro PC, use Meus saves → Importar cartão."))
+                        status.set_text(message)
                 except (OSError, ValueError) as exc:
                     self.error(tr("Não foi possível transferir o cartão"), str(exc))
             button.connect("clicked", transfer)

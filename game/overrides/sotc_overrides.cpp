@@ -26,9 +26,54 @@ namespace sotc_widescreen { void install(PS2Runtime &runtime); }
 #include "decomp_ground_support.h"
 #include "sotc_assists.h"
 #include "sotc_achievements.h"
+#include "sotc_free_roam.h"
+#if defined(SOTC_QA_BACIA_BUILD) && defined(__linux__) && !defined(__ANDROID__)
+#include "../../PS2Recomp/ps2xRuntime/src/lib/arena_title.h"
+#endif
 
 namespace
 {
+#if defined(SOTC_QA_BACIA_BUILD) && defined(__linux__) && !defined(__ANDROID__)
+    constexpr uint32_t kTitleBackdrop = 0x014033F0u;
+    constexpr uint32_t kInteractiveTitleBackdropReturn = 0x0140382Cu;
+    PS2Runtime::RecompiledFunction originalTitleBackdrop = nullptr;
+
+    void titleBackdrop(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        // titlemenu draws the backdrop from separate calls for navigation and fade-out.
+        if (GPR_U32(ctx, 31) == kInteractiveTitleBackdropReturn)
+        {
+            arena_title::markTitleDraw();
+            static bool reported = false;
+            if (!reported)
+            {
+                std::fputs("[arena-title] interactive menu ready\n", stderr);
+                reported = true;
+            }
+        }
+        originalTitleBackdrop(rdram, ctx, runtime);
+    }
+
+    void installArenaTitle(PS2Runtime &runtime)
+    {
+        if (arena_title::child())
+        {
+            auto paths = PS2Runtime::getIoPaths();
+            const char *cards = std::getenv("PS2X_MEMCARD_DIR");
+            if (!cards || !*cards)
+                throw std::runtime_error("Arena requires a private memory card directory");
+            paths.mcRoot = std::filesystem::path(cards).parent_path() / "mc0";
+            PS2Runtime::setIoPaths(paths);
+        }
+        else if (arena_title::enabled() && runtime.hasFunction(kTitleBackdrop))
+        {
+            const auto original = runtime.lookupFunction(kTitleBackdrop);
+            if (original != &titleBackdrop && runtime.registerFunction(kTitleBackdrop, titleBackdrop))
+                originalTitleBackdrop = original;
+        }
+    }
+#endif
+
     // Entry point of GAMECORE.XFF as laid out by the game's own loader.
     constexpr uint32_t kGamecoreEntry = 0x01344788u;
 
@@ -891,7 +936,16 @@ namespace
         sotc_decomp::install(runtime);
         sotc_ground_support::installGroundSupport(runtime);
         sotc_assists::install(runtime);
-        sotc_achievements::install<sotc_achievements::usa>(runtime);
+#if defined(SOTC_QA_BACIA_BUILD) && defined(__linux__) && !defined(__ANDROID__)
+        installArenaTitle(runtime);
+#endif
+        if (const char *selection = std::getenv("SOTC_FREE_ROAM_BOSS"))
+            sotc_free_roam::install(runtime, selection);
+        else
+#if defined(SOTC_QA_BACIA_BUILD) && defined(__linux__) && !defined(__ANDROID__)
+        if (!arena_title::child())
+#endif
+            sotc_achievements::install<sotc_achievements::usa>(runtime);
         if (std::getenv("SOTC_MATH_CHECK") && runtime.hasFunction(0x010816C0u))
         {
             g_yawPitch = runtime.lookupFunction(0x010816C0u);

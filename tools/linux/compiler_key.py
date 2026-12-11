@@ -1,6 +1,8 @@
 """Keep GUI/docs updates independent from the compiled game's cache."""
 import hashlib
 
+from stage_source import SUMMONING_QA
+
 
 def compiler_key(directory):
     digest = hashlib.sha256()
@@ -11,6 +13,8 @@ def compiler_key(directory):
         if relative == "bin/sotc-input-tool":
             continue  # controller setup does not alter generated guest code or runtime
         if relative.startswith(("licenses/", "source/tools/linux/", "source/docs/", "source/tests/")):
+            continue
+        if relative.startswith(f"source/{SUMMONING_QA}/"):
             continue
         if relative.startswith("source/tools/desktop/") and relative != "source/tools/desktop/pipeline.py":
             continue

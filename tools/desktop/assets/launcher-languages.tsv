@@ -386,6 +386,13 @@ Não foi possível carregar o catálogo de conquistas.	Could not load the achiev
 Não foi possível ler o progresso deste perfil.	Could not read this profile's progress.	No se pudo leer el progreso de este perfil.	このプロフィールの進捗を読み込めませんでした。
 Nenhuma conquista desbloqueada ainda.	No achievements unlocked yet.	Aún no has desbloqueado ningún logro.	解除済みの実績はまだありません。
 Você desbloqueou todas as conquistas.	You have unlocked every achievement.	Has desbloqueado todos los logros.	すべての実績を解除しました。
+A prévia de invocação requer a edição americana (SCUS-97472).	The summoning preview requires the USA edition (SCUS-97472).	La vista previa de invocación requiere la edición estadounidense (SCUS-97472).	召喚プレビューには米国版（SCUS-97472）が必要です。
+Campanha	Campaign	Campaña	キャンペーン
+Perfil dos saves	Save profile	Perfil de guardado	セーブプロファイル
+Invocação · {colossus}	Summoning · {colossus}	Invocación · {colossus}	召喚 · {colossus}
+Cartão importado no perfil de {colossus}.	Memory card imported into the {colossus} profile.	Tarjeta importada al perfil de {colossus}.	{colossus} のプロフィールにメモリーカードを読み込みました。
+Cópia exportada. No outro PC, selecione {colossus} em Meus saves e importe o cartão.	Copy exported. On the other PC, select {colossus} in My saves and import the memory card.	Copia exportada. En el otro PC, selecciona {colossus} en Mis partidas e importa la tarjeta.	コピーを書き出しました。別の PC で「セーブデータ」から {colossus} を選び、メモリーカードを読み込んでください。
+A prévia de invocação requer uma versão compatível do pacote do launcher.	The summoning preview requires a compatible version of the launcher package.	La vista previa de invocación requiere una versión compatible del paquete del lanzador.	召喚プレビューには互換性のあるバージョンのランチャーパッケージが必要です。
 Clique numa atribuição para remapear. Clique no desenho para testar teclas e botões do mouse.	Click a binding to remap it. Click the diagram to test keys and mouse buttons.	Pulsa una asignación para cambiarla. Haz clic en el dibujo para probar teclas y botones del ratón.	割り当てをクリックして変更します。図をクリックしてキーやマウスボタンをテストできます。
 Teste de teclado e mouse	Keyboard and mouse test	Prueba de teclado y ratón	キーボードとマウスのテスト
 Opções de câmera pelo mouse	Mouse camera options	Opciones de cámara con ratón	マウスカメラの設定

@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "tools" / part) for part in ("desktop", "linux")]
 from build_base import build_base
 from build_input_tool import build_input_tool
-from compile_inputs import file_sha256, guest_compile_inputs, guest_generator_metadata, raw_guest_compile_inputs
+from compile_inputs import (COLOSSUS_SUMMONING_PROTOCOL, file_sha256, guest_compile_inputs,
+                            guest_generator_metadata, raw_guest_compile_inputs, verify_summoning_base)
 
 BASE_TAG = "v1.2.30"
 BASE_COMMIT = "18e2867e5eb957242733bcda4368f4b959f57353"
@@ -40,9 +41,10 @@ RUNTIME_SOURCES = SOURCES | {"PS2Recomp/ps2xRuntime/src/lib/" + name for name in
     "native/vulkan/shaders/native_geometry_layout.h",
 )}
 IOP_SOURCES = {"PS2Recomp/ps2xIOP/src/native/" + name for name in ("sound_mixer.cpp", "sound_mixer.h")}
+SUMMONING_SOURCES = {"game/overrides/sotc_overrides.cpp", "game/overrides/sotc_free_roam.h"}
 BASE_SOURCES = {"game/overrides/" + name for name in (
     "sotc_native.cpp", "sotc_texture_mods.h", "sotc_texture_dds.h", "sotc_texture_bc7.h",
-)} | {"PS2Recomp/ps2xRuntime/src/lib/native/native_backend.h"}
+)} | {"PS2Recomp/ps2xRuntime/src/lib/native/native_backend.h"} | SUMMONING_SOURCES
 INPUT_SOURCES = {"tools/linux/controller_profile.h", "tools/linux/input_tool.cpp"}
 HOST_SOURCES = RUNTIME_SOURCES | IOP_SOURCES | BASE_SOURCES | INPUT_SOURCES
 SUPPORT = {"tools/desktop/compile_inputs.py", "tools/desktop/release/runtime_refresh.py",
@@ -50,14 +52,16 @@ SUPPORT = {"tools/desktop/compile_inputs.py", "tools/desktop/release/runtime_ref
            "tools/linux/build.sh", "tools/linux/build_base.py", "tools/linux/build_input_tool.py",
            "tools/linux/prepare_compiler.py", "tools/linux/test_gamepad_mapping.py",
            "tools/linux/test_renderer_states.sh",
-           "tools/linux/stage_source.py", "tools/linux/test_mpeg_cd_drain.sh",
+           "tools/linux/stage_source.py", "tools/linux/compiler_key.py", "tools/linux/test_mpeg_cd_drain.sh",
            "tools/linux/test_campaign_graphics.sh", "tools/linux/test_skinned_multipass.sh",
            "tests/native/mpeg_cd_drain.cpp", "tests/native/campaign_graphics.cpp",
            "tests/native/skinned_multipass.cpp", "PS2Recomp/ps2xIOP/tests/native_sound_mixer_tests.cpp"}
 
 
 def supports_refresh(inputs):
-    return SOURCES <= set(inputs) <= HOST_SOURCES | SUPPORT
+    inputs = set(inputs)
+    return (SOURCES <= inputs <= HOST_SOURCES | SUPPORT
+            and (not SUMMONING_SOURCES & inputs or SUMMONING_SOURCES <= inputs))
 
 
 def comparable_source(path):
@@ -70,7 +74,7 @@ def changed_host_sources(compiler):
     sources = compiler / "source"
     changed = {relative for relative in HOST_SOURCES
                if comparable_source(ROOT / relative) != comparable_source(sources / relative)}
-    if not SOURCES <= changed:
+    if not supports_refresh(changed):
         raise ValueError(f"Prior source does not match the {BASE_TAG} runtime refresh")
     return changed
 
@@ -133,8 +137,8 @@ def refresh_runtime(compiler, build, system, *, prefix=None):
     changed = changed_host_sources(compiler)
     runtime = production_runtime(compiler, build, system, prefix)
     archives = {RUNTIME: runtime}
+    base = BASE_LIBRARIES[system]
     if changed & BASE_SOURCES:
-        base = BASE_LIBRARIES[system]
         archives[base] = build / "desktop-windows" / Path(base).name if system == "windows-x86_64" else None
     if changed & IOP_SOURCES:
         archives[IOP] = build / "ps2xIOP" / Path(IOP).name
@@ -157,6 +161,10 @@ def refresh_runtime(compiler, build, system, *, prefix=None):
             if digest == file_sha256(compiler / archive):
                 raise ValueError(f"Host archive was not updated: {archive}")
             identity.update(bytes.fromhex(digest))
+        if SUMMONING_SOURCES <= changed:
+            nm = prefix / "bin/nm.exe" if prefix is not None else "nm"
+            verify_summoning_base(pending / base, nm)
+            manifest["colossus_summoning"] = COLOSSUS_SUMMONING_PROTOCOL
 
         input_tool = None
         if changed & INPUT_SOURCES:
