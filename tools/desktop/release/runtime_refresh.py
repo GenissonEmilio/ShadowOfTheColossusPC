@@ -15,26 +15,28 @@ from build_base import build_base
 from build_input_tool import build_input_tool
 from compile_inputs import file_sha256, guest_compile_inputs, guest_generator_metadata, raw_guest_compile_inputs
 
-BASE_TAG = "v1.2.30"
-BASE_COMMIT = "18e2867e5eb957242733bcda4368f4b959f57353"
+BASE_TAG = "v1.2.31"
+BASE_COMMIT = "90aaed7c6d6ab86edfbbbd64102096dc24f03047"
 BASE_SHA256 = {
-    "linux-x86_64": "358828327b24eb5bff324b8ec4c3388daab0163b7200e1683252c9446ef7f52c",
-    "windows-x86_64": "b44cd828cc268c1db67f7a4c1b45f653f8167c09c15cf91374189bc10b9fdd5a",
+    "linux-x86_64": "fe451ad8fc68775da4bfb89b990855feb662f18b8f52c8347febf18967d36066",
+    "windows-x86_64": "afe6040e0bf0ab5764c99ceb352aea616816607aed8ccce515a2ea992ee83e59",
 }
 BASE_RAW_GUEST_INPUTS = {
-    "linux-x86_64": "8b91785dc1aa7662fcee23f42b8d0605970346feaa8d6c9418182514097d514e",
-    "windows-x86_64": "54864ef6dd576c6e610824fa5c4d3ffb19819d2d1b66695b94ecb30386abc219",
+    "linux-x86_64": "e4708030974d50170e265f1e205b5258962395e7cbd920cddfb42cdb7d30cefb",
+    "windows-x86_64": "1b6ae96bdc3fe4da6a526f314b1a086f649e5eb99d9b0e8a033ee0768362aea4",
 }
-BASE_IDS = {"linux-x86_64": "110a1a550d792b46514675ca", "windows-x86_64": "3dfe62001cb150e05c334d19"}
+BASE_IDS = {"linux-x86_64": "7c908801824c09732027736d", "windows-x86_64": "44e18f358be036495119fd86"}
 RUNTIME = "lib/libps2_runtime.a"
 IOP = "lib/libps2_iop.a"
 BASE_LIBRARIES = {"linux-x86_64": "lib/libbase.a", "windows-x86_64": "lib/libsotc-windows-base.a"}
 SOURCES = {"PS2Recomp/ps2xRuntime/src/lib/" + name for name in (
-    "Kernel/Stubs/MPEG.cpp", "desktop_input.cpp", "host_gamepad.h", "host_menu.cpp",
-    "native/native_renderer_gl.cpp", "ps2_pad.cpp", "ps2_runtime.cpp",
+    "desktop_video.cpp", "ps2_runtime.cpp", "native/native_renderer_gl.cpp",
+    "native/vulkan/vk_backend.cpp", "native/vulkan/vk_fullscreen_effects.cpp",
 )}
-RUNTIME_SOURCES = SOURCES | {"PS2Recomp/ps2xRuntime/src/lib/" + name for name in (
+RENDERER_HEADER = "PS2Recomp/ps2xRuntime/include/runtime/native_renderer.h"
+RUNTIME_SOURCES = SOURCES | {RENDERER_HEADER} | {"PS2Recomp/ps2xRuntime/src/lib/" + name for name in (
     "desktop_frame_pacing.h", "native/shared_presentation_slot.h", "native/native_backend.h",
+    "native/vulkan/shaders/effects.frag", "native/vulkan/shaders/native_effects_spv.h",
     "native/native_renderer.cpp", "native/native_renderer_metal.mm",
     "native/vulkan/vk_recorded_draw.h", "native/vulkan/vk_desktop_render_worker.h",
     "native/vulkan/shaders/native_geometry_layout.h",
@@ -42,7 +44,7 @@ RUNTIME_SOURCES = SOURCES | {"PS2Recomp/ps2xRuntime/src/lib/" + name for name in
 IOP_SOURCES = {"PS2Recomp/ps2xIOP/src/native/" + name for name in ("sound_mixer.cpp", "sound_mixer.h")}
 BASE_SOURCES = {"game/overrides/" + name for name in (
     "sotc_native.cpp", "sotc_texture_mods.h", "sotc_texture_dds.h", "sotc_texture_bc7.h",
-)} | {"PS2Recomp/ps2xRuntime/src/lib/native/native_backend.h"}
+)} | {RENDERER_HEADER, "PS2Recomp/ps2xRuntime/src/lib/native/native_backend.h"}
 INPUT_SOURCES = {"tools/linux/controller_profile.h", "tools/linux/input_tool.cpp"}
 HOST_SOURCES = RUNTIME_SOURCES | IOP_SOURCES | BASE_SOURCES | INPUT_SOURCES
 SUPPORT = {"tools/desktop/compile_inputs.py", "tools/desktop/release/runtime_refresh.py",
@@ -176,6 +178,10 @@ def refresh_runtime(compiler, build, system, *, prefix=None):
             if "/Kernel/Stubs/" in relative:
                 data = (ROOT / relative).read_bytes().replace(b"\r\n", b"\n")
                 dest.write_bytes(data.replace(b"\n", b"\r\n") if windows else data)
+            elif relative == RENDERER_HEADER:
+                # This host-only header also lives under the guest include root.
+                # Keep its shipped byte format independent of Git's checkout settings.
+                dest.write_bytes(comparable_source(ROOT / relative))
             else:
                 shutil.copy2(ROOT / relative, dest)
         manifest["build_id"] = identity.hexdigest()[:24]

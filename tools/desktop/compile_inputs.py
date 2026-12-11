@@ -42,6 +42,18 @@ MPEG_OBJECT_COMPATIBILITY = {
 }
 
 
+# The v1.2.32 renderer declarations are used only by the host. Match the
+# exact header change in the official kits so existing guest objects can relink.
+RENDERER_OBJECT_COMPATIBILITY = {
+    # Windows
+    "0462c536ba5c20a4197fd52cdf22b9e821b3e38a90d4047292b5837365e519d3":
+        "fff4dfc42e89511dffeb5af7ebfe2b9a7edaed22bd67b986ed33b15fed7be604",
+    # Linux
+    "e3fcc3d1a2c50619fa7563658ad6825f4c74fc6a4a3f4f7629fa8af8b758c889":
+        "90fa69302b16a724531acd12a603374b58cccc4d6d7a61a7c54ea6f21ff77a81",
+}
+
+
 def file_sha256(path):
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -81,7 +93,7 @@ def input_tree(root):
 
 def guest_compile_inputs(bundle):
     digest = raw_guest_compile_inputs(bundle)
-    return MPEG_OBJECT_COMPATIBILITY.get(digest, digest)
+    return (MPEG_OBJECT_COMPATIBILITY | RENDERER_OBJECT_COMPATIBILITY).get(digest, digest)
 
 
 def raw_guest_compile_inputs(bundle):
