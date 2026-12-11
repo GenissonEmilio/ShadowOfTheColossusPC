@@ -17,6 +17,52 @@ namespace {
         if (!value) {std::fprintf(stderr,"FAIL: %s\n",message);std::fflush(nullptr);std::_Exit(1);}
     }
 
+    void verifyScreenFade(const float matrix[16]) {
+        constexpr uint32_t side = 64;
+        using Vertex = native_renderer::Vertex;
+        const auto quad = [](float bottom, uint8_t rgb, uint8_t topAlpha, uint8_t bottomAlpha) {
+            const Vertex lowerLeft{-1, bottom, 0, 0, 0, 1, 0, 0, rgb, rgb, rgb, bottomAlpha};
+            const Vertex lowerRight{1, bottom, 0, 0, 0, 1, 0, 0, rgb, rgb, rgb, bottomAlpha};
+            const Vertex upperRight{1, 1, 0, 0, 0, 1, 0, 0, rgb, rgb, rgb, topAlpha};
+            const Vertex upperLeft{-1, 1, 0, 0, 0, 1, 0, 0, rgb, rgb, rgb, topAlpha};
+            return std::array<Vertex, 6>{lowerLeft, lowerRight, upperRight, lowerLeft, upperRight, upperLeft};
+        };
+        const auto background = quad(-1, 255, 128, 128);
+        const auto gradient = quad(0, 0, 64, 0);
+        native_renderer::uploadMesh(7, background.data(), background.size());
+        native_renderer::uploadMesh(8, gradient.data(), gradient.size());
+        native_renderer::DrawState draw;
+        draw.screen = true;
+        draw.blend = native_renderer::Blend::Opaque;
+        native_renderer::beginFrame();
+        native_renderer::draw(7, matrix, draw);
+        draw.order = 25;
+        draw.blend = native_renderer::Blend::Normal;
+        native_renderer::draw(8, matrix, draw);
+        native_renderer::endFrame(side, side);
+
+        std::vector<uint8_t> pixels;
+        uint32_t width = 0, height = 0;
+        check(native_renderer::latestFrame(pixels, width, height) && width == side && height == side,
+              "screen fade readback");
+        const auto redAtRow = [&](uint32_t y) { return pixels[(y * side + side / 2u) * 4u]; };
+        check(redAtRow(31) >= 252 && redAtRow(31) <= 254, "screen fade blends below the alpha cutout");
+        check(redAtRow(32) == 255, "screen fade leaves the picture past the gradient unchanged");
+
+        native_renderer::Fog fog;
+        fog.clearColour[0] = 230.0f / 255.0f;
+        fog.clearColour[1] = 235.0f / 255.0f;
+        fog.clearColour[2] = 200.0f / 255.0f;
+        native_renderer::beginFrame();
+        native_renderer::setFog(fog);
+        native_renderer::draw(8, matrix, draw);
+        native_renderer::endFrame(side, side);
+        check(native_renderer::latestFrame(pixels, width, height), "scene clear readback");
+        const auto clearPixel = pixels.data() + (32u * side + side / 2u) * 4u;
+        check(clearPixel[0] == 230 && clearPixel[1] == 235 && clearPixel[2] == 200,
+              "the guest clear colour is present when distance fog is disabled");
+    }
+
     void verifyBackdrop(const float nearMatrix[16]) {
         constexpr uint32_t side = 512;
         using Vertex = native_renderer::Vertex;
@@ -203,5 +249,6 @@ int main() {
     check(red(16) == 0 && red(48) >= 239, "GPU renders the pose written after draw submission");
     check(red(32) >= 239, "rewriting the palette leaves the next draw's palette intact");
     verifyBackdrop(matrix);
+    verifyScreenFade(matrix);
     std::puts("PASS: GS colour, alpha, GPU pose and backdrop cases");std::fflush(nullptr);std::_Exit(0);
 }

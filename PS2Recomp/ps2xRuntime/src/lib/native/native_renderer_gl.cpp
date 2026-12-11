@@ -482,7 +482,7 @@ void main()
                               vec2(0, -2), vec2(0, 2), vec2(-3, 0), vec2(3, 0), vec2(0, -3), vec2(0, 3));
         for (int i = 0; i < 12; ++i)
         {
-            float a = i < 4 ? 0.5 : (i < 8 ? 0.25 : 0.125);
+            float a = i < 4 ? uA.y : (i < 8 ? uA.z : uA.w);
             vec2 q = p - d[i];
             if (any(lessThan(q, vec2(0.0))) || any(greaterThanEqual(q, vec2(r))))
                 continue;
@@ -2889,6 +2889,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             {
                 if (mirror) // reflectionBegin clears with alpha 0x80
                     glClearColor(fog.colour[0], fog.colour[1], fog.colour[2], 1.0f);
+                else if (backgroundOnly || !fogOn || showBackdrop)
+                    glClearColor(fog.clearColour[0], fog.clearColour[1], fog.clearColour[2], 1.0f);
                 else
                     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
 #if defined(PS2X_NATIVE_VITA) || defined(__ANDROID__)
@@ -3225,7 +3227,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     }
                 }
                 const float misc[4] = {d.state.fresnel ? -1.0f : (d.state.lit ? 1.0f : 0.0f), d.state.opacity, d.state.uvOffset[0], d.state.uvOffset[1]};
-                const bool vertexFog = fog.vertexFog && !d.state.screen && (!d.state.background || bgFog);
+                const bool vertexFog = fog.vertexFog && !d.state.screen && (!d.state.background || d.state.backgroundVertexFog || bgFog);
 #if defined(PS2X_NATIVE_VITA)
                 // No depth texture for the zFog pass: the world before its layer
                 // blends to the background by its own depth here, slice for slice.
@@ -3518,9 +3520,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 }
                 else
                 {
-                    // Backdrops have no depth phase, but FB_ONLY still keeps their colour.
-                    const float framebufferColour[4] = {1.0f, 0.0f, 0.0f, 0.0f};
-                    uniform4(uAlphaTest, framebufferOnlyAlpha ? framebufferColour : noAlphaTest, 1);
+                    // Untextured screen fades have no depth phase and blend all the way
+                    // to zero on the GS. Cutting off their low alpha makes a visible edge.
+                    const bool screenFade = d.state.screen && !d.state.screenDepthTest &&
+                        !d.state.texture && textured == 0 && d.state.blend == native_renderer::Blend::Normal;
+                    const float keepColour[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+                    uniform4(uAlphaTest, framebufferOnlyAlpha || screenFade ? keepColour : noAlphaTest, 1);
                     drawMesh(mesh->second, firstVertex);
                 }
 #else
@@ -3586,11 +3591,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 bindTexture(0, gsBloom[2].texture);
                 bindTexture(1, gsBloom[4].texture);
                 quad(gsBloom[3], 17, QuadBlend::None, alpha);
-                const float r64[4] = {64, 0, 0, 0}, r128[4] = {128, 0, 0, 0};
+                const auto r64 = native_renderer::detail::gsBloomBlurParameters(64.0f, bloom.temporal);
+                const auto r128 = native_renderer::detail::gsBloomBlurParameters(128.0f, bloom.temporal);
                 bindTexture(0, gsBloom[3].texture);
-                quad(gsBloom[4], 16, QuadBlend::None, r64);
+                quad(gsBloom[4], 16, QuadBlend::None, r64.data());
                 gsBloomHistory = true;
-                quad(gsBloom[5], 16, QuadBlend::None, r128);
+                quad(gsBloom[5], 16, QuadBlend::None, r128.data());
                 bindTexture(0, gsBloom[5].texture);
                 quad(gsBloom[6], 0, QuadBlend::None);
                 const float scale[4] = {static_cast<float>(width) / 512.0f, static_cast<float>(height) / 448.0f, 0, 0};

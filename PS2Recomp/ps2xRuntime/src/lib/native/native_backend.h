@@ -5,6 +5,8 @@
 
 #include "runtime/native_renderer.h"
 
+#include <algorithm>
+#include <array>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -13,6 +15,14 @@ namespace native_renderer::detail
 {
     inline constexpr float kDefaultNearClip = 0.1f;
     void drawWithNearClip(uint64_t mesh, const float clip[16], const DrawState &state, float nearClip);
+
+    inline std::array<float, 4> gsBloomBlurParameters(float size, float temporal)
+    {
+        // The GS blur sprites modulate their vertex alpha by the temporal
+        // texture's alpha, truncating to a byte before blending the tap.
+        const int alpha = static_cast<int>(std::clamp(temporal, 0.0f, 1.0f) * 128.0f + 0.5f);
+        return {size, (alpha >> 1) / 128.0f, (alpha >> 2) / 128.0f, (alpha >> 3) / 128.0f};
+    }
 
     void setInEmulator(bool emulator); // the backend's probe (native_renderer::inEmulator)
 

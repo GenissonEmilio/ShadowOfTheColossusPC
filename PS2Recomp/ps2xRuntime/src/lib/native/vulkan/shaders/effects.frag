@@ -71,7 +71,7 @@ vec3 gsBloomBlur()
         vec2 shifted = p - shifts[i];
         if (any(lessThan(shifted, vec2(0.0))) || any(greaterThanEqual(shifted, vec2(size))))
             continue;
-        float alpha = i < 4 ? 0.5 : (i < 8 ? 0.25 : 0.125);
+        float alpha = i < 4 ? effect.values.y : (i < 8 ? effect.values.z : effect.values.w);
         vec3 colour = colourBytes(texture(sourceColour, (0.5 + shifted * scale) / 64.0).rgb);
         acc += floor((colour - acc) * alpha);
     }

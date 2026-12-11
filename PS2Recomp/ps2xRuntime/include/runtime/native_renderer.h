@@ -300,6 +300,7 @@ namespace native_renderer
         // and how many qwords of it the draw reads.
         uint32_t skinPalette = 0, skinPaletteCount = 0;
         bool lit = false;
+        bool backgroundVertexFog = false; // GS PRIM.FGE on a layer-1 surface
         float light[32] = {};
     };
     void draw(uint64_t mesh, const float clip[16], const DrawState &state);
@@ -322,6 +323,7 @@ namespace native_renderer
         bool vertexFog = false;
         float base = 255.0f, scale = 0.0f;
         float colour[3] = {0, 0, 0}; // 0..1
+        float clearColour[3] = {0, 0, 0}; // RGB of the guest's layer-0 clear sprite
     };
     void setFog(const Fog &fog);
 

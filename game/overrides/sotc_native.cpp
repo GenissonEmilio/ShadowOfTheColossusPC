@@ -1896,6 +1896,27 @@ namespace sotc_native
             g_fog.colour[i] = static_cast<float>(word(colour + i * 4u) & 0xFFu) / 255.0f;
     }
 
+    void finishUsaDrawsAtKick()
+    {
+        refreshSkinnedDrawsAtKick();
+        if (!g_ram)
+            return;
+
+        // iosResetDC queues the work buffer's clear sprite on layer 0.
+        // Sample the packet before the kick hands off and flips the buffer.
+        const uint32_t buffers = word(0x213898u);
+        const uint32_t bufferIndex = word(0x2132F0u);
+        if (!buffers || buffers > 0x02000000u - 2u * 0x190u || bufferIndex >= 2u)
+            return;
+        const uint32_t buffer = buffers + 0x190u * bufferIndex;
+        if ((word(buffer + 0x170u) & 1u) == 0u)
+            return;
+
+        const uint32_t colour = word(buffer + 0x110u);
+        for (uint32_t channel = 0; channel < 3; ++channel)
+            g_fog.clearColour[channel] = static_cast<float>((colour >> (channel * 8u)) & 0xFFu) / 255.0f;
+    }
+
     void finishPalPreviewDrawsAtKick()
     {
         refreshSkinnedDrawsAtKick();
@@ -5175,6 +5196,13 @@ namespace sotc_native
                                  static_cast<int>(surfaceBlend(s)), static_cast<unsigned long long>(state.texture), surface, word(s + 0x18u));
             }
             state.background = state.order == 1u;
+            if (state.background && !g_palNativeCompare)
+            {
+                // The layer-1 GIF tag's PRE bit enables PRIM. Its FGE
+                // bit fogs distant scenery without tinting the sky.
+                constexpr uint32_t preAndFge = (1u << 14) | (1u << 20);
+                state.backgroundVertexFog = (word(s + 0xD4u) & preAndFge) == preAndFge;
+            }
             const float nearClip = state.background && !g_palNativeCompare ?
                 usaBackdropNearClip() : native_renderer::detail::kDefaultNearClip;
             // modelDisp binds the off-screen boss mask for bit-17 surfaces,
@@ -5592,6 +5620,6 @@ void installSotcNative(PS2Runtime &runtime)
         g_zFog = runtime.lookupFunction(kZFog);
         runtime.registerFunction(kZFog, zFogHook);
     }
-    ps2_stats::kickHook = refreshSkinnedDrawsAtKick;
+    ps2_stats::kickHook = finishUsaDrawsAtKick;
     std::cerr << "[sotc:native] models drawn by the native renderer" << std::endl;
 }

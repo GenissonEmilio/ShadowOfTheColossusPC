@@ -1993,7 +1993,7 @@ namespace native_renderer::detail
             }
             uniforms.state[0] = textureMode;
             uniforms.state[1] = state.fresnel ? kLightFresnel : (state.lit ? kLightDiffuse : kLightNone);
-            uniforms.state[2] = m_fog.vertexFog && !state.screen && !state.background ? 1u : 0u;
+            uniforms.state[2] = m_fog.vertexFog && !state.screen && (!state.background || state.backgroundVertexFog) ? 1u : 0u;
             uniforms.state[3] = alphaMode;
             uniforms.alphaReference = state.alphaReference;
             uniforms.paletteOffset = paletteOffset;
@@ -2238,7 +2238,11 @@ namespace native_renderer::detail
                     prepared.alphaGroupCount = m_alphaGroups.size() - prepared.alphaGroupFirst;
                 }
                 const uint64_t uniformStart = prep ? ps2_stats::nowUs() : 0;
-                writeUniform(draw, offset, textureMode, framebufferOnlyAlpha ? kAlphaFramebufferOnly : kAlphaCutout, paletteOffset);
+                // Keep the tail of untextured GS screen fades through zero alpha.
+                const bool screenFade = state.screen && !testDepth && !state.texture &&
+                    textureMode == kTextureNone && blend == Blend::Normal;
+                const uint32_t alphaMode = framebufferOnlyAlpha || screenFade ? kAlphaKeepColour : kAlphaCutout;
+                writeUniform(draw, offset, textureMode, alphaMode, paletteOffset);
                 if (prep)
                     prep->uniformUs += ps2_stats::nowUs() - uniformStart;
                 offset += static_cast<uint32_t>(m_uniformStride);
@@ -2438,7 +2442,7 @@ namespace native_renderer::detail
 
         bool VulkanBackend::recordBackdrop()
         {
-            beginGeometry(m_renderPass, m_backdrop->framebuffer, m_backdrop->extent, 1.0f);
+            beginGeometry(m_renderPass, m_backdrop->framebuffer, m_backdrop->extent, 1.0f, m_fog.clearColour);
             GeometryBindings bindings;
             for (const auto &draw : m_prepared)
                 if (draw.background && !draw.reflectionSource)
@@ -2662,7 +2666,8 @@ namespace native_renderer::detail
             const auto geometry = [&](DrawIterator end) {
                 if (next == end && loaded)
                     return true;
-                beginGeometry(loaded ? m_resumePass : m_renderPass, m_target->framebuffer, extent, 1.0f);
+                beginGeometry(loaded ? m_resumePass : m_renderPass, m_target->framebuffer, extent, 1.0f,
+                              fog ? nullptr : m_fog.clearColour);
                 loaded = true;
                 GeometryBindings bindings;
                 const PreparedDraw *pendingShadow = nullptr;

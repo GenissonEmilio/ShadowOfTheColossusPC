@@ -1,5 +1,6 @@
 #include "vk_fullscreen_effects.h"
 #include "vk_bloom.h"
+#include "../native_backend.h"
 #include "shaders/native_effects_spv.h"
 
 #include <cmath>
@@ -460,8 +461,8 @@ namespace native_renderer::vulkan
             render(1, view(0));
             render(2, view(1));
             render(3, view(2), mode(Mode::GsBloomHistory, {previous ? bloom.temporal : 0.0f, 0, 0, 0}), VK_NULL_HANDLE, previous);
-            render(4, view(3), mode(Mode::GsBloomBlur, {64.0f, 0, 0, 0}));
-            render(5, view(3), mode(Mode::GsBloomBlur, {128.0f, 0, 0, 0}));
+            render(4, view(3), mode(Mode::GsBloomBlur, detail::gsBloomBlurParameters(64.0f, bloom.temporal)));
+            render(5, view(3), mode(Mode::GsBloomBlur, detail::gsBloomBlurParameters(128.0f, bloom.temporal)));
             render(6, view(5));
             history = m_scratch[4].get();
             output = 6;
