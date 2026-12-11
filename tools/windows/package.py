@@ -20,7 +20,10 @@ PLATFORM = "windows-x86_64"
 UCRT_PACKAGE = "mingw-w64-ucrt-x86_64-"
 COMPILER_PACKAGES = ("gcc", "crt", "headers", "binutils", "winpthreads", "windows-default-manifest")
 LLD_EXECUTABLE = "toolchain/bin/ld.lld.exe"
+PRESENTATION_RUNTIME = "PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp"
 RUNTIME_REFRESH = {
+    "PS2Recomp/ps2xRuntime/src/lib/desktop_video.cpp": "lib/libps2_runtime.a",
+    PRESENTATION_RUNTIME: "lib/libps2_runtime.a",
     "PS2Recomp/ps2xRuntime/src/lib/native/native_renderer_gl.cpp": "lib/libps2_runtime.a",
     "game/overrides/sotc_native.cpp": "lib/libsotc-windows-base.a",
 }
@@ -160,10 +163,16 @@ def refresh_runtime(root, build, prefix):
     if run("git", "-C", raylib, "rev-parse", "HEAD").strip() != upstream["raylib"]["commit"]:
         raise ValueError("Runtime refresh requires the prior raylib and its private headers")
     source_root = compiler / "source"
-    for relative in (*RUNTIME_REFRESH, "tools/windows/package.py", "tools/desktop/release/select_compiler.py"):
+    for relative in (*RUNTIME_REFRESH, "PS2Recomp/ps2xRuntime/src/lib/desktop_frame_pacing.h",
+                     "tools/windows/package.py", "tools/desktop/release/select_compiler.py"):
         copy(ROOT / relative, source_root / relative)
 
     commands = json.loads((build / "compile_commands.json").read_bytes())
+    match = re.search(r"^PS2X_VULKAN_INCLUDE_DIR:PATH=(.+)$",
+                      (build / "CMakeCache.txt").read_text(encoding="utf-8"), re.MULTILINE)
+    vulkan_headers = Path(match[1]).resolve() if match else None
+    if vulkan_headers is None or not (vulkan_headers / "vulkan/vulkan.h").is_file():
+        raise ValueError("Runtime refresh requires the configured desktop Vulkan headers")
     system = Path(os.environ["SystemRoot"])
     environment = dict(os.environ, PATH=os.pathsep.join(map(str, (toolchain / "bin", system / "System32", system))))
     # Reuse the configure step's per-target flags. Resolve toolchain include
@@ -177,6 +186,11 @@ def refresh_runtime(root, build, prefix):
     archiver = prefix / "bin/ar.exe"
     identity = hashlib.sha256(b"sotc-windows-runtime-refresh-v1\0" + manifest["build_id"].encode("ascii"))
     with tempfile.TemporaryDirectory(prefix="sotc-runtime-") as temporary:
+        # Keep host-only Vulkan headers out of the archived guest include tree.
+        host_headers = Path(temporary) / "headers"
+        for name in ("vulkan", "vk_video"):
+            if (vulkan_headers / name).is_dir():
+                shutil.copytree(vulkan_headers / name, host_headers / name)
         for source, archive in RUNTIME_REFRESH.items():
             matches = [item for item in commands if Path(item["file"]).resolve() == ROOT / source]
             if len(matches) != 1 or archive not in manifest["link_inputs"]:
@@ -193,7 +207,8 @@ def refresh_runtime(root, build, prefix):
             members = run(archiver, "t", library).splitlines()
             if members.count(obj.name) != 1:
                 raise ValueError(f"Cannot replace a unique {obj.name} in {archive}")
-            subprocess.run([*args, *flags], cwd=entry["directory"], env=environment, check=True)
+            host_include = ["-isystem", str(host_headers)] if source == PRESENTATION_RUNTIME else []
+            subprocess.run([*args, *host_include, *flags], cwd=entry["directory"], env=environment, check=True)
             subprocess.run([str(archiver), "r", str(library), str(obj)], check=True)
             if run(archiver, "t", library).splitlines() != members:
                 raise ValueError(f"Runtime archive member order changed: {archive}")

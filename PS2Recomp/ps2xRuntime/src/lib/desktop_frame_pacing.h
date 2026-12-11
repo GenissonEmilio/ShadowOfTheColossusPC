@@ -16,6 +16,42 @@ namespace desktop_video
         return 60;
     }
 
+    // Windows OpenGL can stall in the final drawing stage while the guest
+    // continues submitting frames. Only change pacing for this play session.
+    class OpenGlVsyncRecovery
+    {
+    public:
+        constexpr void setRequested(bool requested)
+        {
+            if (!requested)
+                *this = {};
+            requested_ = requested;
+        }
+
+        constexpr bool hardware() const { return requested_ && !software_; }
+        constexpr bool software() const { return software_; }
+
+        constexpr bool observe(uint64_t nowUs, uint64_t durationUs, uint64_t guestSubmissions)
+        {
+            if (!hardware() || durationUs < 100000u || guestSubmissions < 2)
+                return false;
+            const bool repeated = previousStallUs_ && nowUs - previousStallUs_ <= 10000000u;
+            previousStallUs_ = nowUs;
+            software_ = durationUs >= 250000u || repeated;
+            return software_;
+        }
+
+    private:
+        uint64_t previousStallUs_ = 0;
+        bool requested_ = false;
+        bool software_ = false;
+    };
+
+    constexpr int softwareVsyncLimit(int refreshRate, bool cap30, bool frameGeneration)
+    {
+        return cap30 ? 30 : std::clamp(refreshRate, 1, frameGeneration ? 240 : 60);
+    }
+
     // A midpoint needs a separate swap from the endpoint. Count observed host
     // swaps so a 60 Hz source can interpolate on a 120 Hz display.
     constexpr uint64_t midpointHold(uint64_t swaps, double period, bool consecutive)
@@ -25,8 +61,12 @@ namespace desktop_video
 
     constexpr bool presentationStalled(uint64_t durationUs) { return durationUs >= 100000u; }
 
+    void updatePresentation(bool vsync, bool cap30, bool frameGeneration, bool visible);
+
 #if defined(_WIN32) && !defined(__linux__)
     bool focusedBorderlessVsync();
+    bool watchOpenGlVsync();
+    void observeOpenGlVsyncDelay(uint64_t nowUs, uint64_t durationUs, uint64_t guestSubmissions);
 #endif
 
     // A catch-up frame can cushion the next host swap if it is new to the

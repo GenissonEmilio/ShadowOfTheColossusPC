@@ -29,6 +29,9 @@ PIPELINE = "tools/desktop/pipeline.py"
 RECIPE_INPUTS = {PIPELINE, "PS2Recomp/android/README.md", "tools/windows/package.py",
                  "tools/linux/test_guest_object_cache.py"}
 WINDOWS_RUNTIME_SOURCES = {
+    "PS2Recomp/ps2xRuntime/src/lib/desktop_frame_pacing.h",
+    "PS2Recomp/ps2xRuntime/src/lib/desktop_video.cpp",
+    "PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
     "PS2Recomp/ps2xRuntime/src/lib/native/native_renderer_gl.cpp",
     "game/overrides/sotc_native.cpp",
 }

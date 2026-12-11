@@ -1307,6 +1307,7 @@ bool PS2Runtime::initialize(const char *title)
             const auto &video = hostmenu::settings();
             const auto &tuning = native_renderer::tuning();
             std::string_view unsupported;
+            std::string incompatibleDisplayOptions;
             if (wantVulkan && !diagnostic)
             {
                 const auto disc = getIoPaths().elfPath.filename();
@@ -1315,10 +1316,22 @@ bool PS2Runtime::initialize(const char *title)
                     unsupported = "has not been validated for the PAL campaign";
                 else if (!tuning.showNative)
                     unsupported = "requires native rendering";
-                else if (video.frameGeneration || video.upscaleFsr || tuning.fxaa || tuning.frameCap30 ||
-                         video.fullscreen || video.screenMode == hostmenu::kScreenInteger ||
-                         (shader && *shader))
-                    unsupported = "does not support the selected display options yet";
+                else
+                {
+                    const std::pair<bool, const char *> options[]{
+                        {video.frameGeneration, "frame generation"}, {video.upscaleFsr, "FSR"},
+                        {tuning.fxaa, "FXAA"}, {tuning.frameCap30, "30 FPS cap"}, {video.fullscreen, "fullscreen"},
+                        {video.screenMode == hostmenu::kScreenInteger, "integer scaling"}, {shader && *shader, "custom shader"},
+                    };
+                    for (const auto &[enabled, name] : options)
+                    {
+                        if (!enabled) continue;
+                        if (!incompatibleDisplayOptions.empty()) incompatibleDisplayOptions += ", ";
+                        incompatibleDisplayOptions += name;
+                    }
+                    if (!incompatibleDisplayOptions.empty())
+                        unsupported = "does not support the selected display options yet";
+                }
             }
             if (wantVulkan && (diagnosticDirect || (!diagnostic && unsupported.empty())))
             {
@@ -1340,7 +1353,12 @@ bool PS2Runtime::initialize(const char *title)
             else if (wantVulkan && diagnostic && std::strcmp(diagnostic, "compare") == 0)
                 native_renderer::setVulkanDiagnosticMode(native_renderer::VulkanDiagnosticMode::Compare);
             else if (!unsupported.empty())
-                std::cerr << "[graphics] Vulkan " << unsupported << "; using OpenGL" << std::endl;
+            {
+                std::cerr << "[graphics] Vulkan " << unsupported;
+                if (!incompatibleDisplayOptions.empty())
+                    std::cerr << " (" << incompatibleDisplayOptions << ')';
+                std::cerr << "; using OpenGL" << std::endl;
+            }
             else if (wantVulkan)
                 std::cerr << "[graphics] Vulkan diagnostic option is invalid; using OpenGL" << std::endl;
             if (!g_desktopVulkanOutput)
@@ -3370,7 +3388,24 @@ void PS2Runtime::run()
 #ifdef PS2X_DESKTOP_VIDEO
             const auto swapStart = tracePresentation("overlays", overlayStart);
 #endif
+#if defined(PS2X_DESKTOP_VIDEO) && defined(_WIN32) && !defined(__linux__)
+            const bool gamePicture = hostFrame.source == desktop_video::FrameSource::Native ||
+                                     hostFrame.source == desktop_video::FrameSource::Generated;
+            const bool watchVsync = !directVulkan && gamePicture && !hostmenu::isOpen() &&
+                                    !savestates::busy() && desktop_video::watchOpenGlVsync();
+            const uint64_t syncStart = watchVsync ? native_renderer::nowUs() : 0;
+            const uint64_t beforeSwap = watchVsync ? ps2_stats::vif1Submissions.load(std::memory_order_relaxed) : 0;
+#endif
             EndDrawing();
+#if defined(PS2X_DESKTOP_VIDEO) && defined(_WIN32) && !defined(__linux__)
+            if (watchVsync && !savestates::busy())
+            {
+                const uint64_t now = native_renderer::nowUs();
+                const uint64_t afterSwap = ps2_stats::vif1Submissions.load(std::memory_order_relaxed);
+                if (afterSwap >= beforeSwap)
+                    desktop_video::observeOpenGlVsyncDelay(now, now - syncStart, afterSwap - beforeSwap);
+            }
+#endif
 #ifdef PS2X_DESKTOP_VIDEO
             tracePresentation("flush-swap-poll", swapStart);
 #endif
@@ -3618,7 +3653,7 @@ void PS2Runtime::run()
                                      desktop_video::frameGenerationAvailable();
         const bool interpolationEnabled = frameGeneration && !hostmenu::isOpen() && !savestates::busy();
         const bool frameCap30 = native_renderer::tuning().frameCap30;
-        desktop_video::updatePresentation(visible && hostmenu::settings().vsync, frameCap30, frameGeneration);
+        desktop_video::updatePresentation(hostmenu::settings().vsync, frameCap30, frameGeneration, visible);
 #else
         {
             // Renderer setting 'Cap at 30 fps': the picture shown every other

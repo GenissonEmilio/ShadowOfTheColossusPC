@@ -263,6 +263,7 @@ namespace
     };
     std::optional<WindowTraceState> lastWindowTrace;
     std::atomic<bool> windowVsyncSynchronized{};
+    OpenGlVsyncRecovery vsyncRecovery;
 
     bool traceWindowEnabled()
     {
@@ -304,6 +305,20 @@ namespace
 bool focusedBorderlessVsync()
 {
     return windowVsyncSynchronized.load(std::memory_order_relaxed);
+}
+
+bool watchOpenGlVsync()
+{
+    return vsyncRecovery.hardware() && IsWindowState(FLAG_VSYNC_HINT) &&
+           IsWindowFocused() && !IsWindowResized();
+}
+
+void observeOpenGlVsyncDelay(uint64_t nowUs, uint64_t durationUs, uint64_t guestSubmissions)
+{
+    if (watchOpenGlVsync() && vsyncRecovery.observe(nowUs, durationUs, guestSubmissions))
+        std::fprintf(stderr, "[present-sync] Windows OpenGL using software pacing after a %.2f ms "
+                     "presentation stall with %llu guest submissions; toggle VSync to retry hardware sync\n",
+                     durationUs / 1000.0, static_cast<unsigned long long>(guestSubmissions));
 }
 #endif
 
@@ -425,6 +440,18 @@ void setFullscreen(bool enabled)
 
 void updatePresentation(bool vsync, bool cap30, bool frameGeneration)
 {
+    updatePresentation(vsync, cap30, frameGeneration, true);
+}
+
+void updatePresentation(bool vsync, bool cap30, bool frameGeneration, bool visible)
+{
+    bool softwareVsync = false;
+#if defined(_WIN32) && !defined(__linux__)
+    vsyncRecovery.setRequested(vsync);
+    softwareVsync = visible && vsyncRecovery.software();
+    vsync = vsyncRecovery.hardware();
+#endif
+    vsync = visible && vsync;
 #if defined(__ANDROID__)
     const EGLSurface surface = eglGetCurrentSurface(EGL_DRAW);
     const unsigned int generation = sotcAndroidSurfaceGeneration();
@@ -466,7 +493,7 @@ void updatePresentation(bool vsync, bool cap30, bool frameGeneration)
 #endif
 
     const double now = GetTime();
-    if ((vsync || frameGeneration) && now >= nextRefreshCheck)
+    if ((vsync || softwareVsync || frameGeneration) && now >= nextRefreshCheck)
     {
 #if defined(__ANDROID__)
         refreshRate = static_cast<int>(std::lround(ps2x::android::displayRefreshRate()));
@@ -479,7 +506,11 @@ void updatePresentation(bool vsync, bool cap30, bool frameGeneration)
     // Leave headroom above the monitor clock to avoid a second limiter
     // making synchronized swaps miss refreshes. Bound the frame rate even
     // when a driver or virtual display ignores the requested swap interval.
-    const int limit = presentationLimit(refreshRate, vsync, cap30, frameGeneration);
+    int limit = presentationLimit(refreshRate, vsync, cap30, frameGeneration);
+#if defined(_WIN32) && !defined(__linux__)
+    if (softwareVsync)
+        limit = softwareVsyncLimit(refreshRate, cap30, frameGeneration);
+#endif
     if (limit != frameLimit)
     {
         frameLimit = limit;
@@ -731,6 +762,7 @@ void shutdown()
     nextRefreshCheck = 0.0;
 #if defined(_WIN32) && !defined(__linux__)
     lastWindowTrace.reset();
+    vsyncRecovery = {};
     windowVsyncSynchronized.store(false, std::memory_order_relaxed);
 #endif
 #if defined(__ANDROID__)

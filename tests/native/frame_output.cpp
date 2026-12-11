@@ -54,6 +54,31 @@ int main()
     static_assert(presentationLimit(60, false, false, true) == 60);
     static_assert(!desktop_video::presentationStalled(99999u));
     static_assert(desktop_video::presentationStalled(100000u));
+    using desktop_video::OpenGlVsyncRecovery;
+    using desktop_video::softwareVsyncLimit;
+    static_assert(softwareVsyncLimit(50, false, false) == 50);
+    static_assert(softwareVsyncLimit(144, false, false) == 60);
+    static_assert(softwareVsyncLimit(144, false, true) == 144);
+    static_assert(softwareVsyncLimit(360, false, true) == 240);
+    static_assert(softwareVsyncLimit(144, true, true) == 30);
+    OpenGlVsyncRecovery sync;
+    assert(!sync.observe(600000u, 600000u, 37));
+    sync.setRequested(true);
+    assert(sync.hardware() && !sync.software());
+    assert(!sync.observe(700000u, 95000u, 5));
+    assert(!sync.observe(1500000u, 700000u, 0));
+    assert(!sync.observe(2000000u, 150000u, 8));
+    assert(!sync.observe(13000000u, 150000u, 8)); // Old stall has expired.
+    assert(sync.observe(14000000u, 150000u, 8));
+    sync.setRequested(true);
+    assert(!sync.hardware() && sync.software()); // Keeps fallback until an explicit off/on.
+    sync.setRequested(false);
+    assert(!sync.hardware() && !sync.software());
+    sync.setRequested(true);
+    assert(sync.hardware());
+    assert(sync.observe(15000000u, 603080u, 37));
+    std::puts("PASS: OpenGL VSync recovery distinguishes isolated delays from host stalls");
+
     using desktop_video::canBufferFrame;
     static_assert(canBufferFrame(12, 13, 11, 0, 25000));
     static_assert(!canBufferFrame(12, 13, 0, 0, 25000)); // no previously shown frame
