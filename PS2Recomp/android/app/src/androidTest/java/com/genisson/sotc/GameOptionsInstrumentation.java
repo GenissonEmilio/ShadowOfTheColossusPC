@@ -19,10 +19,14 @@ final class GameOptionsInstrumentation {
             Context isolated = new ContextWrapper(context) {
                 @Override public SharedPreferences getSharedPreferences(String name, int mode) { return test; }
             };
-            check(GraphicsRenderer.requested(isolated) == GraphicsRenderer.AUTOMATIC, "initial renderer is not Automatic");
-            GraphicsRenderer.request(isolated, GraphicsRenderer.VULKAN);
-            check(GraphicsRenderer.requested(isolated) == GraphicsRenderer.VULKAN, "Vulkan request did not persist");
-            check(GraphicsRenderer.validated(33) == GraphicsRenderer.AUTOMATIC, "invalid renderer was not sanitized");
+            int defaultRenderer = BuildConfig.EXPERIMENTAL_VULKAN
+                    ? GraphicsRenderer.AUTOMATIC : GraphicsRenderer.OPENGL_ES;
+            int requestedRenderer = BuildConfig.EXPERIMENTAL_VULKAN
+                    ? GraphicsRenderer.VULKAN : GraphicsRenderer.OPENGL_ES;
+            check(GraphicsRenderer.requested(isolated) == defaultRenderer, "unexpected initial renderer");
+            test.edit().putInt(GraphicsRenderer.EXTRA_RENDERER, GraphicsRenderer.VULKAN).apply();
+            check(GraphicsRenderer.requested(isolated) == requestedRenderer, "stored Vulkan choice was not gated");
+            check(GraphicsRenderer.validated(33) == defaultRenderer, "invalid renderer was not sanitized");
 
             test.edit().putFloat(RENDER_SCALE.name(), 3f).putFloat(ANTI_ALIASING.name(), 1f)
                     .putFloat(FRAME_GENERATION.name(), 1f).apply();

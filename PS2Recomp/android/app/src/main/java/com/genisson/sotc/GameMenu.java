@@ -188,6 +188,10 @@ final class GameMenu {
     }
 
     private void showRenderer() {
+        if (!BuildConfig.EXPERIMENTAL_VULKAN) {
+            note(R.string.game_renderer_gles_status);
+            return;
+        }
         int active = activity.activeRenderer();
         if (active == GraphicsRenderer.AUTOMATIC) return;
         TextView current = new TextView(activity);

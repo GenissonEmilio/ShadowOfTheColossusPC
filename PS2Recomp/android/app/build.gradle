@@ -1,5 +1,6 @@
 plugins { id 'com.android.application' }
 
+def experimentalVulkan = providers.gradleProperty('sotcExperimentalVulkan').getOrElse('false').toBoolean()
 def portable = providers.gradleProperty('sotcPortable').getOrElse('false').toBoolean()
 def generatedDir = providers.gradleProperty('sotcGeneratedDir').orNull
 def vu1Dir = providers.gradleProperty('sotcVu1Dir').orNull
@@ -73,6 +74,7 @@ android {
         versionName providers.gradleProperty('sotcVersionName').getOrElse('0.2.0')
         manifestPlaceholders = [sotcNativeLib: portable ? 'SotcBootstrap' : 'ps2EntryRunner']
         buildConfigField 'boolean', 'PORTABLE', portable.toString()
+        buildConfigField 'boolean', 'EXPERIMENTAL_VULKAN', experimentalVulkan.toString()
         buildConfigField 'boolean', 'ON_DEVICE_PREPARATION', (onDeviceKit != null).toString()
         testInstrumentationRunner 'com.genisson.sotc.ControlsInstrumentation'
         buildConfigField 'boolean', 'HAS_GAME', hasGame.toString()
@@ -98,6 +100,7 @@ android {
                         "-DSOTC_ANDROID_CAPTURE_MODULES=${captureMissing ? 'ON' : 'OFF'}",
                         "-DPS2X_RUNNER_DIRS=${runnerDirs.replace('\\', '/')}"
                     targets 'ps2EntryRunner'
+                    if (experimentalVulkan) arguments '-DPS2X_ENABLE_VULKAN=ON'
                     if (ffmpegRoot != null) {
                         arguments '-DPS2X_ENABLE_FFMPEG=ON', "-DPS2X_ANDROID_FFMPEG_ROOT=${file(ffmpegRoot).absolutePath.replace('\\', '/')}"
                     }

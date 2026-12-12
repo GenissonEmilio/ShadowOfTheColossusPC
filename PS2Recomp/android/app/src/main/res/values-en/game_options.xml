@@ -66,6 +66,7 @@
     <string name="game_renderer">Renderer</string>
     <string name="game_renderer_auto">Automatic</string>
     <string name="game_renderer_vulkan_experimental">Vulkan (experimental)</string>
+    <string name="game_renderer_gles_status">Renderer · OpenGL ES</string>
     <string name="game_renderer_active">Active renderer · %1$s</string>
     <string name="game_renderer_vulkan_fallback">Vulkan is unavailable. The game is using OpenGL ES.</string>
     <string name="game_cap30">Limit to 30 FPS</string>

@@ -66,6 +66,7 @@
     <string name="game_renderer">レンダラー</string>
     <string name="game_renderer_auto">自動</string>
     <string name="game_renderer_vulkan_experimental">Vulkan（試験的）</string>
+    <string name="game_renderer_gles_status">レンダラー · OpenGL ES</string>
     <string name="game_renderer_active">使用中のレンダラー · %1$s</string>
     <string name="game_renderer_vulkan_fallback">Vulkan を使用できないため、ゲームは OpenGL ES を使用しています。</string>
     <string name="game_cap30">30 FPS に制限</string>

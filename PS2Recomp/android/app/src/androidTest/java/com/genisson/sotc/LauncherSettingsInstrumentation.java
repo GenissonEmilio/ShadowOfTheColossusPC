@@ -28,17 +28,21 @@ final class LauncherSettingsInstrumentation {
             click(ui, settings);
             reveal(ui, settings, AccessibilityNodeInfo::isHeading);
             reveal(ui, graphics, AccessibilityNodeInfo::isHeading);
-            for (String renderer : renderers) reveal(ui, renderer, AccessibilityNodeInfo::isClickable);
-            reveal(ui, renderers[saved], AccessibilityNodeInfo::isSelected);
+            if (BuildConfig.EXPERIMENTAL_VULKAN) {
+                for (String renderer : renderers) reveal(ui, renderer, AccessibilityNodeInfo::isClickable);
+                reveal(ui, renderers[saved], AccessibilityNodeInfo::isSelected);
 
-            int next = saved == GraphicsRenderer.VULKAN ? GraphicsRenderer.OPENGL_ES : GraphicsRenderer.VULKAN;
-            click(ui, renderers[next]);
-            reveal(ui, renderers[next], AccessibilityNodeInfo::isSelected);
-            check(GraphicsRenderer.requested(launcher) == next, "renderer changed visually without saving");
-            if (next == GraphicsRenderer.VULKAN) {
-                int note = GraphicsRenderer.deviceAdvertisesVulkan(launcher)
-                        ? R.string.launcher_renderer_vulkan_experimental : R.string.launcher_renderer_vulkan_unavailable;
-                reveal(ui, labels.getString(note), node -> true);
+                int next = saved == GraphicsRenderer.VULKAN ? GraphicsRenderer.OPENGL_ES : GraphicsRenderer.VULKAN;
+                click(ui, renderers[next]);
+                reveal(ui, renderers[next], AccessibilityNodeInfo::isSelected);
+                check(GraphicsRenderer.requested(launcher) == next, "renderer changed visually without saving");
+                if (next == GraphicsRenderer.VULKAN) {
+                    int note = GraphicsRenderer.deviceAdvertisesVulkan(launcher)
+                            ? R.string.launcher_renderer_vulkan_experimental : R.string.launcher_renderer_vulkan_unavailable;
+                    reveal(ui, labels.getString(note), node -> true);
+                }
+            } else {
+                reveal(ui, labels.getString(R.string.game_renderer_gles_status), node -> true);
             }
 
             click(ui, effects);
@@ -48,7 +52,9 @@ final class LauncherSettingsInstrumentation {
             click(ui, labels.getString(R.string.game_menu_back));
             reveal(ui, settings, AccessibilityNodeInfo::isClickable);
         } finally {
-            test.runOnMainSync(() -> GraphicsRenderer.request(launcher, saved));
+            if (BuildConfig.EXPERIMENTAL_VULKAN) {
+                test.runOnMainSync(() -> GraphicsRenderer.request(launcher, saved));
+            }
         }
     }
 

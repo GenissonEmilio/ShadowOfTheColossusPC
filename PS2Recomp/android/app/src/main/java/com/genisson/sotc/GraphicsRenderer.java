@@ -13,6 +13,7 @@ final class GraphicsRenderer {
     private GraphicsRenderer() {}
 
     static int validated(int value) {
+        if (!BuildConfig.EXPERIMENTAL_VULKAN) return OPENGL_ES;
         return value >= AUTOMATIC && value <= VULKAN ? value : AUTOMATIC;
     }
 

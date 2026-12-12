@@ -70,6 +70,7 @@
     <string name="game_renderer_gles" translatable="false">OpenGL ES</string>
     <string name="game_renderer_vulkan" translatable="false">Vulkan</string>
     <string name="game_renderer_vulkan_experimental">Vulkan experimental</string>
+    <string name="game_renderer_gles_status">Renderizador · OpenGL ES</string>
     <string name="game_renderer_active">Renderizador em uso · %1$s</string>
     <string name="game_renderer_vulkan_fallback">Vulkan indisponível. O jogo está usando OpenGL ES.</string>
     <string-array name="game_renderers">

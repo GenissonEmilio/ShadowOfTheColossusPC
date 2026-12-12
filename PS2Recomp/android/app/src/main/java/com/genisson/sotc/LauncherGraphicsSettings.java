@@ -148,9 +148,13 @@ final class LauncherGraphicsSettings {
         rows = panel();
         add(page, rows, 0);
         note(R.string.launcher_graphics, true);
-        rendererChoices();
-        TextView rendererNote = note(R.string.launcher_renderer_next_start, false);
-        refresh(() -> rendererNote.setText(text(rendererNoteResource())));
+        if (BuildConfig.EXPERIMENTAL_VULKAN) {
+            rendererChoices();
+            TextView rendererNote = note(R.string.launcher_renderer_next_start, false);
+            refresh(() -> rendererNote.setText(text(rendererNoteResource())));
+        } else {
+            note(R.string.game_renderer_gles_status, false);
+        }
 
         boolean wide = activity.getResources().getConfiguration().screenWidthDp >= 700;
         LinearLayout groups = new LinearLayout(activity);
