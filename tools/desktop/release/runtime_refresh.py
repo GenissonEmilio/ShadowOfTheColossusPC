@@ -60,7 +60,13 @@ SUPPORT = {"tools/desktop/compile_inputs.py", "tools/desktop/release/runtime_ref
 # The desktop archives also carry the corresponding source for the Android app.
 SUPPORT |= {
     "PS2Recomp/android/README.md",
+    "PS2Recomp/android/app/build.gradle",
     "PS2Recomp/android/app/src/androidTest/java/com/genisson/sotc/ControlsInstrumentation.java",
+    "PS2Recomp/android/app/src/androidTest/java/com/genisson/sotc/GameOptionsInstrumentation.java",
+    "PS2Recomp/android/app/src/androidTest/java/com/genisson/sotc/LauncherSettingsInstrumentation.java",
+    "PS2Recomp/android/app/src/main/java/com/genisson/sotc/GameMenu.java",
+    "PS2Recomp/android/app/src/main/java/com/genisson/sotc/GraphicsRenderer.java",
+    "PS2Recomp/android/app/src/main/java/com/genisson/sotc/LauncherGraphicsSettings.java",
     "PS2Recomp/android/app/src/main/java/com/genisson/sotc/TouchControlsView.java",
     "PS2Recomp/android/app/src/main/java/com/genisson/sotc/TouchInputState.java",
     "tests/android/TouchInputStateTest.java",
@@ -69,8 +75,9 @@ SUPPORT |= {
     "tests/native/vulkan_smoke.cpp",
     "tests/native/widescreen.cpp",
 } | {
-    f"PS2Recomp/android/app/src/main/res/{locale}/strings.xml"
+    f"PS2Recomp/android/app/src/main/res/{locale}/{resource}.xml"
     for locale in ("values", "values-en", "values-es", "values-ja")
+    for resource in ("strings", "game_options")
 }
 
 
