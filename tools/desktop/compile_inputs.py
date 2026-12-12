@@ -53,6 +53,14 @@ RENDERER_OBJECT_COMPATIBILITY = {
         "90fa69302b16a724531acd12a603374b58cccc4d6d7a61a7c54ea6f21ff77a81",
 }
 
+# The v1.2.33 checksum overload is called only by the native host runtime.
+STATE_CHECKSUM_OBJECT_COMPATIBILITY = {
+    # linux-x86_64
+    "de02c4027d520c1ff1608e2cc509278ec313e4edf725ef355b2ca6bd41762750": "90fa69302b16a724531acd12a603374b58cccc4d6d7a61a7c54ea6f21ff77a81",
+    # windows-x86_64
+    "badae772ce1065256ee383133e66ce44720beeca40f4f05cabf2270ae113a159": "fff4dfc42e89511dffeb5af7ebfe2b9a7edaed22bd67b986ed33b15fed7be604",
+}
+
 
 def file_sha256(path):
     digest = hashlib.sha256()
@@ -93,7 +101,8 @@ def input_tree(root):
 
 def guest_compile_inputs(bundle):
     digest = raw_guest_compile_inputs(bundle)
-    return (MPEG_OBJECT_COMPATIBILITY | RENDERER_OBJECT_COMPATIBILITY).get(digest, digest)
+    return (MPEG_OBJECT_COMPATIBILITY | RENDERER_OBJECT_COMPATIBILITY |
+            STATE_CHECKSUM_OBJECT_COMPATIBILITY).get(digest, digest)
 
 
 def raw_guest_compile_inputs(bundle):

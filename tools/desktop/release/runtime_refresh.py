@@ -15,35 +15,36 @@ from build_base import build_base
 from build_input_tool import build_input_tool
 from compile_inputs import file_sha256, guest_compile_inputs, guest_generator_metadata, raw_guest_compile_inputs
 
-BASE_TAG = "v1.2.31"
-BASE_COMMIT = "90aaed7c6d6ab86edfbbbd64102096dc24f03047"
+BASE_TAG = "v1.2.32"
+BASE_COMMIT = "ceaab0042d005dd0c93e6dee20f28482fa3563cd"
 BASE_SHA256 = {
-    "linux-x86_64": "fe451ad8fc68775da4bfb89b990855feb662f18b8f52c8347febf18967d36066",
-    "windows-x86_64": "afe6040e0bf0ab5764c99ceb352aea616816607aed8ccce515a2ea992ee83e59",
+    "linux-x86_64": "c7e08b28c9b1de502751987770c3f8da3056fe1ce51b5c3a68226980432a0c47",
+    "windows-x86_64": "254e575d3fd69d79342710e38b1b228e190d3014dc10766b54a9ca369929f67c",
 }
 BASE_RAW_GUEST_INPUTS = {
-    "linux-x86_64": "e4708030974d50170e265f1e205b5258962395e7cbd920cddfb42cdb7d30cefb",
-    "windows-x86_64": "1b6ae96bdc3fe4da6a526f314b1a086f649e5eb99d9b0e8a033ee0768362aea4",
+    "linux-x86_64": "e3fcc3d1a2c50619fa7563658ad6825f4c74fc6a4a3f4f7629fa8af8b758c889",
+    "windows-x86_64": "0462c536ba5c20a4197fd52cdf22b9e821b3e38a90d4047292b5837365e519d3",
 }
-BASE_IDS = {"linux-x86_64": "7c908801824c09732027736d", "windows-x86_64": "44e18f358be036495119fd86"}
+BASE_IDS = {"linux-x86_64": "7c9a3e03efdee35c4e308dcb", "windows-x86_64": "a764c89bd0376f8f77af42c0"}
 RUNTIME = "lib/libps2_runtime.a"
 IOP = "lib/libps2_iop.a"
 BASE_LIBRARIES = {"linux-x86_64": "lib/libbase.a", "windows-x86_64": "lib/libsotc-windows-base.a"}
 SOURCES = {"PS2Recomp/ps2xRuntime/src/lib/" + name for name in (
     "desktop_video.cpp", "ps2_runtime.cpp", "native/native_renderer_gl.cpp",
-    "native/vulkan/vk_backend.cpp", "native/vulkan/vk_fullscreen_effects.cpp",
+    "native/vulkan/vk_backend.cpp", "state_manager.cpp", "ps2_runtime_state.inc",
 )}
 RENDERER_HEADER = "PS2Recomp/ps2xRuntime/include/runtime/native_renderer.h"
-RUNTIME_SOURCES = SOURCES | {RENDERER_HEADER} | {"PS2Recomp/ps2xRuntime/src/lib/" + name for name in (
+STATE_HEADER = "PS2Recomp/ps2xRuntime/include/runtime/state_manager.h"
+RUNTIME_SOURCES = SOURCES | {RENDERER_HEADER, STATE_HEADER} | {"PS2Recomp/ps2xRuntime/src/lib/" + name for name in (
     "desktop_frame_pacing.h", "native/shared_presentation_slot.h", "native/native_backend.h",
-    "native/vulkan/shaders/effects.frag", "native/vulkan/shaders/native_effects_spv.h",
+    "native/vulkan/vk_fullscreen_effects.cpp", "native/vulkan/shaders/effects.frag", "native/vulkan/shaders/native_effects_spv.h",
     "native/native_renderer.cpp", "native/native_renderer_metal.mm",
     "native/vulkan/vk_recorded_draw.h", "native/vulkan/vk_desktop_render_worker.h",
     "native/vulkan/shaders/native_geometry_layout.h",
 )}
 IOP_SOURCES = {"PS2Recomp/ps2xIOP/src/native/" + name for name in ("sound_mixer.cpp", "sound_mixer.h")}
 BASE_SOURCES = {"game/overrides/" + name for name in (
-    "sotc_native.cpp", "sotc_texture_mods.h", "sotc_texture_dds.h", "sotc_texture_bc7.h",
+    "sotc_native.cpp", "sotc_widescreen.cpp", "sotc_texture_mods.h", "sotc_texture_dds.h", "sotc_texture_bc7.h",
 )} | {RENDERER_HEADER, "PS2Recomp/ps2xRuntime/src/lib/native/native_backend.h"}
 INPUT_SOURCES = {"tools/linux/controller_profile.h", "tools/linux/input_tool.cpp"}
 HOST_SOURCES = RUNTIME_SOURCES | IOP_SOURCES | BASE_SOURCES | INPUT_SOURCES
@@ -56,6 +57,22 @@ SUPPORT = {"tools/desktop/compile_inputs.py", "tools/desktop/release/runtime_ref
            "tools/linux/test_campaign_graphics.sh", "tools/linux/test_skinned_multipass.sh",
            "tests/native/mpeg_cd_drain.cpp", "tests/native/campaign_graphics.cpp",
            "tests/native/skinned_multipass.cpp", "PS2Recomp/ps2xIOP/tests/native_sound_mixer_tests.cpp"}
+# The desktop archives also carry the corresponding source for the Android app.
+SUPPORT |= {
+    "PS2Recomp/android/README.md",
+    "PS2Recomp/android/app/src/androidTest/java/com/genisson/sotc/ControlsInstrumentation.java",
+    "PS2Recomp/android/app/src/main/java/com/genisson/sotc/TouchControlsView.java",
+    "PS2Recomp/android/app/src/main/java/com/genisson/sotc/TouchInputState.java",
+    "tests/android/TouchInputStateTest.java",
+    "tests/native/frame_output.cpp",
+    "tests/native/renderer_colours.cpp",
+    "tests/native/vulkan_smoke.cpp",
+    "tests/native/widescreen.cpp",
+} | {
+    f"PS2Recomp/android/app/src/main/res/{locale}/strings.xml"
+    for locale in ("values", "values-en", "values-es", "values-ja")
+}
+
 
 
 def supports_refresh(inputs):
@@ -178,9 +195,9 @@ def refresh_runtime(compiler, build, system, *, prefix=None):
             if "/Kernel/Stubs/" in relative:
                 data = (ROOT / relative).read_bytes().replace(b"\r\n", b"\n")
                 dest.write_bytes(data.replace(b"\n", b"\r\n") if windows else data)
-            elif relative == RENDERER_HEADER:
-                # This host-only header also lives under the guest include root.
-                # Keep its shipped byte format independent of Git's checkout settings.
+            elif relative in {RENDERER_HEADER, STATE_HEADER}:
+                # Host-only headers in the guest include tree must have stable bytes
+                # regardless of Git's checkout settings.
                 dest.write_bytes(comparable_source(ROOT / relative))
             else:
                 shutil.copy2(ROOT / relative, dest)
