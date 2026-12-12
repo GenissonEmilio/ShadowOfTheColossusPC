@@ -10,6 +10,9 @@
 #include <mutex>
 #include <thread>
 #include <utility>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <sys/resource.h>
+#endif
 namespace savestates
 {
 namespace {
@@ -76,7 +79,14 @@ void startSaveWrite(std::function<void()> write)
 {
     // The executor can take another request only after the previous write completed.
     saveWriter.wait();
-    saveWriter.thread = std::thread(std::move(write));
+    saveWriter.thread = std::thread([write = std::move(write)] {
+#if defined(__linux__) && !defined(__ANDROID__)
+        // This worker contends with the game on dual-core systems while
+        // hashing and writing the archive. Keep the runtime responsive.
+        setpriority(PRIO_PROCESS, 0, 5);
+#endif
+        write();
+    });
 }
 void complete(const std::string &value)
 { std::lock_guard<std::mutex> lock(mutex); message = value; working = false; std::fprintf(stderr,"[state] %s\n",value.c_str()); }
@@ -106,14 +116,40 @@ std::array<Slot, SlotCount> slots()
     }
     return out;
 }
-uint32_t checksum(const std::vector<uint8_t> &bytes)
+uint32_t checksum(std::span<const uint8_t> bytes)
 {
-    static const std::array<uint32_t, 256> table = [] {
-        std::array<uint32_t, 256> t{};
-        for (uint32_t i = 0; i < 256; ++i) { uint32_t c = i; for (int b = 0; b < 8; ++b) c = (c >> 1) ^ ((c & 1) ? 0xedb88320u : 0); t[i] = c; }
-        return t;
+    // Slicing by eight preserves the existing reflected IEEE CRC-32 while
+    // removing the serial dependency through every byte of a large state.
+    static constexpr auto table = [] {
+        std::array<std::array<uint32_t, 256>, 8> values{};
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int bit = 0; bit < 8; ++bit)
+                c = (c >> 1) ^ ((c & 1) ? 0xedb88320u : 0);
+            values[0][i] = c;
+        }
+        for (size_t row = 1; row < values.size(); ++row)
+            for (size_t i = 0; i < values[row].size(); ++i) {
+                const auto previous = values[row - 1][i];
+                values[row][i] = values[0][previous & 255u] ^ (previous >> 8);
+            }
+        return values;
     }();
-    uint32_t c = ~0u; for (uint8_t b : bytes) c = table[(c ^ b) & 255u] ^ (c >> 8);
+    uint32_t c = ~0u;
+    while (bytes.size() >= 8) {
+        const auto first = uint32_t(bytes[0]) | (uint32_t(bytes[1]) << 8) |
+            (uint32_t(bytes[2]) << 16) | (uint32_t(bytes[3]) << 24);
+        c ^= first;
+        c = table[7][c & 255u] ^ table[6][(c >> 8) & 255u] ^ table[5][(c >> 16) & 255u] ^
+            table[4][c >> 24] ^ table[3][bytes[4]] ^ table[2][bytes[5]] ^ table[1][bytes[6]] ^ table[0][bytes[7]];
+        bytes = bytes.subspan(8);
+    }
+    for (const auto byte : bytes)
+        c = table[0][(c ^ byte) & 255u] ^ (c >> 8);
     return ~c;
+}
+
+uint32_t checksum(const std::vector<uint8_t> &bytes) {
+    return checksum(std::span<const uint8_t>(bytes));
 }
 }

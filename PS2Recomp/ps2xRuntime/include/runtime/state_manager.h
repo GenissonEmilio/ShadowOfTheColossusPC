@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <span>
 #include <string>
 #include <vector>
 class PS2Runtime;
@@ -19,6 +20,7 @@ namespace savestates
     std::string status();
     std::array<Slot, SlotCount> slots();
     std::filesystem::path directory();
+    uint32_t checksum(std::span<const uint8_t> bytes);
     uint32_t checksum(const std::vector<uint8_t> &bytes);
     // Runtime executor side; not callable from the UI thread.
     bool take(Action &action, int &slot);

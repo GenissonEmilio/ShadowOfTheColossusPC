@@ -161,10 +161,17 @@ bool PS2Runtime::captureMachineChunks(MachineStateChunks &chunks, std::string &e
     { auto &b=chunks[16]; auto &e=error; if (!(m_stateCaptureHook(*this,b,e))) { error="Native: "+error; return false; } }
     return true;
 }
+namespace {
+    bool writeMachineState(ps2state::Writer &writer, const auto &chunks) {
+        if (!writer.pod(kMachineStateSchema) || !writer.pod(uint32_t(chunks.size()))) return false;
+        for (const auto &chunk : chunks)
+            if (!writer.vector(chunk)) return false;
+        return writer.finish();
+    }
+}
 bool PS2Runtime::encodeMachineState(const MachineStateChunks &chunks, std::vector<uint8_t> &out, std::string &error) {
-    ps2state::Writer w(out,error); w.pod(kMachineStateSchema); w.pod(uint32_t(chunks.size()));
-    for (const auto &b:chunks) w.vector(b);
-    return w.finish();
+    ps2state::Writer writer(out, error);
+    return writeMachineState(writer, chunks);
 }
 bool PS2Runtime::validateMachineState(const std::vector<uint8_t> &blob,std::string &error) {
     MachineStateChunks chunks;
@@ -374,13 +381,23 @@ void PS2Runtime::processStateRequest()
                         savestates::complete(error);
                         return;
                     }
-                    std::vector<uint8_t> payload;
-                    if (!encodeMachineState(chunks,payload,error)) {
-                        savestates::complete("Não foi possível salvar: "+error);
-                        return;
+                    size_t payloadBytes = sizeof(uint32_t) * (2 + chunks.size());
+                    for (const auto &chunk : chunks) {
+                        if (chunk.size() > ps2state::DefaultLimit - payloadBytes) {
+                            savestates::complete("Não foi possível salvar: state chunk exceeds size limit");
+                            return;
+                        }
+                        payloadBytes += chunk.size();
                     }
-                    chunks = {};
+
+                    // Write the machine snapshot straight into the final
+                    // buffer. The on-disk header and payload stay v2/SCP1.
                     std::vector<uint8_t> file;
+#if defined(__ANDROID__)
+                    file.reserve(payloadBytes + kStateFileFixedBytes + ps2state::android::MaxBuildIdBytes);
+#else
+                    file.reserve(payloadBytes + kStateFileHeaderBytes);
+#endif
                     ps2state::Writer w(file,error,kStateFileLimit);
                     w.pod(kStateFileMagic); w.pod(kStateFileVersion); w.pod(kStateFileEndian); w.pod(uint32_t(sizeof(R5900Context)));
 #if defined(__ANDROID__)
@@ -388,8 +405,18 @@ void PS2Runtime::processStateRequest()
 #else
                     w.pod(kMachineStateSchema); w.pod(elfBytes);
 #endif
-                    w.pod(elfCrc); w.pod(timestamp); w.pod(savestates::checksum(payload)); w.vector(payload);
-                    if (!w.finish() || !atomicStateFile(path,file,error)) {
+                    w.pod(elfCrc); w.pod(timestamp);
+                    const auto checksumOffset = file.size();
+                    w.pod(uint32_t{0}); w.pod(static_cast<uint32_t>(payloadBytes));
+                    const auto payloadOffset = file.size();
+                    if (!writeMachineState(w, chunks)) {
+                        savestates::complete("Não foi possível salvar: "+error);
+                        return;
+                    }
+                    chunks = {};
+                    const auto checksum = savestates::checksum(std::span<const uint8_t>(file).subspan(payloadOffset));
+                    std::memcpy(file.data() + checksumOffset, &checksum, sizeof(checksum));
+                    if (!atomicStateFile(path,file,error)) {
                         savestates::complete("Não foi possível salvar: "+error);
                         return;
                     }
