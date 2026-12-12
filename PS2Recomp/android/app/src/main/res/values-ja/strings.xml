@@ -7,7 +7,7 @@
     <string name="launcher_language">言語</string>
     <string name="launcher_language_save_failed">選択した言語を保存できませんでした。</string>
     <string name="launcher_touch_title">タッチ操作</string>
-    <string name="launcher_touch_help">左スティックでワンダを動かします。右側の空いている場所をドラッグすると周囲を見渡せます。\n\n「つかむ」を押し続けてよじ登ります。「ジャンプ」と組み合わせることもできます。剣や弓は「攻撃」で使います。「アグロ」で馬を呼んだり、走らせたりできます。\n\n「マップ」でゲーム内の地図を開きます。「メニュー」で設定を開き、操作を調整できます。</string>
+    <string name="launcher_touch_help">左スティックでワンダを動かします。右側の空いている場所をドラッグすると周囲を見渡せます。\n\n「つかむ」を押し続けてよじ登ります。「ジャンプ」と組み合わせることもできます。剣や弓は「攻撃」で使います。「アグロ」で馬を呼んだり、走らせたりできます。\n\n「マップ」でゲーム内の地図を開きます。ポーズメニューの項目は方向キーで選択できます。「メニュー」で設定を開き、操作を調整できます。</string>
     <string name="launcher_ok">了解</string>
     <string name="launcher_disc_edition">PS2ディスク · 北米版 SCUS‑97472</string>
     <string name="launcher_saves">セーブデータはゲームファイルとは別に保存されます。</string>

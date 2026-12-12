@@ -77,6 +77,8 @@ public final class ControlsInstrumentation extends Instrumentation {
             tests++;
             verifyMapAndMenu(view, probe);
             tests++;
+            verifyDpad(view, probe);
+            tests++;
             verifyLayoutPersistence(activity, view, preferences, probe);
             tests++;
             if (BuildConfig.PORTABLE) {
@@ -291,15 +293,54 @@ public final class ControlsInstrumentation extends Instrumentation {
         });
     }
 
+    private void verifyDpad(TouchControlsView view, Probe probe) throws Exception {
+        onMain(() -> {
+            RectF bounds = view.dpadBounds();
+            Contact center = Contact.at(15, bounds);
+            float offset = bounds.width() * .31f;
+            Contact[] directions = {center.offset(0, -offset), center.offset(offset, 0),
+                    center.offset(0, offset), center.offset(-offset, 0)};
+            int[] buttons = {0x0010, 0x0020, 0x0040, 0x0080};
+            TouchSequence touch = new TouchSequence(view);
+            for (int i = 0; i < buttons.length; i++) {
+                touch.send(MotionEvent.ACTION_DOWN, directions[i]);
+                check(probe.buttons == buttons[i] && probe.moveX == 0 && probe.moveY == 0,
+                        "D-pad did not send the expected digital direction: " + buttons[i]);
+                touch.send(MotionEvent.ACTION_UP, directions[i]);
+                check(probe.isNeutral(), "D-pad direction remained held after release");
+            }
+
+            RectF analog = view.controlBounds(0);
+            Contact move = Contact.at(12, analog).offset(-analog.width() * .30f, 0);
+            touch.send(MotionEvent.ACTION_DOWN, move);
+            check(probe.moveX < -.5f && probe.buttons == 0, "analog stopped sending map movement");
+            touch.send(pointerAction(MotionEvent.ACTION_POINTER_DOWN, 1), move, center);
+            check(probe.buttons == 0, "D-pad center produced a direction");
+            touch.send(MotionEvent.ACTION_MOVE, move, directions[0]);
+            check(probe.moveX < -.5f && probe.buttons == buttons[0],
+                    "D-pad navigation overrode the analog axes");
+            touch.send(MotionEvent.ACTION_MOVE, move, directions[2]);
+            check(probe.buttons == buttons[2], "sliding on the D-pad did not replace the previous direction");
+            touch.send(MotionEvent.ACTION_MOVE, move, center);
+            check(probe.buttons == 0, "sliding back to the D-pad center did not neutralize the direction");
+            touch.send(MotionEvent.ACTION_MOVE, move, directions[3]);
+            touch.send(MotionEvent.ACTION_CANCEL, move, directions[3]);
+            check(probe.isNeutral(), "cancelling the D-pad drag left guest input held");
+        });
+    }
+
     private void verifyLayoutPersistence(Activity activity, TouchControlsView view,
             SharedPreferences preferences, Probe probe) throws Exception {
         RectF defaults = new RectF();
         RectF moved = new RectF();
         RectF menuDefault = new RectF();
         RectF menuMoved = new RectF();
+        RectF dpadDefault = new RectF();
+        RectF dpadMoved = new RectF();
         onMain(() -> {
             defaults.set(view.controlBounds(TouchInputState.TRIANGLE));
             menuDefault.set(view.menuBounds());
+            dpadDefault.set(view.dpadBounds());
             view.setEditing(true);
             check(view.isEditing(), "could not enter edit mode");
             TouchSequence touch = new TouchSequence(view);
@@ -322,6 +363,14 @@ public final class ControlsInstrumentation extends Instrumentation {
             check(menuMoved.centerX() - menuDefault.centerX() > menuDefault.width() * .65f
                             && probe.menus == menus && probe.isNeutral(),
                     "drag did not move Menu without activating it");
+            Contact dpad = Contact.at(15, dpadDefault);
+            Contact newDpad = dpad.offset(dpadDefault.width() * .50f, 0);
+            touch.send(MotionEvent.ACTION_DOWN, dpad);
+            touch.send(MotionEvent.ACTION_MOVE, newDpad);
+            touch.send(MotionEvent.ACTION_UP, newDpad);
+            dpadMoved.set(view.dpadBounds());
+            check(near(dpadMoved.centerX(), newDpad.x) && probe.isNeutral(),
+                    "drag did not move the D-pad without activating it");
             view.setEditing(false);
             view.setControlScale(1.18f);
             view.setOpacity(.55f);
@@ -337,6 +386,9 @@ public final class ControlsInstrumentation extends Instrumentation {
             check(near(reloaded.menuBounds().centerX(), menuMoved.centerX())
                             && near(reloaded.menuBounds().centerY(), menuMoved.centerY()),
                     "new HUD did not restore the Menu position");
+            check(near(reloaded.dpadBounds().centerX(), dpadMoved.centerX())
+                            && near(reloaded.dpadBounds().centerY(), dpadMoved.centerY()),
+                    "new HUD did not restore the D-pad position");
             check(reloaded.getControlScale() == 1.18f && reloaded.getOpacity() == .55f
                             && reloaded.getCameraSensitivity() == 1.7f && reloaded.isCameraXInverted()
                             && !reloaded.isCameraYInverted(), "new HUD did not restore tuning");
@@ -350,6 +402,9 @@ public final class ControlsInstrumentation extends Instrumentation {
             check(near(reloaded.menuBounds().centerX(), menuDefault.centerX())
                             && near(reloaded.menuBounds().centerY(), menuDefault.centerY()),
                     "full reset did not restore the default Menu position");
+            check(near(reloaded.dpadBounds().centerX(), dpadDefault.centerX())
+                            && near(reloaded.dpadBounds().centerY(), dpadDefault.centerY()),
+                    "full reset did not restore the default D-pad position");
             check(reloaded.getControlScale() == 1 && reloaded.getCameraSensitivity() == 1
                             && !reloaded.isCameraXInverted() && !reloaded.isCameraYInverted(),
                     "full reset did not restore default tuning");

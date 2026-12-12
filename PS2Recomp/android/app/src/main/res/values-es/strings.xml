@@ -7,7 +7,7 @@
     <string name="launcher_language">Idioma</string>
     <string name="launcher_language_save_failed">No se pudo guardar el idioma seleccionado.</string>
     <string name="launcher_touch_title">Controles táctiles</string>
-    <string name="launcher_touch_help">Mueve a Wander con la palanca izquierda. Desliza el dedo por un espacio libre a la derecha para mirar alrededor.\n\nMantén pulsado Agarrar para trepar y combínalo con Saltar. Usa Atacar para la espada o el arco. Agro llama al caballo o lo anima a correr.\n\nToca Mapa para abrir el mapa del juego. Toca Menú para abrir las opciones y ajustar los controles.</string>
+    <string name="launcher_touch_help">Mueve a Wander con la palanca izquierda. Desliza el dedo por un espacio libre a la derecha para mirar alrededor.\n\nMantén pulsado Agarrar para trepar y combínalo con Saltar. Usa Atacar para la espada o el arco. Agro llama al caballo o lo anima a correr.\n\nToca Mapa para abrir el mapa del juego. Usa la cruceta para navegar por las opciones de pausa. Toca Menú para abrir las opciones y ajustar los controles.</string>
     <string name="launcher_ok">Entendido</string>
     <string name="launcher_disc_edition">Disco de PS2 · edición estadounidense SCUS‑97472</string>
     <string name="launcher_saves">Tus partidas guardadas están separadas de los archivos del juego.</string>

@@ -3,6 +3,7 @@ package com.genisson.sotc;
 public final class TouchInputStateTest {
     public static void main(String[] args) {
         ps2ButtonBits();
+        dpadDirections();
         gripWhileMovingAndJumping();
         slideButtonsAndSharedHolds();
         cameraWithOtherFingers();
@@ -21,7 +22,9 @@ public final class TouchInputStateTest {
         equal(0x0001, TouchInputState.SELECT, "select bit");
         equal(0x0008, TouchInputState.START, "start bit");
         equal(TouchInputState.START, TouchInputState.MAP, "map uses PS2 Start");
+        equal(0x0010, TouchInputState.UP, "d-pad up bit");
         equal(0x0020, TouchInputState.RIGHT, "d-pad right bit");
+        equal(0x0040, TouchInputState.DOWN, "d-pad down bit");
         equal(0x0080, TouchInputState.LEFT, "d-pad left bit");
         equal(0x0400, TouchInputState.L1, "L1 bit");
         equal(0x0800, TouchInputState.R1, "R1 bit");
@@ -29,6 +32,16 @@ public final class TouchInputStateTest {
         equal(0x2000, TouchInputState.CIRCLE, "circle bit");
         equal(0x4000, TouchInputState.CROSS, "cross bit");
         equal(0x8000, TouchInputState.SQUARE, "square bit");
+    }
+
+    private static void dpadDirections() {
+        equal(0, TouchInputState.dpadDirection(.1f, -.2f), "D-pad center is neutral");
+        equal(TouchInputState.UP, TouchInputState.dpadDirection(0, -.6f), "D-pad up");
+        equal(TouchInputState.RIGHT, TouchInputState.dpadDirection(.6f, 0), "D-pad right");
+        equal(TouchInputState.DOWN, TouchInputState.dpadDirection(0, .6f), "D-pad down");
+        equal(TouchInputState.LEFT, TouchInputState.dpadDirection(-.6f, 0), "D-pad left");
+        equal(TouchInputState.LEFT, TouchInputState.dpadDirection(-.7f, .6f), "diagonal chooses dominant axis");
+        equal(TouchInputState.UP, TouchInputState.dpadDirection(-.6f, -.6f), "diagonal chooses one direction");
     }
 
     private static void gripWhileMovingAndJumping() {

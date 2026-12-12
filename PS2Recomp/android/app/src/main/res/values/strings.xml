@@ -9,7 +9,7 @@
     <string name="launcher_language">Idioma</string>
     <string name="launcher_language_save_failed">Não foi possível guardar o idioma selecionado.</string>
     <string name="launcher_touch_title">Controles touch</string>
-    <string name="launcher_touch_help">Mova Wander com o analógico esquerdo. Arraste a área livre à direita para olhar ao redor.\n\nSegure Agarrar para escalar e combine com Pular. Use Atacar para a espada ou o arco. Agro chama ou estimula o cavalo.\n\nToque em Mapa para abrir o mapa do jogo. Toque em Menu para abrir as opções e ajustar os controles.</string>
+    <string name="launcher_touch_help">Mova Wander com o analógico esquerdo. Arraste a área livre à direita para olhar ao redor.\n\nSegure Agarrar para escalar e combine com Pular. Use Atacar para a espada ou o arco. Agro chama ou estimula o cavalo.\n\nToque em Mapa para abrir o mapa do jogo. Use o direcional de setas para navegar nas opções da pausa. Toque em Menu para abrir as opções e ajustar os controles.</string>
     <string name="launcher_ok">Entendi</string>
     <string name="launcher_disc_edition">Disco de PS2 · edição americana SCUS‑97472</string>
     <string name="launcher_saves">Seus saves ficam separados dos arquivos do jogo.</string>

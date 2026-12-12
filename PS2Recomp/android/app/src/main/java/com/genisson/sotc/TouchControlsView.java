@@ -45,6 +45,7 @@ public final class TouchControlsView extends View {
     private final Typeface labelTypeface = Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
     private final Control movement = new Control("movement", 0, 0, .225f, .71f, .153f);
+    private final Control dpad = new Control("dpad", 0, 0, .365f, .265f, .106f);
     private final Control menu = new Control("pause", R.string.hud_menu, 0, .095f, .091f, .060f);
     private final Control[] controls = {
         movement,
@@ -56,7 +57,8 @@ public final class TouchControlsView extends View {
         new Control("attack", R.string.hud_attack, TouchInputState.SQUARE, -.205f, .701f, .076f),
         new Control("action", R.string.hud_action, TouchInputState.CIRCLE, -.392f, .619f, .076f),
         new Control("agro", R.string.hud_agro, TouchInputState.CROSS, -.511f, .819f, .076f),
-        new Control("map", R.string.hud_map, TouchInputState.MAP, -.095f, .091f, .060f)
+        new Control("map", R.string.hud_map, TouchInputState.MAP, -.095f, .091f, .060f),
+        dpad
     };
 
     private final Runnable cameraIdle = this::onCameraIdle;
@@ -420,7 +422,7 @@ public final class TouchControlsView extends View {
                 invalidate();
             }
         } else {
-            input.pointerDown(id, x, y, event.getEventTime(), buttonOf(control),
+            input.pointerDown(id, x, y, event.getEventTime(), buttonOf(control, x, y),
                     control == movement, isCameraArea(x, y, control));
         }
     }
@@ -461,7 +463,7 @@ public final class TouchControlsView extends View {
             }
             float x = event.getX(index);
             float y = event.getY(index);
-            int button = index == cameraIndex ? 0 : buttonOf(controlAt(x, y));
+            int button = index == cameraIndex ? 0 : buttonOf(controlAt(x, y), x, y);
             input.pointerMove(id, x, y, event.getEventTime(), button);
         }
     }
@@ -513,7 +515,7 @@ public final class TouchControlsView extends View {
         Control closest = null;
         float bestDistance = Float.POSITIVE_INFINITY;
         for (Control control : controls) {
-            if (hit(control, x, y)) {
+            if (control != dpad && hit(control, x, y)) {
                 float distance = normalizedDistanceSquared(control, x, y);
                 if (distance < bestDistance) {
                     bestDistance = distance;
@@ -521,7 +523,7 @@ public final class TouchControlsView extends View {
                 }
             }
         }
-        return closest;
+        return closest == null && hit(dpad, x, y) ? dpad : closest;
     }
 
     private boolean isCameraArea(float x, float y, Control control) {
@@ -542,24 +544,34 @@ public final class TouchControlsView extends View {
         return dx * dx + dy * dy;
     }
 
-    private static int buttonOf(Control control) {
-        return control == null ? 0 : control.button;
+    private int buttonOf(Control control, float x, float y) {
+        if (control != dpad) {
+            return control == null ? 0 : control.button;
+        }
+        return TouchInputState.dpadDirection((x - dpad.x) / dpad.radius, (y - dpad.y) / dpad.radius);
     }
 
     // A zero button identifies the left analog control.
     RectF controlBounds(int button) {
         for (Control control : controls) {
             if (control.button == button) {
-                return new RectF(control.x - control.radius, control.y - control.radius,
-                        control.x + control.radius, control.y + control.radius);
+                return boundsOf(control);
             }
         }
         throw new IllegalArgumentException("Unknown touch control: " + button);
     }
 
     RectF menuBounds() {
-        return new RectF(menu.x - menu.radius, menu.y - menu.radius,
-                menu.x + menu.radius, menu.y + menu.radius);
+        return boundsOf(menu);
+    }
+
+    RectF dpadBounds() {
+        return boundsOf(dpad);
+    }
+
+    private static RectF boundsOf(Control control) {
+        return new RectF(control.x - control.radius, control.y - control.radius,
+                control.x + control.radius, control.y + control.radius);
     }
 
     private void onCameraIdle() {
@@ -603,10 +615,11 @@ public final class TouchControlsView extends View {
         if (editing) {
             drawEditor(canvas);
         }
+        drawDpad(canvas);
         for (Control control : controls) {
             if (control == movement) {
                 drawMovement(canvas);
-            } else {
+            } else if (control != dpad) {
                 drawButton(canvas, control, (drawnButtons & control.button) != 0);
             }
         }
@@ -655,6 +668,28 @@ public final class TouchControlsView extends View {
         path.lineTo(x - .085f, y);
         path.close();
         canvas.drawPath(path, paint);
+        canvas.restore();
+    }
+
+    private void drawDpad(Canvas canvas) {
+        canvas.save();
+        canvas.translate(dpad.x, dpad.y);
+        canvas.scale(dpad.radius, dpad.radius);
+        float visibility = editing ? 1 : opacity;
+        drawStoneRim(canvas, visibility, dragControl == dpad);
+        for (int button = TouchInputState.UP; button <= TouchInputState.LEFT; button <<= 1) {
+            boolean pressed = (drawnButtons & button) != 0;
+            fill(pressed ? BRONZE_FILL : RIM, visibility);
+            float center = TouchInputState.DPAD_CENTER;
+            canvas.drawRoundRect(-center, -.80f, center, -center, .08f, .08f, paint);
+            stroke(pressed ? GOLD : IVORY, visibility, .064f);
+            path.rewind();
+            path.moveTo(-.115f, -.49f);
+            path.lineTo(0, -.62f);
+            path.lineTo(.115f, -.49f);
+            canvas.drawPath(path, paint);
+            canvas.rotate(90);
+        }
         canvas.restore();
     }
 

@@ -50,7 +50,8 @@ from the SCUS-97472 disc.
 - Start a drag in an empty area on the right to move the camera. The same finger
   can cross buttons without activating them.
 - **Focus** uses PS2 L1 and **Weapon** uses D-pad left or right.
-- **Map** (**Mapa**) sends PS2 Start to open the original in-game map.
+- **Map** (**Mapa**) sends PS2 Start to open the original in-game map. Use the
+  four-way directional pad to navigate the in-game pause options.
 - The diamond **Menu** button opens the port options, the Android equivalent of
   the desktop F1 menu.
 - Select **Menu → Touch controls → Move buttons** to edit positions. Tap **Menu**

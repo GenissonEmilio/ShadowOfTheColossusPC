@@ -7,7 +7,7 @@
     <string name="launcher_language">Language</string>
     <string name="launcher_language_save_failed">Could not save the selected language.</string>
     <string name="launcher_touch_title">Touch controls</string>
-    <string name="launcher_touch_help">Move Wander with the left stick. Drag an empty area on the right to look around.\n\nHold Grab to climb and combine it with Jump. Use Attack for the sword or bow. Agro calls or urges the horse on.\n\nTap Map to open the game map. Tap Menu to open the options and adjust the controls.</string>
+    <string name="launcher_touch_help">Move Wander with the left stick. Drag an empty area on the right to look around.\n\nHold Grab to climb and combine it with Jump. Use Attack for the sword or bow. Agro calls or urges the horse on.\n\nTap Map to open the game map. Use the directional pad to navigate the in-game pause options. Tap Menu to open the options and adjust the controls.</string>
     <string name="launcher_ok">Got it</string>
     <string name="launcher_disc_edition">PS2 disc · US edition SCUS‑97472</string>
     <string name="launcher_saves">Your saves are stored separately from the game files.</string>

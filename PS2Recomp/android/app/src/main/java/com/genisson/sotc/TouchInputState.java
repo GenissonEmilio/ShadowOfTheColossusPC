@@ -6,7 +6,9 @@ final class TouchInputState {
     static final int SELECT = 1;
     static final int START = 1 << 3;
     static final int MAP = START;
+    static final int UP = 1 << 4;
     static final int RIGHT = 1 << 5;
+    static final int DOWN = 1 << 6;
     static final int LEFT = 1 << 7;
     static final int L1 = 1 << 10;
     static final int R1 = 1 << 11;
@@ -14,6 +16,7 @@ final class TouchInputState {
     static final int CIRCLE = 1 << 13;
     static final int CROSS = 1 << 14;
     static final int SQUARE = 1 << 15;
+    static final float DPAD_CENTER = .24f;
 
     private static final int NO_POINTER = -1;
     private static final int POINTER_ID_COUNT = 32;
@@ -146,6 +149,16 @@ final class TouchInputState {
         moveY = 0;
         cameraPointer = NO_POINTER;
         clearCameraAxes();
+    }
+
+    static int dpadDirection(float x, float y) {
+        if (Math.max(Math.abs(x), Math.abs(y)) <= DPAD_CENTER) {
+            return 0;
+        }
+        if (Math.abs(x) > Math.abs(y)) {
+            return x < 0 ? LEFT : RIGHT;
+        }
+        return y < 0 ? UP : DOWN;
     }
 
     private void updateMovement(float x, float y) {
