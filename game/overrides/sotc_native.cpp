@@ -3474,8 +3474,19 @@ namespace sotc_native
         syncLayersFromSdk(rdram);
     }
 
+    // USA shadowDisp calls iosDlPopLayer after chaining the volume. The
+    // skinned caller tail-jumps to the generated function, bypassing entry hooks.
+    constexpr uint32_t kShadowPopSkinned = 0x0109E1C4u, kShadowPopRigid = 0x0109E274u;
+    void shadowCapture(uint32_t chain, uint32_t model, bool skinnedShadow);
+
     void popLayerHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
+        const uint32_t caller = GPR_U32(ctx, 31);
+        if (ctx->pc == kPopLayer && (caller == kShadowPopSkinned || caller == kShadowPopRigid))
+        {
+            syncFrame(rdram, runtime);
+            shadowCapture(GPR_U32(ctx, 18), GPR_U32(ctx, 17), caller == kShadowPopSkinned);
+        }
         g_popLayer(rdram, ctx, runtime);
         syncLayersFromSdk(rdram);
     }
@@ -3740,7 +3751,7 @@ namespace sotc_native
     }
 
     // ---- Shadows: shadowDisp -------------------------------------------------
-    constexpr uint32_t kShadowDisp = 0x0109E0E8u, kPalShadowDisp = 0x01099540u;
+    constexpr uint32_t kPalShadowDisp = 0x01099540u;
     constexpr uint32_t kPalShadowPending = 0x01195AE0u, kPalShadowDebug = 0x01195AE8u;
     PS2Runtime::RecompiledFunction g_shadowDisp = nullptr;
 
@@ -3760,21 +3771,23 @@ namespace sotc_native
 
     void shadowDispHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        if (g_palNativePreview)
+        g_ram = rdram;
+        // shadowReset opens the PAL shadow pass and shadowDraw closes it.
+        // The game's debug branch sends visible volumes to layer 3.
+        if (ctx->pc != kPalShadowDisp || !word(kPalShadowPending) || word(kPalShadowDebug))
         {
-            g_ram = rdram;
-            // shadowReset opens the shadow pass and shadowDraw closes it.
-            // The game's debug branch sends visible volumes to layer 3.
-            if (ctx->pc != kPalShadowDisp || !word(kPalShadowPending) || word(kPalShadowDebug))
-            {
-                g_shadowDisp(rdram, ctx, runtime);
-                return;
-            }
+            g_shadowDisp(rdram, ctx, runtime);
+            return;
         }
         syncFrame(rdram, runtime);
         const uint32_t chain = GPR_U32(ctx, 4), model = GPR_U32(ctx, 5);
         const bool skinnedShadow = GPR_U32(ctx, 10) != 0u;
         g_shadowDisp(rdram, ctx, runtime);
+        shadowCapture(chain, model, skinnedShadow);
+    }
+
+    void shadowCapture(uint32_t chain, uint32_t model, bool skinnedShadow)
+    {
         HookTimer hookTimer;
         const bool shadows = native_renderer::tuning().shadows;
         static const bool idColours = std::getenv("SOTC_NATIVE_IDCOLOR") != nullptr;
@@ -5594,11 +5607,6 @@ void installSotcNative(PS2Runtime &runtime)
     {
         g_spriteTexFast = runtime.lookupFunction(kSpriteTexFast);
         runtime.registerFunction(kSpriteTexFast, spriteTexFastHook);
-    }
-    if (runtime.hasFunction(kShadowDisp))
-    {
-        g_shadowDisp = runtime.lookupFunction(kShadowDisp);
-        runtime.registerFunction(kShadowDisp, shadowDispHook);
     }
     if (runtime.hasFunction(kPtclEnv) && runtime.hasFunction(kPtclVtx))
     {

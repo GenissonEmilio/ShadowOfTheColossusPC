@@ -2178,11 +2178,14 @@ namespace native_renderer::detail
                     return false;
 
                 const auto blend = static_cast<size_t>(state.blend) < m_pipelines.size() ? state.blend : Blend::Normal;
-                const bool backdrop = state.screen || state.background;
-                const bool testDepth = !backdrop || state.screenDepthTest;
+                // The backdrop pass has its own freshly-cleared depth attachment.
+                // The main scene starts with fresh Z after the backdrop is copied.
+                const bool depthBackdrop = fogActive() && state.background && !state.reflectionSource;
+                const bool depthFree = state.screen || (state.background && !depthBackdrop);
+                const bool testDepth = !depthFree || state.screenDepthTest;
                 const bool writeDepth = testDepth && !state.screenDepthTest && !state.overlay && !state.noDepthWrite &&
                     (blend != Blend::Additive || state.writeDepth);
-                // FB_ONLY still keeps the backdrop's color when there is no depth phase.
+                // FB_ONLY always keeps color and writes depth only where alpha passes.
                 const bool framebufferOnlyAlpha = state.framebufferOnlyAlphaFail &&
                     !state.fresnel && !sceneTexture && !state.debugColour;
                 auto alphaTest = FramebufferAlphaTest::AllPass;

@@ -77,7 +77,20 @@ int main()
     sync.setRequested(true);
     assert(sync.hardware());
     assert(sync.observe(15000000u, 603080u, 37));
-    std::puts("PASS: OpenGL VSync recovery distinguishes isolated delays from host stalls");
+    sync = {};
+    sync.setRequested(true);
+    for (uint64_t i = 0; i < 10; ++i)
+        assert(!sync.observePicture(i * 85000u, 85000u, 5, 1, 3)); // Ordinary low frame rate.
+    for (uint64_t i = 1; i < 4; ++i)
+        assert(!sync.observePicture(i * 450000u, 450000u, 27, 1, 2));
+    sync.resetPicture();
+    for (uint64_t i = 1; i < 4; ++i)
+        assert(!sync.observePicture(i * 450000u, 450000u, 27, 1, 2));
+    assert(sync.observePicture(1800000u, 450000u, 27, 1, 2)); // HD 620: swaps continue.
+    sync = {};
+    sync.setRequested(true);
+    assert(sync.observePicture(1292380u, 1292380u, 2, 17, 18)); // Iris Xe: final swaps stall.
+    std::puts("PASS: OpenGL VSync recovery distinguishes isolated delays, blocked swaps, and repeated pictures");
 
     using desktop_video::canBufferFrame;
     static_assert(canBufferFrame(12, 13, 11, 0, 25000));

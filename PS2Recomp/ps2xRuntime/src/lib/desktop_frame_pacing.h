@@ -41,7 +41,26 @@ namespace desktop_video
             return software_;
         }
 
+        // A driver can throttle the render context through the window
+        // context's sampling fence while swaps themselves still run on time.
+        constexpr bool observePicture(uint64_t nowUs, uint64_t durationUs, uint64_t swaps,
+                                      uint64_t guestSubmissions, uint64_t guestVblanks)
+        {
+            if (!hardware())
+                return false;
+            if (swaps <= 4 && durationUs >= 250000u && guestSubmissions >= 4)
+                return observe(nowUs, durationUs, guestSubmissions);
+            const bool repeating = durationUs >= 250000u && swaps >= 8 &&
+                guestSubmissions > 0 && guestSubmissions <= 4 && guestVblanks > 0 && guestVblanks <= 10;
+            slowPictures_ = repeating ? slowPictures_ + 1 : 0;
+            software_ = slowPictures_ >= 4;
+            return software_;
+        }
+
+        constexpr void resetPicture() { slowPictures_ = 0; }
+
     private:
+        unsigned slowPictures_ = 0;
         uint64_t previousStallUs_ = 0;
         bool requested_ = false;
         bool software_ = false;
@@ -64,9 +83,12 @@ namespace desktop_video
     void updatePresentation(bool vsync, bool cap30, bool frameGeneration, bool visible);
 
 #if defined(_WIN32) && !defined(__linux__)
-    bool focusedBorderlessVsync();
+    bool focusedOpenGlVsync();
     bool watchOpenGlVsync();
     void observeOpenGlVsyncDelay(uint64_t nowUs, uint64_t durationUs, uint64_t guestSubmissions);
+    void observeOpenGlVsyncPicture(uint64_t nowUs, uint64_t durationUs, uint64_t swaps,
+                                  uint64_t guestSubmissions, uint64_t guestVblanks);
+    void resetOpenGlVsyncPicture();
 #endif
 
     // A catch-up frame can cushion the next host swap if it is new to the

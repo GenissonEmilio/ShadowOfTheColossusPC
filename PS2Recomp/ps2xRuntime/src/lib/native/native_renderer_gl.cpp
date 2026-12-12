@@ -1866,10 +1866,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #if defined(_WIN32) && !defined(__linux__)
             static const bool useSpare = [] {
                 const char *value = std::getenv("SOTC_GL_SHARED_SPARE");
-                return value && std::strcmp(value, "1") == 0;
+                return !value || std::strcmp(value, "0") != 0;
             }();
             static const bool traceSpare = std::getenv("SOTC_PRESENT_STALL_TRACE") != nullptr;
-            const bool inspectFence = (useSpare || traceSpare) && desktop_video::focusedBorderlessVsync();
+            const bool inspectFence = (useSpare || traceSpare) && desktop_video::focusedOpenGlVsync();
 #elif defined(__ANDROID__)
             constexpr bool useSpare = true;
             constexpr bool inspectFence = true;
@@ -1877,6 +1877,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             int index = -1;
 #if defined(_WIN32) && !defined(__linux__)
             bool preferredPending = false;
+            bool keepLastFrame = false;
             int readySpare = -1;
 #endif
             {
@@ -1906,15 +1907,26 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     preferredPending = true;
                     readySpare = spare;
 #endif
+#if defined(_WIN32) && !defined(__linux__)
+                    if (useSpare)
+                    {
+                        index = spare;
+                        // None of the retired slots can be reused without
+                        // waiting for the VSync window. Keep the last picture
+                        // and let the simulation submit its next frame.
+                        keepLastFrame = index < 0 && sharedLatest >= 0;
+                    }
+#else
                     if (useSpare && spare >= 0)
                         index = spare;
+#endif
                 }
 #endif
                 if (index >= 0)
                     sharedSlots[index].revision = 0; // unavailable before its resources change
             }
 #if defined(_WIN32) && !defined(__linux__)
-            if (traceSpare && inspectFence && index >= 0)
+            if (traceSpare && inspectFence && (index >= 0 || keepLastFrame))
             {
                 ++sharedFenceSamples;
                 sharedFencePending += preferredPending;
@@ -1929,6 +1941,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     nextSharedFenceTrace = now + 1000000u;
                 }
             }
+            if (keepLastFrame)
+                return true;
 #endif
             if (index < 0)
                 return false;
@@ -3129,10 +3143,13 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 }
                 // The depth function is always LEQUAL here (the GS's GEQUAL: a
                 // surface drawn again in place passes); test and writes vary.
-                const bool backdrop = d.state.screen || d.state.background;
-                const int depthTest = backdrop && !d.state.screenDepthTest ? 0 : 1;
+                // The GS tests layer 1 in the backdrop, then clears Z before the world.
+                // Keep the depth-free path when there is no separate backdrop pass.
+                const bool depthBackdrop = backgroundOnly && d.state.background && !d.state.screen;
+                const bool depthFree = d.state.screen || (d.state.background && !depthBackdrop);
+                const int depthTest = !depthFree || d.state.screenDepthTest;
                 const int depthMask = d.state.screenDepthTest ? 0
-                                      : backdrop ? logicalDepthMask
+                                      : depthFree ? logicalDepthMask
                                                : (d.state.overlay || (d.state.blend == native_renderer::Blend::Additive && !d.state.writeDepth) || d.state.noDepthWrite ? 0 : 1);
                 logicalDepthMask = depthMask;
                 if (depthTest != cache.depthTest)
@@ -3156,7 +3173,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #else
                 constexpr bool framebufferOnlyAlpha = false;
 #endif
-                const bool conditionalAlpha = framebufferOnlyAlpha && !backdrop;
+                const bool conditionalAlpha = framebufferOnlyAlpha && !depthFree;
                 const auto setDepthMask = [&](int mask) {
                     if (mask != cache.depthMask)
                     {

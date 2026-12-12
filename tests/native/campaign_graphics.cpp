@@ -310,6 +310,22 @@ int main() {
     check(draws.size() == beforeShadow + 2u && guestMeshDraws == beforeShadowGuest + 6u,
           "PAL inactive, debug, invalid and resumed shadows run the guest without drawing another native volume");
 
+    g_palNativeCompare = g_palNativePreview = false;
+    g_popLayer = countMeshDraw;
+    ctx.pc = kPopLayer;
+    SET_GPR_U32(&ctx, 31, kShadowPopSkinned);
+    SET_GPR_U32(&ctx, 17, shadowModel);
+    SET_GPR_U32(&ctx, 18, shadowChain);
+    popLayerHook(ram.data(), &ctx, runtime.get());
+    check(draws.size() == beforeShadow + 3u && draws.back().state.shadowVolume &&
+          draws.back().clip == projection && g_volume.size() == 24u,
+          "USA captures skinned body shadows after the guest chains the volume");
+    ctx.pc = kPopLayer + 4u;
+    popLayerHook(ram.data(), &ctx, runtime.get());
+    check(draws.size() == beforeShadow + 3u && guestMeshDraws == beforeShadowGuest + 8u,
+          "resuming the display-list helper does not submit another shadow");
+    g_palNativeCompare = g_palNativePreview = true;
+
     // The model packet and the surface can be checked without loading any game assets.
     constexpr uint32_t waterInstance = 0x20000u, waterObject = 0x21000u, waterHeader = 0x22000u;
     constexpr uint32_t waterSurface = 0x23000u, waterPackets = 0x24000u, waterBatch = 0x25000u, waterMatrix = 0x26000u;

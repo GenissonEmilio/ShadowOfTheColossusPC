@@ -3617,12 +3617,20 @@ void PS2Runtime::run()
         const bool frameLog = native_renderer::tuning().frameLog;
         const bool logStats = statsEnabled || frameLog;
         const bool traceRealGaps = logStats || tracePresentationStalls;
+#if defined(_WIN32) && !defined(__linux__)
+        const bool watchPictureGaps = !directVulkan && desktop_video::watchOpenGlVsync() &&
+            !hostmenu::isOpen() && !savestates::busy() && !ps2_stubs::mpegPlaybackActive();
+        if (!watchPictureGaps)
+            desktop_video::resetOpenGlVsyncPicture();
+#else
+        constexpr bool watchPictureGaps = false;
+#endif
         if (!logStats && lastRealTime >= 0.0)
         {
             lastRealTime = -1.0;
             realFrameGaps.clear();
         }
-        if (!traceRealGaps && lastRealTrace.atUs)
+        if (!traceRealGaps && !watchPictureGaps && lastRealTrace.atUs)
             lastRealTrace = {};
         desktop_video::setWindowResolution(hostmenu::settings().windowResolution);
         if (!IsWindowHidden()
@@ -4470,7 +4478,7 @@ void PS2Runtime::run()
                     realFrameGaps.push_back(now - lastRealTime);
                 lastRealTime = now;
             }
-            if (traceRealGaps)
+            if (traceRealGaps || watchPictureGaps)
             {
                 const RealFrameTrace current{native_renderer::nowUs(), hostFrames,
                     ps2_stats::vif1Submissions.load(std::memory_order_relaxed),
@@ -4483,7 +4491,19 @@ void PS2Runtime::run()
                 const bool longGap = gap >= 250000u ||
                                      ((tracePresentationStalls || frameLog) && desktop_video::presentationStalled(gap)) ||
                                      (traceShortPresentationGaps && frameCap30 && gap >= 60000u);
-                if (lastRealTrace.atUs && longGap)
+#if defined(_WIN32) && !defined(__linux__)
+                if (watchPictureGaps && lastRealTrace.atUs &&
+                    lastRealTrace.picture.source == desktop_video::FrameSource::Native &&
+                    current.picture.source == desktop_video::FrameSource::Native &&
+                    current.picture.revision > lastRealTrace.picture.revision &&
+                    current.submissions >= lastRealTrace.submissions && current.guestVBlank >= lastRealTrace.guestVBlank)
+                {
+                    desktop_video::observeOpenGlVsyncPicture(current.atUs, gap,
+                        current.hostFrame - lastRealTrace.hostFrame, current.submissions - lastRealTrace.submissions,
+                        current.guestVBlank - lastRealTrace.guestVBlank);
+                }
+#endif
+                if (traceRealGaps && lastRealTrace.atUs && longGap)
                 {
                     const auto source = [](desktop_video::FrameSource value) {
                         return value == desktop_video::FrameSource::Native ? "native" : "gs";

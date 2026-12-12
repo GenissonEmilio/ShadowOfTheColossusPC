@@ -173,7 +173,10 @@ namespace
     constexpr uint32_t kWideOptionIndex = 2;
     constexpr uint32_t kProgressiveOption = 0x011DF760u; // option 6
     constexpr uint32_t kGsReg = 0x001C5B00u;
+    constexpr uint32_t kTexTransRequest = 0x010AAD48u;
     constexpr uint32_t kFtoi4 = 0x001BE700u; // iosFTOI4Vector
+    bool widescreenBackdropTexture = false;
+    bool texturedSprite = false;
 
     template <uint32_t Address>
     PS2Runtime::RecompiledFunction original = nullptr;
@@ -231,21 +234,61 @@ namespace
         return static_cast<int32_t>((static_cast<int64_t>(x) * 3 + (x < 0 ? -2 : 2)) / 4);
     }
 
+    bool isSpriteCoordinate(uint32_t caller)
+    {
+        return caller >= 0x010A24C0u && caller < 0x010A5270u;
+    }
+
     bool isUiCoordinate(uint32_t caller)
     {
         // Full-frame fades, cinema bars, screen copies, and the title
         // backdrop keep their original screen-wide coordinates.
-        return (caller >= 0x010A24C0u && caller < 0x010A5270u) || // menu and map sprites
+        return (isSpriteCoordinate(caller) && !(texturedSprite && widescreenBackdropTexture)) || // menu and map sprites
                (caller >= 0x0134B490u && caller < 0x0134B6F8u) || // subtitles
                (caller >= 0x013F6B20u && caller < 0x013F8AA0u) || // HUD gauges
                (caller >= 0x0114FD00u && caller < 0x011500F8u) || // spriteDraw and variants
                (caller >= 0x01155B98u && caller < 0x01155ED8u);   // window sprites
     }
 
+    bool isWidescreenBackdrop(const uint8_t *rdram, uint32_t resource)
+    {
+        // texSearchMopByName uses the NTO2 palette offset to find the name
+        // after the CLUT. The options menu uses this animated full-screen
+        // sprite to obscure the underlying map.
+        const auto word = [&](uint32_t address) {
+            uint32_t result;
+            std::memcpy(&result, rdram + (address & PS2_RAM_MASK & ~3u), sizeof(result));
+            return result;
+        };
+        if (!resource)
+            return false;
+        const uint32_t header = word(resource + 0x20u);
+        if (!header || word(header) != 0x324F544Eu) // NTO2
+            return false;
+        const uint32_t psm = word(header + 0x1Cu) & 0x3Fu;
+        const uint32_t paletteBytes = (psm == 0x13u || psm == 0x1Bu) ? 0x400u :
+                                      (psm == 0x14u || psm == 0x24u || psm == 0x2Cu) ? 0x40u : 0u;
+        const uint32_t name = (header + word(header + 0x18u) + paletteBytes) & PS2_RAM_MASK;
+        constexpr char settingsName[] = "menu_sandstorm";
+        return name <= PS2_RAM_SIZE - sizeof(settingsName) &&
+               std::memcmp(rdram + name, settingsName, sizeof(settingsName)) == 0;
+    }
+
+    void texTransRequest(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (ctx->pc == kTexTransRequest)
+            widescreenBackdropTexture = active() && isSpriteCoordinate(GPR_U32(ctx, 31)) &&
+                                        isWidescreenBackdrop(rdram, GPR_U32(ctx, 4));
+        original<kTexTransRequest>(rdram, ctx, runtime);
+    }
+
     void gsReg(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t reg = GPR_U32(ctx, 4);
-        if (!active() || (reg != 0x4u && reg != 0x5u && reg != 0xCu && reg != 0xDu) || !isUiCoordinate(GPR_U32(ctx, 31)))
+        const uint32_t caller = GPR_U32(ctx, 31);
+        if (reg == 0u && isSpriteCoordinate(caller)) // GS PRIM, bit 4 is TME
+            texturedSprite = (GPR_U32(ctx, 5) & 0x10u) != 0u;
+        if (!active() || (reg != 0x4u && reg != 0x5u && reg != 0xCu && reg != 0xDu) || !isUiCoordinate(caller))
             return original<kGsReg>(rdram, ctx, runtime);
 
         const uint64_t value = GPR_U64(ctx, 5);
@@ -289,6 +332,8 @@ namespace
     {
         if (!runtime.hasFunction(kSetScreenWide))
             return;
+        widescreenBackdropTexture = false;
+        texturedSprite = false;
         hostmenu::settings().widescreenActive.store(false, std::memory_order_relaxed);
         hook<kSetScreenWide>(runtime, setScreenWide);
         hook<kGetOption>(runtime, getOption);
@@ -302,6 +347,7 @@ namespace
         hook<0x01164AC0u>(runtime, cameraHook<0x01164AC0u>); // enlarged frustum
         // Wrap the native GS recorder when present so both paths use the
         // same corrected sprite positions.
+        hook<kTexTransRequest>(runtime, texTransRequest);
         hook<kGsReg>(runtime, gsReg);
         hook<kFtoi4>(runtime, fontCoordinates);
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))

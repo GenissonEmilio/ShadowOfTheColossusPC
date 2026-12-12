@@ -782,7 +782,6 @@ int main()
     upload(*backend, fogLate, 12, {255, 255, 0, 128});
     DrawState backdrop = opaque;
     backdrop.background = true;
-    backdrop.screen = true;
     Fog fog;
     fog.enabled = true;
     fog.start = 1.0f;
@@ -792,6 +791,7 @@ int main()
     backend->setFog(fog);
     draw(*backend, skyTop, 50, backdrop);
     draw(*backend, skyBottom, 50, backdrop);
+    draw(*backend, fogLate, 50, backdrop);
     draw(*backend, fogNear, 2, opaque);
     draw(*backend, fogMiddle, 2, opaque);
     draw(*backend, fogFar, 2, opaque);
@@ -799,7 +799,7 @@ int main()
     publish(*backend, image);
     pixel(image, 5, 6, red, "near geometry stays outside the depth fog");
     pixel(image, 31, 6, {128, 0, 128, 255}, "middle distance uses the quantized fog slice and top sky color");
-    pixel(image, 56, 6, blue, "far geometry fully fades into the sky");
+    pixel(image, 56, 6, blue, "far geometry fades into the nearest layer-1 surface, even when a farther one is drawn later");
     pixel(image, 56, 38, green, "backdrop sampling preserves the native top-row-first coordinates");
 
     fog.steps = 0;

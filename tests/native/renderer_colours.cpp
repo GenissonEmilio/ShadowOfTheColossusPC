@@ -100,7 +100,8 @@ namespace {
         farMatrix[0] = farMatrix[5] = farMatrix[15] = 4.0f;
 
         auto render = [&](bool fogEnabled, int fogSteps, bool skyImage = true,
-                          const native_renderer::DrawState *cloud = nullptr, float cloudNear = 0.1f) {
+                          const native_renderer::DrawState *cloud = nullptr, float cloudNear = 0.1f,
+                          bool occludedBackdrop = false) {
             native_renderer::tuning().skyImage = skyImage;
             native_renderer::beginFrame();
             native_renderer::Fog fog;
@@ -114,6 +115,8 @@ namespace {
             background.background = true;
             background.blend = native_renderer::Blend::Opaque;
             native_renderer::draw(3, backgroundMatrix, background);
+            if (occludedBackdrop)
+                native_renderer::draw(6, farMatrix, background);
             if (cloud)
                 native_renderer::detail::drawWithNearClip(6, backgroundMatrix, *cloud, cloudNear);
             native_renderer::DrawState foreground;
@@ -144,8 +147,12 @@ namespace {
         check(render(false, 0) == sharp, "layer 1 keeps its sharp colours with fog disabled");
         // Without fog slices the backdrop is visible before the distance-fog composite.
         check(render(true, 0) == sharp, "layer 1 keeps adjacent colours in the full-size backdrop");
+        check(render(true, 0, true, nullptr, 0.1f, true) == sharp,
+              "a farther layer-1 surface drawn later cannot cover nearer scenery");
         check(render(true, 0, false) == std::array<RGB, 2>{}, "disabling the sky image still clears the backdrop");
         const auto fogged = render(true, 2);
+        check(render(true, 2, true, nullptr, 0.1f, true) == fogged,
+              "the distance-fog copy preserves layer-1 depth ordering");
         for (const auto &rgb : fogged)
             check(rgb[0] >= 126 && rgb[0] <= 129 && rgb[1] == 0 && rgb[2] >= 126 && rgb[2] <= 129,
                   "fully fogged pixels still sample the reduced backdrop");

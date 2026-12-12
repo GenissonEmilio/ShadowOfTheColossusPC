@@ -302,7 +302,7 @@ namespace
 }
 
 #if defined(_WIN32) && !defined(__linux__)
-bool focusedBorderlessVsync()
+bool focusedOpenGlVsync()
 {
     return windowVsyncSynchronized.load(std::memory_order_relaxed);
 }
@@ -320,6 +320,18 @@ void observeOpenGlVsyncDelay(uint64_t nowUs, uint64_t durationUs, uint64_t guest
                      "presentation stall with %llu guest submissions; toggle VSync to retry hardware sync\n",
                      durationUs / 1000.0, static_cast<unsigned long long>(guestSubmissions));
 }
+
+void observeOpenGlVsyncPicture(uint64_t nowUs, uint64_t durationUs, uint64_t swaps,
+                              uint64_t guestSubmissions, uint64_t guestVblanks)
+{
+    if (watchOpenGlVsync() && vsyncRecovery.observePicture(nowUs, durationUs, swaps, guestSubmissions, guestVblanks))
+        std::fprintf(stderr, "[present-sync] Windows OpenGL using software pacing after repeated or blocked pictures "
+                     "(last gap %.2f ms, %llu swaps, %llu submissions); toggle VSync to retry hardware sync\n",
+                     durationUs / 1000.0, static_cast<unsigned long long>(swaps),
+                     static_cast<unsigned long long>(guestSubmissions));
+}
+
+void resetOpenGlVsyncPicture() { vsyncRecovery.resetPicture(); }
 #endif
 
 Rectangle destination(int width, int height, int sourceWidth, int sourceHeight, int mode)
@@ -517,7 +529,7 @@ void updatePresentation(bool vsync, bool cap30, bool frameGeneration, bool visib
         SetTargetFPS(limit);
     }
 #if defined(_WIN32) && !defined(__linux__)
-    windowVsyncSynchronized.store(vsync && fullscreenActive() && IsWindowFocused(), std::memory_order_relaxed);
+    windowVsyncSynchronized.store(vsync && IsWindowFocused(), std::memory_order_relaxed);
     if (traceWindowEnabled()) traceWindowState("state");
 #endif
 }
