@@ -793,6 +793,37 @@ namespace sotc_native
     }
 
     constexpr uint64_t kIntroHorizonTexture = 0x070b7c1a38d90d75ull;
+    constexpr uint64_t kIntroCreditAtlas = 0x06073ad517c34abdull;
+    // Separate from the content hashes used by decodedTexture.
+    constexpr uint64_t kPaddedIntroCreditAtlas = kIntroCreditAtlas | (1ull << 59);
+
+    bool uploadPaddedIntroCredits(const sotc_texture_mods::Texture &atlas)
+    {
+        constexpr uint32_t side = 128, stride = side * 4, stripHeight = 25;
+        if (atlas.width != side || atlas.height != side || atlas.levels != 1)
+            return false;
+        // The first line uses four strips. Its first three quads reach U = 128.5
+        // in texel space, where filtering needs column zero of the next strip.
+        // Give that column its own texel instead of wrapping to the current strip.
+        std::vector<uint8_t> padded;
+        try
+        {
+            padded.resize(2u * stride * side);
+        }
+        catch (const std::bad_alloc &)
+        {
+            return false;
+        }
+        for (uint32_t row = 0; row < side; ++row)
+        {
+            uint8_t *destination = padded.data() + row * 2u * stride;
+            std::copy_n(atlas.pixels.data() + row * stride, stride, destination);
+            if (row <= 3u * stripHeight)
+                std::copy_n(atlas.pixels.data() + (row + stripHeight) * stride, 4, destination + stride);
+        }
+        native_renderer::uploadTexture(kPaddedIntroCreditAtlas, 2u * side, side, padded.data(), 1u);
+        return true;
+    }
 
     void repairIntroHorizonSeam(uint8_t *rgba, uint32_t width)
     {
@@ -903,6 +934,8 @@ namespace sotc_native
             buttonAtlas = isButtonAtlas();
         }
         if (buttonAtlas) key = sotc_button_prompts::textureKey(key, g_buttonPromptVariant);
+        if (key == kIntroCreditAtlas && native_renderer::hasTexture(kPaddedIntroCreditAtlas))
+            return kPaddedIntroCreditAtlas;
         if (native_renderer::hasTexture(key))
             return key;
         const uint64_t decodeStart = native_renderer::tuning().frameLog ? native_renderer::nowUs() : 0u;
@@ -972,7 +1005,10 @@ namespace sotc_native
         };
         const auto finish = [key](const sotc_texture_mods::Texture &texture)
         {
+            if (key == kIntroCreditAtlas && uploadPaddedIntroCredits(texture))
+                return kPaddedIntroCreditAtlas;
             native_renderer::uploadTexture(key, texture.width, texture.height, texture.pixels.data(), texture.levels);
+            return key;
         };
         // Decode on the worker and upload on the render thread.
         auto out = std::make_shared<sotc_texture_mods::Texture>();
@@ -994,8 +1030,7 @@ namespace sotc_native
             return 0;
         if (decodeStart)
             native_renderer::frameCounters().decodeUs += native_renderer::nowUs() - decodeStart;
-        finish(texture);
-        return key;
+        return finish(texture);
     }
 
     // The earlier decoder (per pixel through the GS address functions,
@@ -2461,7 +2496,6 @@ namespace sotc_native
             return;
         }
         const uint64_t mesh = (1ull << 62) | g_skinnedDraws++;
-        native_renderer::uploadMesh(mesh, a.batch.data(), static_cast<uint32_t>(a.batch.size()), true);
         native_renderer::DrawState state;
         state.screen = true;
         state.screenCopy = a.batchHeader == kScreenCopy && (a.batchPrim & 0x10u);
@@ -2471,7 +2505,11 @@ namespace sotc_native
             const bool font = g_palNativePreview && a.batchHeader >= kPalFontBinding &&
                               a.batchHeader - kPalFontBinding < kPalFontPages * 2u;
             state.texture = font ? palFontTexture(a.batchHeader) : texture(a.batchHeader);
+            if (state.texture == kPaddedIntroCreditAtlas)
+                for (auto &vertex : a.batch)
+                    vertex.u *= 0.5f;
         }
+        native_renderer::uploadMesh(mesh, a.batch.data(), static_cast<uint32_t>(a.batch.size()), true);
         // SOTC_LOG_2D_ALPHA=1: the distinct ALPHA / PRIM pairs of the 2D draws.
         static const bool logAlpha = std::getenv("SOTC_LOG_2D_ALPHA") != nullptr;
         if (logAlpha)
