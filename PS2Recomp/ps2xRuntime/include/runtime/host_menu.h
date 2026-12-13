@@ -14,7 +14,7 @@ namespace hostmenu
         kScreenFit = 0,     // keep the 4:3 picture, black bars
         kScreenStretch = 1, // fill the screen
         kScreenInteger = 2, // largest whole multiple (sharp pixels)
-        kScreenWidescreen = 3, // the game's projection follows the drawable aspect
+        kScreenWidescreen = 3, // the game's widescreen projection, fitted at 16:9
         kScreenModeCount,
     };
 
@@ -36,9 +36,6 @@ namespace hostmenu
         std::atomic<bool> upscaleFsr{false};
         std::atomic<bool> frameGeneration{false};
 #endif
-        // Requested by the host, then acknowledged when the game updates its projection.
-        std::atomic<float> widescreenTargetAspect{kWidescreenAspect};
-        std::atomic<float> widescreenAppliedAspect{kWidescreenAspect};
     };
 
     Settings &settings();

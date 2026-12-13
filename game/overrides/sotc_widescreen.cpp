@@ -158,7 +158,7 @@ namespace
 
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
-#include "runtime/host_menu.h"
+#include "../../PS2Recomp/ps2xRuntime/src/lib/desktop_widescreen.h"
 
 #include <bit>
 #include <cmath>
@@ -196,7 +196,7 @@ namespace
 
     float targetAspect(bool wide)
     {
-        return wide ? hostmenu::settings().widescreenTargetAspect.load(std::memory_order_relaxed)
+        return wide ? desktop_video::widescreenTargetAspect.load(std::memory_order_relaxed)
                     : hostmenu::kOriginalAspect;
     }
 
@@ -210,7 +210,7 @@ namespace
                                                                   : baseRatio * (aspect / hostmenu::kOriginalAspect);
         std::memcpy(rdram + kWideRatio, &ratio, sizeof(ratio));
         projectionReady = true;
-        settings.widescreenAppliedAspect.store(aspect, std::memory_order_relaxed);
+        desktop_video::widescreenAppliedAspect.store(aspect, std::memory_order_relaxed);
         settings.widescreenActive.store(wide, std::memory_order_relaxed);
     }
 
@@ -245,7 +245,7 @@ namespace
         // Static menus can draw again without rebuilding a camera.
         const bool wide = selected();
         if (projectionReady && (wide != active() ||
-            targetAspect(wide) != hostmenu::settings().widescreenAppliedAspect.load(std::memory_order_relaxed)))
+            targetAspect(wide) != desktop_video::widescreenAppliedAspect.load(std::memory_order_relaxed)))
             refreshProjection(rdram);
         original<kReleaseFrame>(rdram, ctx, runtime);
     }
@@ -260,7 +260,7 @@ namespace
 
     float uiScale()
     {
-        return hostmenu::kOriginalAspect / hostmenu::settings().widescreenAppliedAspect.load(std::memory_order_relaxed);
+        return hostmenu::kOriginalAspect / desktop_video::widescreenAppliedAspect.load(std::memory_order_relaxed);
     }
 
     int32_t uiX(int32_t x, float scale)
@@ -383,7 +383,7 @@ namespace
         projectionReady = false;
         widescreenBackdropTexture = false;
         texturedSprite = false;
-        hostmenu::settings().widescreenAppliedAspect.store(hostmenu::kOriginalAspect, std::memory_order_relaxed);
+        desktop_video::widescreenAppliedAspect.store(hostmenu::kOriginalAspect, std::memory_order_relaxed);
         hostmenu::settings().widescreenActive.store(false, std::memory_order_relaxed);
         hook<kReleaseFrame>(runtime, releaseFrame);
         hook<kSetScreenWide>(runtime, setScreenWide);

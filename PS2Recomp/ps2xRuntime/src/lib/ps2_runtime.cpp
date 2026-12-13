@@ -23,6 +23,7 @@
 #include "runtime/desktop_input.h"
 #include "runtime/desktop_video.h"
 #ifdef PS2X_DESKTOP_VIDEO
+#include "desktop_widescreen.h"
 #include "desktop_frame_pacing.h"
 #include "rlgl.h"
 #if !defined(__ANDROID__)
@@ -3683,7 +3684,7 @@ void PS2Runtime::run()
             if (mode == hostmenu::kScreenStretch)
                 aspect = 0.0f;
             else if (mode == hostmenu::kScreenWidescreen && video.widescreenActive.load(std::memory_order_relaxed))
-                aspect = video.widescreenAppliedAspect.load(std::memory_order_relaxed);
+                aspect = desktop_video::widescreenAppliedAspect.load(std::memory_order_relaxed);
             directOutputVisible = g_desktopVulkanOutput->update(
                 nativeRequested && !hostmenu::isOpen() && !ps2_stubs::mpegPlaybackActive(), aspect, video.vsync);
         }

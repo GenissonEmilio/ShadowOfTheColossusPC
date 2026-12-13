@@ -1,4 +1,4 @@
-#include "runtime/desktop_video.h"
+#include "desktop_widescreen.h"
 #ifdef PS2X_DESKTOP_VIDEO
 #include "desktop_antialias.h"
 #include "desktop_fsr.h"
@@ -356,8 +356,13 @@ void updateWidescreenTarget(int drawableWidth, int drawableHeight)
     if (drawableWidth <= 0 || drawableHeight <= 0) return;
     constexpr float maxWideAspect = 32.f / 9.f;
     const float aspect = static_cast<float>(drawableWidth) / static_cast<float>(drawableHeight);
-    hostmenu::settings().widescreenTargetAspect.store(
+    desktop_video::widescreenTargetAspect.store(
         std::clamp(aspect, hostmenu::kOriginalAspect, maxWideAspect), std::memory_order_relaxed);
+}
+
+Rectangle destination(int width, int height, int sourceWidth, int sourceHeight, int mode)
+{
+    return destination(width, height, sourceWidth, sourceHeight, mode, hostmenu::kWidescreenAspect);
 }
 
 Rectangle destination(int width, int height, int sourceWidth, int sourceHeight, int mode,
@@ -656,7 +661,7 @@ void draw(Texture2D texture, int width, int height, bool flipY, int mode,
           const PresentedFrame &frame, bool upscaleFsr, bool fxaa)
 {
     const int drawableWidth = std::max(1, GetRenderWidth()), drawableHeight = std::max(1, GetRenderHeight());
-    const float aspect = hostmenu::settings().widescreenAppliedAspect.load(std::memory_order_relaxed);
+    const float aspect = desktop_video::widescreenAppliedAspect.load(std::memory_order_relaxed);
     const Rectangle pixels = destination(drawableWidth, drawableHeight, width, height, mode, aspect);
     const float scaleX = static_cast<float>(std::max(1, GetScreenWidth())) / drawableWidth;
     const float scaleY = static_cast<float>(std::max(1, GetScreenHeight())) / drawableHeight;
