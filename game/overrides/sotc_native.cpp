@@ -792,6 +792,23 @@ namespace sotc_native
         return true;
     }
 
+    constexpr uint64_t kIntroHorizonTexture = 0x070b7c1a38d90d75ull;
+
+    void repairIntroHorizonSeam(uint8_t *rgba, uint32_t width)
+    {
+        // The dark texels at the right edge become two rectangular patches
+        // when the horizon tiles. Match the colour of the ridge below and
+        // preserve every alpha value so the silhouette keeps its shape.
+        const uint8_t *ridgeColour = rgba + ((32u * width + 127u) * 4u);
+        for (uint32_t y = 22; y <= 28; ++y)
+            for (uint32_t x = 122; x < width; ++x)
+            {
+                uint8_t *pixel = rgba + ((y * width + x) * 4u);
+                if (pixel[3] >= 100) // GS alpha uses 128 for full opacity.
+                    std::copy_n(ridgeColour, 3, pixel);
+            }
+    }
+
     bool decodeTextureReference(uint32_t header, std::vector<uint8_t> &rgba, uint32_t &decodedOut);
 
     uint64_t decodedTexture(uint32_t header)
@@ -934,6 +951,8 @@ namespace sotc_native
             texture.height = height;
             if (exportOriginal)
                 sotc_texture_mods::dump(exportDir, key, width, height, texture.pixels.data());
+            if (key == kIntroHorizonTexture && width == 128 && height == 64)
+                repairIntroHorizonSeam(texture.pixels.data(), width);
             if (buttonAtlas)
                 sotc_button_prompts::apply(texture.pixels.data(), texture.pixels.size(), prompts);
             if (rawDump)
@@ -5178,6 +5197,10 @@ namespace sotc_native
             state.texture = surfaceTexture(header, surface);
             state.blend = surfaceBlend(s);
             state.clamp = surfaceClamp(s);
+            // Repeat the horizon across U and stop the opaque bottom row
+            // from wrapping into the transparent border at the top.
+            if (state.texture == kIntroHorizonTexture)
+                state.clamp |= 2u;
             state.order = layer; // surfaceLayer above (pure)
             state.opacity = opacity;
             const bool noMips = g_palNativeCompare || !native_renderer::tuning().mipmaps;
