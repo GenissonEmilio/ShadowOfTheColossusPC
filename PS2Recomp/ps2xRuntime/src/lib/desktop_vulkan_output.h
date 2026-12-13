@@ -70,6 +70,35 @@ namespace native_renderer::vulkan
             return true;
         }
 
+        void setFullscreen(bool enabled)
+        {
+            if (hidden_ || diagnostic_ || !hostWindow_)
+                return;
+
+            auto *window = surface_.window();
+            if (enabled && !surface_.fullscreen())
+            {
+                // The active window owns the last windowed position and size.
+                // Enter on both windows on that monitor, including when F11
+                // was pressed with the Vulkan window focused.
+                if (visible_)
+                    copyWindowBounds(window, hostWindow_);
+                else
+                    copyWindowBounds(hostWindow_, window);
+            }
+            const bool leaving = !enabled && surface_.fullscreen();
+            surface_.setFullscreen(enabled);
+            if (leaving && !glfwGetWindowAttrib(hostWindow_, GLFW_MAXIMIZED) &&
+                !glfwGetWindowAttrib(window, GLFW_MAXIMIZED))
+            {
+                // The host's window resolution may have been changed in the
+                // video menu while fullscreen was active.
+                int width, height;
+                glfwGetWindowSize(hostWindow_, &width, &height);
+                glfwSetWindowSize(window, width, height);
+            }
+        }
+
         bool update(bool enabled, float aspectRatio, bool vsync)
         {
             const bool active = enabled && state_->frameReady.load(std::memory_order_acquire) &&
@@ -80,18 +109,11 @@ namespace native_renderer::vulkan
             {
                 const bool exclusive = !diagnostic_ && hostWindow_;
                 const bool focus = exclusive && glfwGetWindowAttrib(visible ? hostWindow_ : window, GLFW_FOCUSED);
-                if (exclusive)
+                if (exclusive && !surface_.fullscreen())
                 {
                     auto *from = visible ? hostWindow_ : window;
                     auto *to = visible ? window : hostWindow_;
-                    if (!glfwGetWindowMonitor(from) && !glfwGetWindowMonitor(to))
-                    {
-                        int x, y, width, height;
-                        glfwGetWindowPos(from, &x, &y);
-                        glfwGetWindowSize(from, &width, &height);
-                        glfwSetWindowPos(to, x, y);
-                        glfwSetWindowSize(to, width, height);
-                    }
+                    copyWindowBounds(from, to);
                 }
                 if (visible)
                 {
@@ -121,9 +143,25 @@ namespace native_renderer::vulkan
 
         bool closeRequested() const { return glfwWindowShouldClose(surface_.window()) != GLFW_FALSE; }
         GLFWwindow *inputWindow() const { return visible_ && !diagnostic_ ? surface_.window() : nullptr; }
+        VkExtent2D framebufferExtent() const { return surface_.framebufferExtent(); }
         uint64_t presented() const { return state_->presented.load(std::memory_order_acquire); }
 
     private:
+        static void copyWindowBounds(GLFWwindow *from, GLFWwindow *to)
+        {
+            if (glfwGetWindowMonitor(from) || glfwGetWindowMonitor(to))
+                return;
+            if (DesktopSurface::supportsWindowPlacement())
+            {
+                int x, y;
+                glfwGetWindowPos(from, &x, &y);
+                glfwSetWindowPos(to, x, y);
+            }
+            int width, height;
+            glfwGetWindowSize(from, &width, &height);
+            glfwSetWindowSize(to, width, height);
+        }
+
         struct State
         {
             std::atomic<uint64_t> extent{0};

@@ -156,10 +156,10 @@ recommended for recompilation.
 On Linux and Windows, **Graphics API → Automatic** uses OpenGL. To try
 experimental Vulkan with the USA edition (SCUS-97472), select **Vulkan** in the
 standalone launcher’s **Graphics** tab or in RecompLauncher’s **Graphics API**
-setting, choose windowed mode, and launch the game again. Vulkan requires the
+setting, then launch the game again. Vulkan requires the
 native renderer and a compatible Vulkan loader and GPU driver. For direct
 Vulkan output, turn off frame generation, FSR 1, FXAA, the 30 FPS presentation
-limit, integer scaling, and custom GLSL shaders. Fullscreen, PAL, incompatible
+limit, integer scaling, and custom GLSL shaders. PAL, incompatible
 display settings, or a failed Vulkan startup use OpenGL. Check the active API
 and the startup fallback reason in the `[graphics]` lines of `last-game.log`.
 
@@ -277,11 +277,12 @@ captured, the loader rejects the state to protect persistent saves.
 
 <img width="1282" height="774" alt="Shadow of the Colossus PC graphics screenshot" src="https://github.com/user-attachments/assets/e07df3fd-04f2-4dbd-af32-0faa8ec42773" />
 
-In **Graphics**, choose **Fullscreen · monitor resolution** to fill the current
-monitor. **Widescreen 16:9** expands the original view horizontally. On an
-ultrawide monitor the 16:9 frame is centered with side bars. **Original 4:3**,
-**Stretch**, and **Pixels** are also available. Press **F11** to toggle full
-screen and use **F1 → Video** to change the aspect ratio during play.
+In **Graphics**, choose **Fullscreen · monitor resolution** for a borderless
+window that covers the display. In the USA edition, **Adaptive widescreen**
+expands the camera to fit displays from 4:3 through 32:9 and preserves the
+proportions of the HUD and menus. Pre-rendered movies keep their original framing.
+**Original 4:3**, **Stretch**, and **Pixels** remain available. Press **F11** to
+toggle fullscreen and use **F1 → Video** to change the aspect ratio during play.
 
 Under **Graphics → Graphics profile**, choose **Original**, **Balanced**,
 **Enhanced**, or **Ultra**. Profiles adjust internal resolution, FXAA, texture

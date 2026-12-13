@@ -53,8 +53,24 @@ int main(int argc, char **argv)
         Texture2D texture = LoadTextureFromImage(image);
         UnloadImage(image);
         std::ofstream report(out / "report.json");
-        report << "{\"monitor_width\":" << GetMonitorWidth(GetCurrentMonitor())
-               << ",\"monitor_height\":" << GetMonitorHeight(GetCurrentMonitor()) << ",\"cases\":[";
+        const int monitor = GetCurrentMonitor();
+        const int monitorWidth = GetMonitorWidth(monitor), monitorHeight = GetMonitorHeight(monitor);
+        const auto fullscreen = [] { return IsWindowFullscreen() || IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE); };
+        const auto waitForWindowSize = [](int width, int height)
+        {
+            const double deadline = GetTime() + 1.0;
+            do
+            {
+                PollInputEvents();
+                desktop_video::updatePresentation(false, false);
+                if (GetScreenWidth() == width && GetScreenHeight() == height)
+                    return true;
+                WaitTime(0.01);
+            } while (GetTime() < deadline);
+            return false;
+        };
+        report << "{\"monitor_width\":" << monitorWidth
+               << ",\"monitor_height\":" << monitorHeight << ",\"cases\":[";
         auto capture = [&](const char *name, int mode)
         {
             Color edge{}, body{};
@@ -74,7 +90,7 @@ int main(int argc, char **argv)
                 EndDrawing();
             }
             const Rectangle r = desktop_video::destination(GetScreenWidth(), GetScreenHeight(), 320, 240, mode);
-            report << "{\"name\":" << quoted(name) << ",\"fullscreen\":" << (IsWindowFullscreen() ? "true" : "false")
+            report << "{\"name\":" << quoted(name) << ",\"fullscreen\":" << (fullscreen() ? "true" : "false")
                    << ",\"vsync\":" << (IsWindowState(FLAG_VSYNC_HINT) ? "true" : "false")
                    << ",\"width\":" << GetRenderWidth() << ",\"height\":" << GetRenderHeight()
                    << ",\"x\":" << r.x << ",\"y\":" << r.y << ",\"picture_width\":" << r.width
@@ -106,18 +122,12 @@ int main(int argc, char **argv)
         desktop_video::updatePresentation(false, false);
         capture("window-restored", 0);
         desktop_video::setWindowResolution(2);
-        const bool selectedWindow = GetScreenWidth() == 800 && GetScreenHeight() == 600;
+        const bool selectedWindow = waitForWindowSize(800, 600);
         desktop_video::setFullscreen(true);
         desktop_video::setWindowResolution(4);
-        const bool preservedFullscreen = GetScreenWidth() == GetMonitorWidth(GetCurrentMonitor())
-            && GetScreenHeight() == GetMonitorHeight(GetCurrentMonitor());
+        const bool preservedFullscreen = fullscreen() && waitForWindowSize(monitorWidth, monitorHeight);
         desktop_video::setFullscreen(false);
-        for (int i = 0; i < 4; ++i)
-        {
-            desktop_video::updatePresentation(false, false);
-            PollInputEvents();
-        }
-        const bool restoredPreset = GetScreenWidth() == 1280 && GetScreenHeight() == 720;
+        const bool restoredPreset = !fullscreen() && waitForWindowSize(1280, 720);
         desktop_video::setWindowResolution(2);
 
         // Include a diagonal edge, distinct top and bottom colors, and padding

@@ -23,6 +23,7 @@
 #include "runtime/desktop_input.h"
 #include "runtime/desktop_video.h"
 #ifdef PS2X_DESKTOP_VIDEO
+#include "desktop_widescreen.h"
 #include "desktop_frame_pacing.h"
 #include "rlgl.h"
 #if !defined(__ANDROID__)
@@ -1320,7 +1321,7 @@ bool PS2Runtime::initialize(const char *title)
                 {
                     const std::pair<bool, const char *> options[]{
                         {video.frameGeneration, "frame generation"}, {video.upscaleFsr, "FSR"},
-                        {tuning.fxaa, "FXAA"}, {tuning.frameCap30, "30 FPS cap"}, {video.fullscreen, "fullscreen"},
+                        {tuning.fxaa, "FXAA"}, {tuning.frameCap30, "30 FPS cap"},
                         {video.screenMode == hostmenu::kScreenInteger, "integer scaling"}, {shader && *shader, "custom shader"},
                     };
                     for (const auto &[enabled, name] : options)
@@ -1369,12 +1370,18 @@ bool PS2Runtime::initialize(const char *title)
                 std::cout << "[graphics] active=opengl" << std::endl;
         }
 #endif
-        if (!std::getenv("PS2X_HIDDEN_WINDOW")
+        if (!std::getenv("PS2X_HIDDEN_WINDOW"))
+        {
+            const bool fullscreen = hostmenu::settings().fullscreen;
 #if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
-            && !g_desktopVulkanOutput
+            if (g_desktopVulkanOutput && fullscreen)
+                g_desktopVulkanOutput->setFullscreen(true);
 #endif
-        )
-            desktop_video::setFullscreen(hostmenu::settings().fullscreen);
+            desktop_video::setFullscreen(fullscreen);
+        }
+#if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+        desktop_video::updateWidescreenTarget(GetRenderWidth(), GetRenderHeight());
+#endif
         std::string shaderError;
         const bool shaderOk = desktop_video::loadShader(std::getenv("SOTC_SHADER"), shaderError);
 #if defined(__ANDROID__)
@@ -3233,6 +3240,7 @@ void PS2Runtime::run()
     desktop_video::FrameCounts presentation;
     desktop_video::FrameCounts lastFpsPresentation;
     desktop_video::PresentedFrame hostFrame;
+    const bool hiddenTestWindow = std::getenv("PS2X_HIDDEN_WINDOW") != nullptr;
 #if !defined(__ANDROID__)
     std::optional<desktop_benchmark::Trace> glBenchmark;
 #if defined(PS2X_HAVE_VULKAN)
@@ -3633,12 +3641,39 @@ void PS2Runtime::run()
         if (!traceRealGaps && !watchPictureGaps && lastRealTrace.atUs)
             lastRealTrace = {};
         desktop_video::setWindowResolution(hostmenu::settings().windowResolution);
-        if (!IsWindowHidden()
+        const bool fullscreen = hostmenu::settings().fullscreen;
+        if (!hiddenTestWindow && (!IsWindowHidden()
 #if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
-            && !directVulkan
+            || directVulkan
 #endif
-        )
-            desktop_video::setFullscreen(hostmenu::settings().fullscreen);
+        ))
+        {
+#if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+            // Capture the visible window's geometry before either enters borderless.
+            if (directVulkan && fullscreen)
+                g_desktopVulkanOutput->setFullscreen(true);
+#endif
+            desktop_video::setFullscreen(fullscreen);
+#if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+            if (directVulkan && !fullscreen)
+                g_desktopVulkanOutput->setFullscreen(false);
+#endif
+        }
+#if !defined(__ANDROID__)
+        int drawableWidth = GetRenderWidth(), drawableHeight = GetRenderHeight();
+#if defined(PS2X_HAVE_VULKAN)
+        if (directVulkan && g_desktopVulkanOutput->inputWindow())
+        {
+            const auto extent = g_desktopVulkanOutput->framebufferExtent();
+            if (extent.width && extent.height)
+            {
+                drawableWidth = static_cast<int>(extent.width);
+                drawableHeight = static_cast<int>(extent.height);
+            }
+        }
+#endif
+        desktop_video::updateWidescreenTarget(drawableWidth, drawableHeight);
+#endif
         const bool visible = !IsWindowHidden() && !IsWindowMinimized();
 #if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
         if (directVulkan)
@@ -3649,7 +3684,7 @@ void PS2Runtime::run()
             if (mode == hostmenu::kScreenStretch)
                 aspect = 0.0f;
             else if (mode == hostmenu::kScreenWidescreen && video.widescreenActive.load(std::memory_order_relaxed))
-                aspect = hostmenu::kWidescreenAspect;
+                aspect = desktop_video::widescreenAppliedAspect.load(std::memory_order_relaxed);
             directOutputVisible = g_desktopVulkanOutput->update(
                 nativeRequested && !hostmenu::isOpen() && !ps2_stubs::mpegPlaybackActive(), aspect, video.vsync);
         }

@@ -24,20 +24,49 @@ int main()
         std::memcpy(&bits, rdram.data() + kWideRatio, sizeof(bits));
         return bits;
     };
-    hostmenu::settings().screenMode = hostmenu::kScreenWidescreen;
+    auto &settings = hostmenu::settings();
+    R5900Context ctx{};
+    original<kReleaseFrame> = [](uint8_t *, R5900Context *context, PS2Runtime *) {
+        SET_GPR_U32(context, 2, 1u);
+    };
+    settings.screenMode = hostmenu::kScreenWidescreen;
+    releaseFrame(rdram.data(), &ctx, nullptr);
+    assert(!active() && ratio() == 0u && GPR_U32(&ctx, 2) == 1u); // Game camera is not initialized.
     refreshProjection(rdram.data());
     assert(active() && ratio() == 0x3FAAAAAAu);
+    assert(desktop_video::widescreenAppliedAspect == hostmenu::kWidescreenAspect);
+    assert(uiX(-4096, uiScale()) == -3072 && uiX(0, uiScale()) == 0 && uiX(4096, uiScale()) == 3072);
     rdram[kProgressiveOption] = 1;
     refreshProjection(rdram.data());
     assert(active() && ratio() == 0x3F800000u);
-    hostmenu::settings().screenMode = hostmenu::kScreenFit;
+
+    constexpr float ultrawide = 8.0f / 3.0f;
+    desktop_video::widescreenTargetAspect = ultrawide;
+    assert(uiScale() == 0.75f); // A pending resize has not reached the guest camera.
+    releaseFrame(rdram.data(), &ctx, nullptr); // The static menu may not call the camera.
+    assert(std::bit_cast<float>(ratio()) == 1.5f);
+    assert(desktop_video::widescreenAppliedAspect == ultrawide && uiX(4096, uiScale()) == 2048);
+    rdram[kProgressiveOption] = 0;
+    refreshProjection(rdram.data());
+    assert(std::bit_cast<float>(ratio()) == 2.0f);
+
+    original<kSetScreenWide> = [](uint8_t *, R5900Context *context, PS2Runtime *) {
+        assert(GPR_U32(context, 4) == 1u);
+    };
+    desktop_video::widescreenTargetAspect = hostmenu::kOriginalAspect;
+    SET_GPR_U32(&ctx, 5, 1u);
+    setScreenWide(rdram.data(), &ctx, nullptr);
+    assert(active() && ratio() == 0x3F400000u && uiScale() == 1.0f);
+
+    settings.screenMode = hostmenu::kScreenFit;
+    rdram[kProgressiveOption] = 1;
     refreshProjection(rdram.data());
     assert(!active() && ratio() == 0x3F400000u);
+    assert(desktop_video::widescreenAppliedAspect == hostmenu::kOriginalAspect && uiScale() == 1.0f);
     rdram[kProgressiveOption] = 0;
     refreshProjection(rdram.data());
     assert(!active() && ratio() == 0x3F800000u);
 
-    assert(uiX(-4096) == -3072 && uiX(0) == 0 && uiX(4096) == 3072);
     assert(isUiCoordinate(0x013F6B24u)); // HUD
     assert(isUiCoordinate(0x0134B494u)); // subtitle
     assert(!isUiCoordinate(0x0108A58Cu)); // cinema bar
@@ -57,11 +86,11 @@ int main()
     std::memcpy(rdram.data() + texture + 0x40u + 0x400u, background, sizeof(background));
     assert(isWidescreenBackdrop(rdram.data(), resource));
     assert(!isWidescreenBackdrop(rdram.data(), 0u));
-    hostmenu::settings().screenMode = hostmenu::kScreenWidescreen;
+    settings.screenMode = hostmenu::kScreenWidescreen;
+    desktop_video::widescreenTargetAspect = hostmenu::kWidescreenAspect;
     refreshProjection(rdram.data());
     original<kTexTransRequest> = [](uint8_t *, R5900Context *, PS2Runtime *) {};
-    original<kGsReg> = [](uint8_t *, R5900Context *ctx, PS2Runtime *) { SET_GPR_U32(ctx, 2, GPR_U32(ctx, 5)); };
-    R5900Context ctx{};
+    original<kGsReg> = [](uint8_t *, R5900Context *ctx, PS2Runtime *) { SET_GPR_U64(ctx, 2, GPR_U64(ctx, 5)); };
     ctx.pc = kTexTransRequest;
     SET_GPR_U32(&ctx, 31, 0x010A33C4u);
     SET_GPR_U32(&ctx, 4, resource);
@@ -83,6 +112,34 @@ int main()
     texTransRequest(rdram.data(), &ctx, nullptr);
     assert(leftEdge() == 0x7400u);
 
+    const auto xyz = [&](uint32_t caller, uint32_t reg, uint32_t x) {
+        constexpr uint64_t yz = 0x00C0FFEE84560000ull;
+        const uint64_t originalValue = yz | x;
+        SET_GPR_U32(&ctx, 31, caller);
+        SET_GPR_U32(&ctx, 4, reg);
+        SET_GPR_U64(&ctx, 5, originalValue);
+        gsReg(rdram.data(), &ctx, nullptr);
+        assert(GPR_U64(&ctx, 5) == originalValue);
+        assert((GPR_U64(&ctx, 2) & ~uint64_t{0xFFFFu}) == yz);
+        return GPR_U32(&ctx, 2) & 0xFFFFu;
+    };
+    constexpr uint32_t loadingVertex = 0x001C2FFCu;
+    assert(isLoadingCoordinate(loadingVertex));
+    assert(isLoadingCoordinate(0x001C3028u));
+    assert(!isLoadingCoordinate(0x001C2DCCu) && !isLoadingCoordinate(0x001C30D0u));
+    assert(xyz(loadingVertex, 5u, 0x8C00u) == 0x8D00u);
+    assert(xyz(loadingVertex, 5u, 0x9000u) == 0x9000u);
+    assert(xyz(loadingVertex, 1u, 0x8C00u) == 0x8C00u); // RGBAQ
+    assert(xyz(0x001C30D0u, 5u, 0x8C00u) == 0x8C00u); // Adjacent function
+    assert(xyz(0x013F6B24u, 5u, 0x8C00u) == 0x8900u); // HUD uses the center.
+    desktop_video::widescreenTargetAspect = ultrawide;
+    refreshProjection(rdram.data());
+    assert(xyz(loadingVertex, 5u, 0x8C00u) == 0x8E00u);
+    assert(xyz(0x013F6B24u, 5u, 0x8C00u) == 0x8600u);
+    settings.screenMode = hostmenu::kScreenFit;
+    refreshProjection(rdram.data());
+    assert(xyz(loadingVertex, 5u, 0x8C00u) == 0x8C00u);
+
     const auto view = [](int width, int height, hostmenu::ScreenMode mode) {
         return desktop_video::destination(width, height, 512, 448, mode);
     };
@@ -97,5 +154,16 @@ int main()
     expect(view(1920, 1080, hostmenu::kScreenFit), {240, 0, 1440, 1080});
     expect(view(3440, 1440, hostmenu::kScreenStretch), {0, 0, 3440, 1440});
     expect(view(1920, 1080, hostmenu::kScreenInteger), {448, 92, 1024, 896});
+    desktop_video::updateWidescreenTarget(3440, 1440);
+    const auto aspect = desktop_video::widescreenTargetAspect.load();
+    expect(desktop_video::destination(3440, 1440, 512, 448, hostmenu::kScreenWidescreen, aspect),
+           {0, 0, 3440, 1440});
+    desktop_video::updateWidescreenTarget(0, 0);
+    assert(desktop_video::widescreenTargetAspect == aspect);
+    desktop_video::updateWidescreenTarget(800, 900);
+    assert(desktop_video::widescreenTargetAspect == hostmenu::kOriginalAspect);
+    expect(desktop_video::destination(800, 900, 512, 448, hostmenu::kScreenWidescreen,
+                                     desktop_video::widescreenTargetAspect),
+           {0, 150, 800, 600});
     std::puts("PASS: guest aspect, UI proportions, full-frame effects and desktop presentation");
 }
