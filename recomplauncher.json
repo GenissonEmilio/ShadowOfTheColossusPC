@@ -34,7 +34,7 @@
     {
       "id": "graphics_api",
       "label": "Graphics API",
-      "help": "Automatic uses OpenGL. Vulkan requires the USA edition in windowed mode and a compatible driver. The game uses OpenGL if Vulkan cannot start. Changes apply on the next launch.",
+      "help": "Automatic uses OpenGL. Vulkan requires the USA edition and a compatible driver. The game uses OpenGL if Vulkan cannot start. Changes apply on the next launch.",
       "in": "launcher",
       "defaults": { "graphics_api": "\"auto\"" },
       "choices": [
@@ -68,11 +68,11 @@
     {
       "id": "aspect",
       "label": "Aspect ratio",
-      "help": "Widescreen extends the camera view. Stretch fills the display with the original framing.",
+      "help": "Widescreen adapts the camera to the display aspect. Stretch fills the display with the original framing.",
       "defaults": { "screen": "0" },
       "choices": [
         { "label": "Original 4:3", "set": { "screen": "0" } },
-        { "label": "Widescreen 16:9", "set": { "screen": "3" } },
+        { "label": "Adaptive widescreen", "set": { "screen": "3" } },
         { "label": "Stretch", "set": { "screen": "1" } },
         { "label": "Integer scaling", "set": { "screen": "2" } }
       ]

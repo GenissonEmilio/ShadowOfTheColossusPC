@@ -161,10 +161,10 @@ namespace
             {"Fit (4:3)", "Ajustar (4:3)"},
             {"Stretch", "Esticar"},
             {"Sharp (whole scale)", "Nítido (escala inteira)"},
-            {"Widescreen (16:9)", "Tela larga (16:9)"},
-            {"16:9 unavailable (showing 4:3)", "16:9 indisponível (imagem em 4:3)"},
-            {"Choose 4:3, stretch, or whole-pixel scaling. Widescreen (16:9) is unavailable in this game.",
-             "Escolha 4:3, tela esticada ou escala inteira. Tela larga (16:9) está indisponível neste jogo."},
+            {"Adaptive widescreen", "Tela larga adaptável"},
+            {"Widescreen unavailable (showing 4:3)", "Tela larga indisponível (imagem em 4:3)"},
+            {"Choose 4:3, stretch, or whole-pixel scaling. Adaptive widescreen is unavailable in this game.",
+             "Escolha 4:3, tela esticada ou escala inteira. Tela larga adaptável está indisponível neste jogo."},
             {"Automatic", "Automático"},
             {"Confirm again to return", "Confirme de novo para sair"},
             {"L/R: tab   D-pad: choose   X: change   Triangle: help   O: close",
@@ -182,9 +182,9 @@ namespace
              "Desligar ganha alguns quadros por segundo; parte da névoa e das bordas fica mais dura."},
             {"Shows the game's frame rate in the corner of the screen.",
              "Mostra a taxa de quadros do jogo no canto da tela."},
-            {"Fit keeps the original 4:3 view. Widescreen expands the view to 16:9. Both add bars when needed. "
+            {"Fit keeps the original 4:3 view. Widescreen adapts the camera to the display aspect. "
              "Stretch fills the screen. Sharp uses the largest whole multiple of the original size.",
-             "Ajustar mantém a visão original em 4:3. Tela larga amplia a visão para 16:9. Ambos usam faixas quando necessário. "
+             "Ajustar mantém a visão original em 4:3. Tela larga adapta a câmera à proporção da tela. "
              "Esticar preenche a tela. Nítido usa o maior múltiplo inteiro do tamanho original."},
             {"Volume of the game's sound and music.", "Volume do som e da música do jogo."},
             {"Language of this menu. Automatic follows the system language.",
@@ -247,7 +247,7 @@ namespace
         {kShowFps, "Show FPS", "Shows the game's frame rate in the corner of the screen."},
 #endif
         {kScreen, "Screen",
-         "Fit keeps the original 4:3 view. Widescreen expands the view to 16:9. Both add bars when needed. "
+         "Fit keeps the original 4:3 view. Widescreen adapts the camera to the display aspect. "
          "Stretch fills the screen. Sharp uses the largest whole multiple of the original size."},
 #ifdef PS2X_DESKTOP_VIDEO
         {kVSync, "VSync", "Synchronizes frame presentation with the monitor to reduce tearing."},
@@ -449,7 +449,7 @@ namespace
     {
 #ifdef PS2X_DESKTOP_VIDEO
         if (item.id == kScreen && !g_widescreenAvailable.load(std::memory_order_relaxed))
-            return T("Choose 4:3, stretch, or whole-pixel scaling. Widescreen (16:9) is unavailable in this game.");
+            return T("Choose 4:3, stretch, or whole-pixel scaling. Adaptive widescreen is unavailable in this game.");
 #endif
         return T(item.help);
     }
@@ -476,11 +476,11 @@ namespace
 #endif
         case kScreen:
         {
-            static const char *modes[kScreenModeCount] = {"Fit (4:3)", "Stretch", "Sharp (whole scale)", "Widescreen (16:9)"};
+            static const char *modes[kScreenModeCount] = {"Fit (4:3)", "Stretch", "Sharp (whole scale)", "Adaptive widescreen"};
             const int mode = std::clamp(g_settings.screenMode.load(), 0, kScreenModeCount - 1);
 #ifdef PS2X_DESKTOP_VIDEO
             if (mode == kScreenWidescreen && !g_widescreenAvailable.load(std::memory_order_relaxed))
-                return T("16:9 unavailable (showing 4:3)");
+                return T("Widescreen unavailable (showing 4:3)");
 #endif
             return T(modes[mode]);
         }

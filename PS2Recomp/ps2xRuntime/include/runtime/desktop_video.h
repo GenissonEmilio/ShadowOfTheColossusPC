@@ -17,7 +17,9 @@ namespace desktop_video
     }};
     inline constexpr int kWindowResolutionCount = static_cast<int>(kWindowResolutions.size());
 
-    Rectangle destination(int width, int height, int sourceWidth, int sourceHeight, int mode);
+    Rectangle destination(int width, int height, int sourceWidth, int sourceHeight, int mode,
+                          float widescreenAspect = 0.f);
+    void updateWidescreenTarget(int drawableWidth, int drawableHeight);
     void setWindowResolution(int resolution);
     void setFullscreen(bool enabled);
     void updatePresentation(bool vsync, bool cap30, bool frameGeneration = false);

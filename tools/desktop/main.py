@@ -1119,7 +1119,7 @@ class Launcher:
             self.graphics_api.append(mode, name)
         self.graphics_api.connect("changed", self.save_renderer, "graphics_api", GRAPHICS_APIS)
         api_row.pack_start(self.graphics_api, False, False, 0)
-        api_row.pack_start(label(tr("Automático usa OpenGL. Vulkan requer a edição USA em janela e um driver compatível. Se Vulkan não puder iniciar, o jogo usa OpenGL."),
+        api_row.pack_start(label(tr("Automático usa OpenGL. Vulkan requer a edição USA e um driver compatível. Se Vulkan não puder iniciar, o jogo usa OpenGL."),
                                  "muted", wrap=True), False, False, 0)
         panel.pack_start(api_row, False, False, 0)
         self.pal_renderer_row = box(spacing=6)
@@ -1143,7 +1143,7 @@ class Launcher:
         self.aspect.add_attribute(aspect_text, "text", 0)
         self.aspect.add_attribute(aspect_text, "sensitive", 1)
         for text in (tr("Original 4:3 · preservar proporção"), tr("Esticar · preencher a tela"), tr("Pixels · escala inteira"),
-                     tr("Widescreen 16:9 · câmera ampliada")):
+                     tr("Tela larga adaptável")):
             aspect_options.append([text, True])
         panel.pack_start(self.aspect,False,False,0)
         panel.pack_start(label(tr("Resolução da janela"), "muted"), False, False, 0)
@@ -1172,7 +1172,7 @@ class Launcher:
         self.fullscreen.connect("changed", self.save_graphics)
         self.aspect.connect("changed", self.save_graphics)
         self.refresh_graphics()
-        panel.pack_start(label(tr("F11 alterna entre janela e tela cheia. Widescreen amplia a visão lateral e preserva o quadro 16:9 em outras proporções."),"muted",wrap=True),False,False,0)
+        panel.pack_start(label(tr("F11 alterna entre janela e tela cheia. Tela larga adapta a câmera à proporção da tela e preserva a forma da interface."),"muted",wrap=True),False,False,0)
         page.pack_start(panel,False,False,0)
         panel = box(spacing=15,classes=("panel","graphics-panel"))
         panel.pack_start(label(tr("Shaders e filtros"), "panel-title"),False,False,0)
@@ -1248,7 +1248,7 @@ class Launcher:
             self.pal_renderer_row.set_visible(pal)
             if pal:
                 self.pal_renderer.set_active_id(selected_preferences["pal_renderer"])
-            widescreen = "Widescreen 16:9 · indisponível no PAL" if pal else "Widescreen 16:9 · câmera ampliada"
+            widescreen = "Tela larga · indisponível no PAL" if pal else "Tela larga adaptável"
             self.aspect.get_model()[WIDESCREEN_MODE] = [tr(widescreen), not pal]
             self.fullscreen.set_active(int(fullscreen))
             self.aspect.set_active(mode)

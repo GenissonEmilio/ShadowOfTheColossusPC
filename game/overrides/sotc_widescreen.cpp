@@ -161,6 +161,7 @@ namespace
 #include "runtime/host_menu.h"
 
 #include <bit>
+#include <cmath>
 #include <cstring>
 
 namespace sotc_widescreen
@@ -175,6 +176,8 @@ namespace
     constexpr uint32_t kGsReg = 0x001C5B00u;
     constexpr uint32_t kTexTransRequest = 0x010AAD48u;
     constexpr uint32_t kFtoi4 = 0x001BE700u; // iosFTOI4Vector
+    constexpr uint32_t kReleaseFrame = 0x001C8078u;
+    bool projectionReady = false;
     bool widescreenBackdropTexture = false;
     bool texturedSprite = false;
 
@@ -191,18 +194,33 @@ namespace
         return hostmenu::settings().widescreenActive.load(std::memory_order_relaxed);
     }
 
+    float targetAspect(bool wide)
+    {
+        return wide ? hostmenu::settings().widescreenTargetAspect.load(std::memory_order_relaxed)
+                    : hostmenu::kOriginalAspect;
+    }
+
+    void applyProjection(uint8_t *rdram, bool wide, bool progressive)
+    {
+        auto &settings = hostmenu::settings();
+        const float aspect = targetAspect(wide);
+        const float baseRatio = progressive ? 0.75f : 1.0f;
+        constexpr float wideInterlaced = std::bit_cast<float>(0x3FAAAAAAu);
+        const float ratio = aspect == hostmenu::kWidescreenAspect ? (progressive ? 1.0f : wideInterlaced)
+                                                                  : baseRatio * (aspect / hostmenu::kOriginalAspect);
+        std::memcpy(rdram + kWideRatio, &ratio, sizeof(ratio));
+        projectionReady = true;
+        settings.widescreenAppliedAspect.store(aspect, std::memory_order_relaxed);
+        settings.widescreenActive.store(wide, std::memory_order_relaxed);
+    }
+
     void refreshProjection(uint8_t *rdram)
     {
-        const bool wide = selected();
         uint32_t progressive = 0;
         std::memcpy(&progressive, rdram + kProgressiveOption, sizeof(progressive));
-        // These are the original set_screen_wide_and_progressive values.
         // Refresh before building camera matrices so a save state never
         // overrides the host's current aspect selection.
-        constexpr float wideInterlaced = std::bit_cast<float>(0x3Faaaaaau);
-        const float ratio = wide ? (progressive ? 1.0f : wideInterlaced) : (progressive ? 0.75f : 1.0f);
-        std::memcpy(rdram + kWideRatio, &ratio, sizeof(ratio));
-        hostmenu::settings().widescreenActive.store(wide, std::memory_order_relaxed);
+        applyProjection(rdram, selected(), progressive != 0);
     }
 
     template <uint32_t Address>
@@ -215,8 +233,21 @@ namespace
 
     void setScreenWide(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        SET_GPR_U32(ctx, 4, selected() ? 1u : 0u);
+        const bool wide = selected();
+        const bool progressive = GPR_U32(ctx, 5) != 0;
+        SET_GPR_U32(ctx, 4, wide ? 1u : 0u);
         original<kSetScreenWide>(rdram, ctx, runtime);
+        applyProjection(rdram, wide, progressive);
+    }
+
+    void releaseFrame(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        // Static menus can draw again without rebuilding a camera.
+        const bool wide = selected();
+        if (projectionReady && (wide != active() ||
+            targetAspect(wide) != hostmenu::settings().widescreenAppliedAspect.load(std::memory_order_relaxed)))
+            refreshProjection(rdram);
+        original<kReleaseFrame>(rdram, ctx, runtime);
     }
 
     void getOption(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -227,16 +258,26 @@ namespace
             SET_GPR_U32(ctx, 2, selected() ? 1u : 0u);
     }
 
-    int32_t uiX(int32_t x)
+    float uiScale()
     {
-        // Center the original 4:3 layout in the anamorphic 16:9 picture.
-        // Int64 covers the full signed input range before rounding.
-        return static_cast<int32_t>((static_cast<int64_t>(x) * 3 + (x < 0 ? -2 : 2)) / 4);
+        return hostmenu::kOriginalAspect / hostmenu::settings().widescreenAppliedAspect.load(std::memory_order_relaxed);
+    }
+
+    int32_t uiX(int32_t x, float scale)
+    {
+        if (scale == 0.75f)
+            return static_cast<int32_t>((static_cast<int64_t>(x) * 3 + (x < 0 ? -2 : 2)) / 4);
+        return static_cast<int32_t>(std::lround(static_cast<double>(x) * scale));
     }
 
     bool isSpriteCoordinate(uint32_t caller)
     {
         return caller >= 0x010A24C0u && caller < 0x010A5270u;
+    }
+
+    bool isLoadingCoordinate(uint32_t caller)
+    {
+        return caller >= 0x001C2DD0u && caller < 0x001C30D0u;
     }
 
     bool isUiCoordinate(uint32_t caller)
@@ -288,13 +329,19 @@ namespace
         const uint32_t caller = GPR_U32(ctx, 31);
         if (reg == 0u && isSpriteCoordinate(caller)) // GS PRIM, bit 4 is TME
             texturedSprite = (GPR_U32(ctx, 5) & 0x10u) != 0u;
-        if (!active() || (reg != 0x4u && reg != 0x5u && reg != 0xCu && reg != 0xDu) || !isUiCoordinate(caller))
+        const bool loading = isLoadingCoordinate(caller);
+        if (!active() || (reg != 0x4u && reg != 0x5u && reg != 0xCu && reg != 0xDu) ||
+            !(loading || isUiCoordinate(caller)))
             return original<kGsReg>(rdram, ctx, runtime);
 
         const uint64_t value = GPR_U64(ctx, 5);
         constexpr int32_t center = 2048 * 16; // GS 12.4
-        const auto x = static_cast<int32_t>(value & 0xFFFFu) - center;
-        SET_GPR_U64(ctx, 5, (value & ~uint64_t{0xFFFFu}) | static_cast<uint64_t>(center + uiX(x)));
+        constexpr int32_t right = center + (512 / 2) * 16;
+        // The indicator stays in the lower-right corner. Other UI uses the
+        // center of the original 4:3 layout.
+        const int32_t anchor = loading ? right : center;
+        const auto x = static_cast<int32_t>(value & 0xFFFFu) - anchor;
+        SET_GPR_U64(ctx, 5, (value & ~uint64_t{0xFFFFu}) | static_cast<uint64_t>(anchor + uiX(x, uiScale())));
         original<kGsReg>(rdram, ctx, runtime);
         SET_GPR_U64(ctx, 5, value);
     }
@@ -308,11 +355,12 @@ namespace
             return;
 
         // Two relative X values in the font's packed (x0, y0, x1, y1).
+        const float scale = uiScale();
         for (const uint32_t offset : {0u, 8u})
         {
             int32_t x;
             std::memcpy(&x, rdram + output + offset, sizeof(x));
-            x = uiX(x);
+            x = uiX(x, scale);
             std::memcpy(rdram + output + offset, &x, sizeof(x));
         }
     }
@@ -332,9 +380,12 @@ namespace
     {
         if (!runtime.hasFunction(kSetScreenWide))
             return;
+        projectionReady = false;
         widescreenBackdropTexture = false;
         texturedSprite = false;
+        hostmenu::settings().widescreenAppliedAspect.store(hostmenu::kOriginalAspect, std::memory_order_relaxed);
         hostmenu::settings().widescreenActive.store(false, std::memory_order_relaxed);
+        hook<kReleaseFrame>(runtime, releaseFrame);
         hook<kSetScreenWide>(runtime, setScreenWide);
         hook<kGetOption>(runtime, getOption);
         // Entry points that build the render, scissor, and culling matrices,

@@ -35,6 +35,10 @@
 #define GLFW_INCLUDE_NONE
 #include "GLFW/glfw3.h"
 #endif
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(_WIN32) && __has_include("GLFW/glfw3.h")
+#define GLFW_INCLUDE_NONE
+#include "GLFW/glfw3.h"
+#endif
 #if defined(__ANDROID__)
 #include <EGL/egl.h>
 #include "runtime/ps2_android_runtime.h"
@@ -61,7 +65,7 @@ namespace
     Vector2 windowPosition{};
     int windowResolution = 0;
     int restoreFrames = 0;
-#if defined(_WIN32)
+#if !defined(__ANDROID__)
     bool windowWasMaximized = false;
 #endif
     int frameLimit = 0;
@@ -248,10 +252,23 @@ namespace
     {
 #if defined(_WIN32)
         return IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE);
+#elif defined(__linux__) && !defined(__ANDROID__)
+        return IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE) || IsWindowFullscreen();
 #else
         return IsWindowFullscreen();
 #endif
     }
+
+#if !defined(__ANDROID__)
+    bool compositorFullscreen()
+    {
+#if defined(__linux__) && !defined(_WIN32) && defined(GLFW_PLATFORM_WAYLAND)
+        return glfwGetPlatform() == GLFW_PLATFORM_WAYLAND;
+#else
+        return false;
+#endif
+    }
+#endif
 
 #if defined(_WIN32) && !defined(__linux__)
     struct WindowTraceState
@@ -334,14 +351,26 @@ void observeOpenGlVsyncPicture(uint64_t nowUs, uint64_t durationUs, uint64_t swa
 void resetOpenGlVsyncPicture() { vsyncRecovery.resetPicture(); }
 #endif
 
-Rectangle destination(int width, int height, int sourceWidth, int sourceHeight, int mode)
+void updateWidescreenTarget(int drawableWidth, int drawableHeight)
+{
+    if (drawableWidth <= 0 || drawableHeight <= 0) return;
+    constexpr float maxWideAspect = 32.f / 9.f;
+    const float aspect = static_cast<float>(drawableWidth) / static_cast<float>(drawableHeight);
+    hostmenu::settings().widescreenTargetAspect.store(
+        std::clamp(aspect, hostmenu::kOriginalAspect, maxWideAspect), std::memory_order_relaxed);
+}
+
+Rectangle destination(int width, int height, int sourceWidth, int sourceHeight, int mode,
+                      float widescreenAspect)
 {
     const float w = static_cast<float>(std::max(1, width));
     const float h = static_cast<float>(std::max(1, height));
     float dw = w, dh = h;
     if (mode == hostmenu::kScreenFit || mode == hostmenu::kScreenWidescreen)
     {
-        float aspect = mode == hostmenu::kScreenWidescreen ? hostmenu::kWidescreenAspect : hostmenu::kOriginalAspect;
+        float aspect = mode == hostmenu::kScreenWidescreen
+            ? (widescreenAspect > 0.f ? widescreenAspect : hostmenu::kWidescreenAspect)
+            : hostmenu::kOriginalAspect;
 #if defined(__ANDROID__)
         const float adaptive = ps2x::android::activeWidescreenAspect();
         if (!ps2_stubs::mpegPlaybackActive() && adaptive > 0.0f)
@@ -375,7 +404,7 @@ void setWindowResolution(int resolution)
     const auto size = kWindowResolutions[resolution];
     windowWidth = size.width;
     windowHeight = size.height;
-#if defined(_WIN32)
+#if !defined(__ANDROID__)
     windowWasMaximized = false;
 #endif
     if (!fullscreenActive())
@@ -392,8 +421,7 @@ void setFullscreen(bool enabled)
 {
 #if defined(__ANDROID__)
     (void)enabled; // NativeGameActivity controls immersive mode.
-    return;
-#endif
+#else
     if (enabled == fullscreenActive()) return;
 #if defined(_WIN32) && !defined(__linux__)
     if (traceWindowEnabled()) traceWindowState(enabled ? "before-enter" : "before-exit", true);
@@ -403,43 +431,32 @@ void setFullscreen(bool enabled)
     if (enabled)
     {
         restoreFrames = 0;
-#if defined(_WIN32)
+        const bool native = compositorFullscreen();
         windowWasMaximized = IsWindowMaximized();
         if (windowWasMaximized) RestoreWindow();
-#endif
         windowWidth = GetScreenWidth(); windowHeight = GetScreenHeight();
-        windowPosition = GetWindowPosition();
-#if defined(_WIN32)
-        // Avoid the exclusive monitor mode used when the fullscreen stall
-        // was reported. Keep normal Alt+Tab stacking in borderless mode.
-        ToggleBorderlessWindowed();
-        ClearWindowState(FLAG_WINDOW_TOPMOST);
+        if (!native) windowPosition = GetWindowPosition();
+        // Cover the native monitor without requesting a smaller display mode.
+        if (native) ToggleFullscreen(); // Wayland gives the game the compositor's fullscreen size.
+        else
+        {
+            ToggleBorderlessWindowed();
+            ClearWindowState(FLAG_WINDOW_TOPMOST);
+        }
         if (!fullscreenActive() && windowWasMaximized) MaximizeWindow();
-#else
-        const int monitor = GetCurrentMonitor();
-        const int nativeWidth = GetMonitorWidth(monitor), nativeHeight = GetMonitorHeight(monitor);
-        // ToggleFullscreen alone retains the old 1024x720 video mode.
-        // Attach before resizing, so a window near a monitor boundary cannot
-        // accidentally select its neighbour after the size changes.
-        ToggleFullscreen();
-        SetWindowSize(nativeWidth, nativeHeight);
-#endif
     }
     else
     {
-#if defined(_WIN32)
-        ToggleBorderlessWindowed();
-#else
-        ToggleFullscreen();
-#endif
+        const bool native = compositorFullscreen();
+        if (native) ToggleFullscreen();
+        else ToggleBorderlessWindowed();
         SetWindowSize(windowWidth, windowHeight);
-        SetWindowPosition(static_cast<int>(windowPosition.x), static_cast<int>(windowPosition.y));
-#if defined(_WIN32)
+        if (!native) SetWindowPosition(static_cast<int>(windowPosition.x), static_cast<int>(windowPosition.y));
         if (windowWasMaximized) MaximizeWindow();
-#else
+#if defined(__linux__) && !defined(_WIN32)
         // X11 window managers may apply their decorations after this resize.
         // Reapply the content size once those asynchronous events have arrived.
-        restoreFrames = 3;
+        if (!native && !windowWasMaximized) restoreFrames = 3;
 #endif
     }
     TraceLog(LOG_INFO, "VIDEO: fullscreen %s (window %dx%d, render %dx%d, %.2f ms)",
@@ -447,6 +464,7 @@ void setFullscreen(bool enabled)
              GetRenderWidth(), GetRenderHeight(), (GetTime() - start) * 1000.0);
 #if defined(_WIN32) && !defined(__linux__)
     if (traceWindowEnabled()) traceWindowState(enabled ? "after-enter" : "after-exit", true);
+#endif
 #endif
 }
 
@@ -637,10 +655,13 @@ void draw(Texture2D texture, int width, int height, bool flipY, int mode, bool u
 void draw(Texture2D texture, int width, int height, bool flipY, int mode,
           const PresentedFrame &frame, bool upscaleFsr, bool fxaa)
 {
-    const Rectangle target = destination(GetScreenWidth(), GetScreenHeight(), width, height, mode);
-    const float scaleX = static_cast<float>(GetRenderWidth()) / std::max(1, GetScreenWidth());
-    const float scaleY = static_cast<float>(GetRenderHeight()) / std::max(1, GetScreenHeight());
-    const float outputSize[]{target.width * scaleX, target.height * scaleY};
+    const int drawableWidth = std::max(1, GetRenderWidth()), drawableHeight = std::max(1, GetRenderHeight());
+    const float aspect = hostmenu::settings().widescreenAppliedAspect.load(std::memory_order_relaxed);
+    const Rectangle pixels = destination(drawableWidth, drawableHeight, width, height, mode, aspect);
+    const float scaleX = static_cast<float>(std::max(1, GetScreenWidth())) / drawableWidth;
+    const float scaleY = static_cast<float>(std::max(1, GetScreenHeight())) / drawableHeight;
+    const Rectangle target{pixels.x * scaleX, pixels.y * scaleY, pixels.width * scaleX, pixels.height * scaleY};
+    const float outputSize[]{pixels.width, pixels.height};
     Rectangle source{0, 0, static_cast<float>(width), static_cast<float>(flipY ? -height : height)};
     const int outputWidth = std::max(1, static_cast<int>(std::lround(outputSize[0])));
     const int outputHeight = std::max(1, static_cast<int>(std::lround(outputSize[1])));
@@ -678,7 +699,7 @@ void draw(Texture2D texture, int width, int height, bool flipY, int mode,
     // A full-size last pass can go straight to a pixel-aligned window.
     const auto pixelAligned = [](float x) { return std::abs(x - std::round(x)) < 0.001f; };
     const bool direct = passCount > 0 && !shader.id && width == outputWidth && height == outputHeight &&
-        pixelAligned(target.x * scaleX) && pixelAligned(target.y * scaleY) &&
+        pixelAligned(pixels.x) && pixelAligned(pixels.y) &&
         pixelAligned(outputSize[0]) && pixelAligned(outputSize[1]);
     const int offscreenPasses = passCount - (direct ? 1 : 0);
     // Reuse the EASU buffer for FXAA when a user shader also needs the output.

@@ -185,6 +185,75 @@ int main(int argc, char **argv)
     if (state.mode != VK_PRESENT_MODE_FIFO_KHR)
         return fail("Vulkan swapchain did not restore VSync after resize");
 
-    std::printf("Vulkan swapchain presented %u frames (%u paced) through VSync changes and a window resize\n",
+    const auto primary = glfwGetPrimaryMonitor();
+    const GLFWvidmode *mode = primary ? glfwGetVideoMode(primary) : nullptr;
+    if (mode && vulkan::DesktopSurface::supportsWindowPlacement())
+    {
+        const GLFWvidmode expectedMode = *mode;
+        auto *window = surface.window();
+        const auto waitForWindow = [](auto ready) {
+            const double deadline = glfwGetTime() + 1.0;
+            do
+            {
+                glfwPollEvents();
+                if (ready())
+                    return true;
+                glfwWaitEventsTimeout(0.01);
+            } while (glfwGetTime() < deadline);
+            return false;
+        };
+        int x, y, restoredX, restoredY, restoredWidth, restoredHeight;
+        glfwGetMonitorPos(primary, &x, &y);
+        glfwSetWindowPos(window, x + 16, y + 24);
+        waitForWindow([&] {
+            glfwGetWindowPos(window, &restoredX, &restoredY);
+            return restoredX == x + 16 && restoredY == y + 24;
+        });
+        glfwGetWindowPos(window, &restoredX, &restoredY);
+        glfwGetWindowSize(window, &restoredWidth, &restoredHeight);
+
+        surface.setFullscreen(true);
+        int fullscreenWidth, fullscreenHeight, fullscreenX, fullscreenY;
+        const bool coversMonitor = waitForWindow([&] {
+            glfwGetWindowSize(window, &fullscreenWidth, &fullscreenHeight);
+            glfwGetWindowPos(window, &fullscreenX, &fullscreenY);
+            return fullscreenWidth == expectedMode.width && fullscreenHeight == expectedMode.height &&
+                   fullscreenX == x && fullscreenY == y;
+        });
+        const auto fullscreenExtent = surface.framebufferExtent();
+        const auto actualMode = glfwGetVideoMode(primary);
+        if (!surface.fullscreen() || glfwGetWindowAttrib(window, GLFW_DECORATED) ||
+            glfwGetWindowMonitor(window) || !coversMonitor ||
+            !actualMode || actualMode->width != expectedMode.width || actualMode->height != expectedMode.height ||
+            actualMode->refreshRate != expectedMode.refreshRate || !fullscreenExtent.width || !fullscreenExtent.height)
+        {
+            std::fprintf(stderr, "Fullscreen %dx%d at %d,%d (decorated=%d), expected %dx%d at %d,%d\n",
+                         fullscreenWidth, fullscreenHeight, fullscreenX, fullscreenY,
+                         glfwGetWindowAttrib(window, GLFW_DECORATED), expectedMode.width, expectedMode.height, x, y);
+            return fail("Vulkan fullscreen did not cover the monitor in its current display mode");
+        }
+        if (!presentFrames(fullscreenExtent.width, fullscreenExtent.height))
+            return fail(state.failure.empty() ? "Vulkan swapchain failed in fullscreen" : state.failure);
+
+        surface.setFullscreen(true);
+        surface.setFullscreen(false);
+        int width, height;
+        const bool restored = waitForWindow([&] {
+            glfwGetWindowPos(window, &x, &y);
+            glfwGetWindowSize(window, &width, &height);
+            return x == restoredX && y == restoredY && width == restoredWidth && height == restoredHeight;
+        });
+        if (surface.fullscreen() || !glfwGetWindowAttrib(window, GLFW_DECORATED) || !restored)
+        {
+            std::fprintf(stderr, "Restored %dx%d at %d,%d (decorated=%d), expected %dx%d at %d,%d\n",
+                         width, height, x, y, glfwGetWindowAttrib(window, GLFW_DECORATED),
+                         restoredWidth, restoredHeight, restoredX, restoredY);
+            return fail("Vulkan fullscreen did not restore the window's geometry and decorations");
+        }
+        if (!presentFrames(extent.width, extent.height))
+            return fail(state.failure.empty() ? "Vulkan swapchain failed after leaving fullscreen" : state.failure);
+    }
+
+    std::printf("Vulkan swapchain presented %u frames (%u paced) through VSync changes and window transitions\n",
                 state.presented, state.paced);
 }
