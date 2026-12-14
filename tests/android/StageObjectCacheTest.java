@@ -8,6 +8,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.regex.Pattern;
 
 public final class StageObjectCacheTest {
     private static final String FN_HEADER = """
@@ -32,6 +33,7 @@ public final class StageObjectCacheTest {
         Path root = Files.createTempDirectory("sotc-stage-cache-");
         try {
             tests(root);
+            checkReferenceProjection(root);
         } finally {
             try (var files = Files.walk(root)) {
                 var entries = files.sorted(Comparator.reverseOrder()).iterator();
@@ -126,7 +128,11 @@ public final class StageObjectCacheTest {
                 "/* comment */ #include <ps2_recompiled_stubs.h>",
                 "#include \\   \n<ps2_recompiled_functions.h>",
                 "%:define sub_b_0x200 runtimeAlias",
-                "??=define sub_b_0x200 runtimeAlias")) {
+                "??=define sub_b_0x200 runtimeAlias",
+                "// continued \\ \n\n",
+                "// universal character \\u0061",
+                "// __has_include_next",
+                "// PS2_GAME_OVERRIDE_example")) {
             write(one, sourceA + "\n" + directive + "\n");
             changed = StageObjectCache.plan(sources, output, "compiler-A", prior, 2, 1024, 1);
             check(changed.stream().noneMatch(batch -> batch.reusable() && batch.sources().contains(one)),
@@ -200,6 +206,40 @@ public final class StageObjectCacheTest {
 
     private static String declaration(String name) {
         return "void " + name + "(uint8_t* rdram, R5900Context* ctx, PS2Runtime *runtime);\n";
+    }
+
+    private static void checkReferenceProjection(Path root) throws Exception {
+        Path output = Files.createDirectory(root.resolve("references"));
+        Path source = output.resolve(A + ".cpp");
+        Path registration = output.resolve("register_functions.cpp");
+        List<String> functions = List.of("left_0x1_right_0x2", "left_0x1", "end_0x2", "digit_0x3", "_x_0xAB");
+        List<String> stubs = List.of("_0xgap_0x0", "stub_0x4", "x_0xAB");
+        write(output.resolve(StageObjectCache.FUNCTION_HEADER), FN_HEADER
+                + String.join("", functions.stream().map(StageObjectCacheTest::declaration).toList()) + FN_END);
+        write(output.resolve(StageObjectCache.STUB_HEADER), STUB_HEADER
+                + String.join("", stubs.stream().map(StageObjectCacheTest::declaration).toList()));
+        write(registration, "// registration\n");
+
+        String ascii = "// right_0x1 left_0x1_right_0x2 left_0x1_bad end_0x2z 1digit_0x3 _x_0xAB\n"
+                + "// _0xgap_0x0 stub_0x4.size stub_0x4 x_0XAB foo__name ??: \\q notPS2_GAME_OVERRIDE\n";
+        String unicode = "// éleft_0x1 left_0x1\u0301 𐐀end_0x2 /stub_0x4æ /_x_0xAB\n";
+        Pattern originalName = Pattern.compile("\\b[A-Za-z_][A-Za-z0-9_]*_0x[0-9a-fA-F]+\\b");
+        for (String code : List.of(ascii, unicode)) {
+            write(source, code);
+            var batch = StageObjectCache.plan(List.of(source, registration), output, "compiler-A",
+                    List.of(), 64, 512 * 1024, 0).get(0);
+            List<String> references = originalName.matcher(code).results().map(match -> match.group()).toList();
+            check(batch.reusable(), "word-boundary source used the full header");
+            check(batch.functions().equals(FN_HEADER + projectedDeclarations(functions, references) + FN_END),
+                    "projected function declarations differ from the original scanner");
+            check(batch.stubs().equals(STUB_HEADER + projectedDeclarations(stubs, references)),
+                    "projected stub declarations differ from the original scanner");
+        }
+    }
+
+    private static String projectedDeclarations(List<String> names, List<String> references) {
+        return String.join("", names.stream().filter(references::contains).sorted()
+                .map(StageObjectCacheTest::declaration).toList());
     }
 
     private static void checkCompileRecipes(Path output, Path index, Path functionHeader, Path stubHeader,

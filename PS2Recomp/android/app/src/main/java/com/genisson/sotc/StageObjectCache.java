@@ -189,14 +189,57 @@ final class StageObjectCache {
      */
     private static Set<String> references(byte[] data, Headers headers) {
         String source = new String(data, StandardCharsets.UTF_8);
-        if (UNSUPPORTED.matcher(source).find() || !hasKnownDirectives(source)) return null;
+        if (!hasKnownDirectives(source) || hasUnsupportedConstruct(source)) return null;
         Set<String> result = new HashSet<>();
-        var identifiers = NAME.matcher(source);
-        while (identifiers.find()) {
-            String name = identifiers.group();
-            if (headers.functions().containsKey(name) || headers.stubs().containsKey(name)) result.add(name);
+        if (!isAscii(data)) {
+            // Preserve the platform regex word boundaries for Unicode and malformed UTF-8.
+            var identifiers = NAME.matcher(source);
+            while (identifiers.find()) addReference(identifiers.group(), headers, result);
+            return result;
+        }
+
+        // On ASCII input, a generated name spans an entire word. Search for the
+        // fixed suffix marker first so other C++ words need no examination.
+        for (int suffix = source.indexOf("_0x"); suffix >= 0; suffix = source.indexOf("_0x", suffix + 3)) {
+            int end = suffix + 3;
+            while (end < source.length() && isHexDigit(source.charAt(end))) end++;
+            if (end == suffix + 3 || (end < source.length() && isWordCharacter(source.charAt(end)))) continue;
+            int start = suffix;
+            while (start > 0 && isWordCharacter(source.charAt(start - 1))) start--;
+            if (start < suffix && !isDigit(source.charAt(start))) {
+                addReference(source.substring(start, end), headers, result);
+            }
         }
         return result;
+    }
+
+    private static boolean hasUnsupportedConstruct(String source) {
+        // Every alternative in UNSUPPORTED begins with one of these literals.
+        return (source.indexOf('\\') >= 0 || source.contains("%:") || source.contains("??")
+                || source.contains("__") || source.contains("PS2_GAME_OVERRIDE"))
+                && UNSUPPORTED.matcher(source).find();
+    }
+
+    private static boolean isAscii(byte[] data) {
+        for (byte value : data) if (value < 0) return false;
+        return true;
+    }
+
+    private static boolean isWordCharacter(char value) {
+        return (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z')
+                || value == '_' || isDigit(value);
+    }
+
+    private static boolean isHexDigit(char value) {
+        return isDigit(value) || (value >= 'A' && value <= 'F') || (value >= 'a' && value <= 'f');
+    }
+
+    private static boolean isDigit(char value) {
+        return value >= '0' && value <= '9';
+    }
+
+    private static void addReference(String name, Headers headers, Set<String> result) {
+        if (headers.functions().containsKey(name) || headers.stubs().containsKey(name)) result.add(name);
     }
 
     private static boolean hasKnownDirectives(String source) {
