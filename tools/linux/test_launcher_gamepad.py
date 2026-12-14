@@ -303,6 +303,10 @@ launcher.navigate('home')
 settle(lambda: not launcher.stack.get_transition_running()
        and launcher.choose_button.get_allocated_height() > 1, 'home layout did not settle')
 launcher.focus_gamepad_page();assert launcher.window.get_focus() == launcher.choose_button
+launcher.gamepad_action(launcher.window, 'right')
+assert launcher.window.get_focus().is_ancestor(launcher.navigation_rail)
+launcher.gamepad_action(launcher.window, 'left')
+assert launcher.window.get_focus() == launcher.choose_button
 launcher.nav['settings'].grab_focus()
 launcher.gamepad_action(launcher.window,'down')
 assert launcher.window.get_focus() == launcher.nav['about']

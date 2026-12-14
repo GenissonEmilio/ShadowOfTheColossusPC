@@ -23,12 +23,12 @@ window { background: #151611; color: #f3ead5; }
     color: #f5fff8;
 }
 .launcher-header {
-    background: linear-gradient(to right, #161913, #343326);
-    color: #e6dcc1;
+    background: #141e1d;
+    color: #eae5d8;
     border: none;
-    border-bottom: 1px solid #514d3c;
+    border-bottom: 1px solid #33413d;
     box-shadow: none;
-    min-height: 38px;
+    min-height: 42px;
 }
 headerbar button { background: transparent; color: #ddd1b6; border: none; box-shadow: none; }
 .brand-title { font-family: 'DejaVu Serif', Georgia, serif; font-size: 16px; }
@@ -40,19 +40,19 @@ headerbar button { background: transparent; color: #ddd1b6; border: none; box-sh
     border: none;
     box-shadow: none;
 }
-.scene-content { padding: 13px 24px 6px; }
+.scene-content { padding: 18px 32px; }
 .main-content { padding: 9px 14px; }
-.navigation-rail { min-width: 216px; padding: 8px 6px; }
-.launcher-masthead { padding: 14px 8px 5px; color: #f0e4c8; }
+.navigation-rail { min-width: 222px; padding: 4px; }
+.launcher-masthead { padding: 12px 0; color: #f4efe1; }
 .masthead-prefix, .masthead-title {
     font-family: 'DejaVu Serif', Georgia, serif;
     font-weight: bold;
-    text-shadow: 0 3px 10px #14150e;
+    text-shadow: 0 3px 12px #0a1110;
 }
-.masthead-prefix { font-size: 15px; letter-spacing: 5px; }
-.masthead-title { font-size: 72px; letter-spacing: 1px; }
-.picture-mode .masthead-title { font-size: 94px; }
-.picture-mode .navigation-rail { min-width: 260px; }
+.masthead-prefix { font-size: 14px; letter-spacing: 5px; color: #e2c996; }
+.masthead-title { font-size: 65px; letter-spacing: -2px; }
+.picture-mode .masthead-title { font-size: 72px; }
+.hero-actions { margin-top: 18px; }
 
 .nav, .menu-item, .secondary, .footer-action, .play {
     color: #f0e5cd;
@@ -63,28 +63,58 @@ headerbar button { background: transparent; color: #ddd1b6; border: none; box-sh
     transition: background-color 150ms ease-out, border-color 150ms ease-out,
                 color 150ms ease-out, box-shadow 150ms ease-out;
 }
-.nav { min-height: 30px; padding: 6px 13px; }
-.nav label { font-family: 'DejaVu Serif', Georgia, 'SotC Launcher Japanese', serif; font-size: 17px; }
-.nav .rail-icon { font-family: 'DejaVu Sans', 'SotC Launcher Japanese', sans-serif; font-size: 16px; color: #dfcca2; }
+.nav {
+    min-height: 28px;
+    padding: 5px 10px;
+    border-radius: 9px;
+    background-image: none;
+    background-color: rgba(19, 31, 30, .91);
+    border-color: #475951;
+}
+.nav label { font-size: 13px; font-weight: bold; }
+.nav .rail-icon, .disc-symbol {
+    font-size: 16px;
+    color: #f3d6a2;
+    background-color: #33453f;
+    border-radius: 6px;
+    padding: 4px 6px;
+}
+.nav .rail-chevron { font-size: 17px; color: #bfc8bd; }
+.nav.rail-update { margin-top: 4px; }
 .nav:hover, .menu-item:hover, .secondary:hover, .footer-action:hover {
     background-image: linear-gradient(to bottom, #5c5033, #353120);
     border-color: #c3a96d;
 }
+.nav:hover {
+    background-image: none;
+    background-color: #2b403a;
+    border-color: #a8bdb0;
+}
 .nav.active, .secondary.active { border-color: #d7be86; }
 .nav.active { box-shadow: inset 3px 0 #cfb172; }
-.nav:focus, .menu-item:focus, .nav.primary-action:focus {
+.menu-item:focus {
     background-image: linear-gradient(to right, #76613b, #4a4029);
     color: #fff0c9;
     border-color: #e6ce91;
     box-shadow: inset 3px 0 #f1d99e, 0 0 10px alpha(#ecd28d, 0.34);
 }
-.nav.primary-action {
-    min-height: 35px;
-    background-image: linear-gradient(to right, #664e29, #3f3523);
-    border-color: #d1af68;
+.nav:focus {
+    color: #fff6e2;
+    background-image: none;
+    background-color: #33473d;
+    border-color: #f0d795;
+    box-shadow: inset 3px 0 #f0d795;
+}
+.hero-action.secondary { border-radius: 10px; min-height: 31px; padding: 8px 16px; }
+.hero-action.primary-action:not(:disabled) {
+    color: #22271f;
+    background-image: none;
+    background-color: #f0dba9;
+    border-color: #ffefd1;
     font-weight: bold;
 }
-.nav.primary-action:hover { background-image: linear-gradient(to right, #8b713e, #57482a); }
+.hero-action.primary-action:hover:not(:disabled) { background-color: #fff0c8; }
+.hero-action.primary-action:focus { outline-color: #453b24; }
 .nav:active, .menu-item:active, .secondary:active, .footer-action:active {
     background-image: linear-gradient(to bottom, #a58a52, #6b542e);
     color: #fff6dc;
@@ -98,13 +128,14 @@ headerbar button { background: transparent; color: #ddd1b6; border: none; box-sh
 }
 
 .status-strip {
-    margin: 4px 24px 12px;
-    padding: 8px 12px;
-    border: 1px solid #8b7b56;
-    border-radius: 5px;
-    background-image: linear-gradient(to bottom, rgba(41, 39, 29, 0.96), rgba(20, 22, 16, 0.98));
+    margin: 0 32px 10px;
+    padding: 8px 14px;
+    border: 1px solid #47564c;
+    border-radius: 10px;
+    background-color: rgba(18, 28, 27, .96);
 }
-.status-strip separator { background-color: #6d6246; min-width: 1px; }
+.status-strip separator { background-color: #47564c; min-width: 1px; }
+.disc-symbol { margin: 3px 0; }
 .disc-status { padding: 1px 4px; }
 .strip-title, .file-title { font-family: 'DejaVu Serif', Georgia, 'SotC Launcher Japanese', serif; color: #f3e6c9; }
 .file-title { font-size: 15px; }
@@ -117,9 +148,9 @@ headerbar button { background: transparent; color: #ddd1b6; border: none; box-sh
 .small, .muted { font-size: 13px; color: #d0c6ae; }
 
 .footer {
-    background-color: rgba(15, 17, 13, .94);
-    border-top: 1px solid #605637;
-    padding: 4px 24px;
+    background-color: #101918;
+    border-top: 1px solid #34443d;
+    padding: 4px 32px;
 }
 .input-hint { font-size: 12px; color: #e3d6b9; }
 .footer-action { background-image: none; background-color: transparent; border-color: transparent; padding: 4px 11px; }
@@ -179,17 +210,17 @@ progressbar progress { background: #e3bd78; border: none; border-radius: 2px; }
 .more-options-icon { color: #e0c895; font-size: 20px; }
 .more-options-action { min-width: 82px; }
 .menu-shade { background-color: rgba(0, 0, 0, 0.65); }
-.side-menu { background-color: #25251b; border-right: 1px solid #8c764b; padding: 20px; }
+.side-menu { background-color: #182320; border-right: 1px solid #526459; padding: 20px; }
 .menu-item { min-height: 24px; padding: 8px 14px; }
 
 .more-options-popup {
     margin: 18px 24px;
-    background-color: #1b1b14;
-    border: 1px solid #a38b57;
-    border-radius: 7px;
+    background-color: #182220;
+    border: 1px solid #63756a;
+    border-radius: 10px;
     box-shadow: 0 9px 36px alpha(#000000, 0.55);
 }
-.more-options-popup > viewport { background-color: #1b1b14; border: none; }
+.more-options-popup > viewport { background-color: #182220; border: none; }
 .more-options-heading { padding: 15px 18px 0; }
 
 .achievement-summary {

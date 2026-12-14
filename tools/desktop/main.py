@@ -109,7 +109,7 @@ class Artwork(Gtk.DrawingArea):
         self.small = small
         if small:
             self.set_size_request(36, 36)
-        name = "icon.png" if small else "launcher-landscape.jpg"
+        name = "icon.png" if small else "launcher-archer.jpg"
         if name not in self._images:
             self._images[name] = GdkPixbuf.Pixbuf.new_from_file(str(assets_directory() / name))
         self.picture = self._images[name]
@@ -120,7 +120,8 @@ class Artwork(Gtk.DrawingArea):
         iw, ih = self.picture.get_width(), self.picture.get_height()
         scale = min(w / iw, h / ih) if self.small else max(w / iw, h / ih)
         cr.save()
-        x = (w - iw * scale) * (.5 if self.small else .74)
+        # Crop more of the scenery on the left as the window narrows.
+        x = (w - iw * scale) * (.5 if self.small else .92)
         cr.translate(x, (h - ih * scale) / 2)
         cr.scale(scale, scale)
         Gdk.cairo_set_source_pixbuf(cr, self.picture, 0, 0)
@@ -128,13 +129,13 @@ class Artwork(Gtk.DrawingArea):
         cr.restore()
         if not self.small:
             shade = cairo.LinearGradient(0, 0, w, 0)
-            for at, alpha in ((0, .38), (.35, .22), (.8, 0)):
-                shade.add_color_stop_rgba(at, .035, .042, .029, alpha)
+            for at, alpha in ((0, .83), (.27, .60), (.50, .08), (.69, .06), (1, .77)):
+                shade.add_color_stop_rgba(at, .03, .05, .05, alpha)
             cr.set_source(shade)
             cr.paint()
-            shade = cairo.LinearGradient(0, h * .62, 0, h)
-            shade.add_color_stop_rgba(0, .035, .042, .029, 0)
-            shade.add_color_stop_rgba(1, .035, .042, .029, .63)
+            shade = cairo.LinearGradient(0, h * .63, 0, h)
+            shade.add_color_stop_rgba(0, .03, .05, .05, 0)
+            shade.add_color_stop_rgba(1, .03, .05, .05, .96)
             cr.set_source(shade)
             cr.paint()
         return False
@@ -201,19 +202,9 @@ class Launcher:
         self.shell.add_overlay(root)
         self.window.add(self.shell)
 
-        stage = box(spacing=4, classes=("scene-content",))
-        self.masthead = Gtk.Revealer()
-        self.masthead.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
-        self.masthead.set_transition_duration(200)
-        title = box(classes=("launcher-masthead",))
-        title.pack_start(label("SHADOW OF THE", "masthead-prefix"), False, False, 0)
-        title.pack_start(label("Colossus", "masthead-title"), False, False, 0)
-        self.masthead.add(title)
-        stage.pack_start(self.masthead, False, False, 0)
-
-        scene = box(Gtk.Orientation.HORIZONTAL, 20)
-        stage.pack_start(scene, True, True, 0)
-        scene.pack_start(self.build_rail(), False, False, 0)
+        stage = box(Gtk.Orientation.HORIZONTAL, 24, classes=("scene-content",))
+        self.masthead = self.build_masthead()
+        stage.pack_start(self.masthead, True, True, 0)
         body = box(classes=("main-content",))
         self.page_scroller = style(Gtk.ScrolledWindow(), "main-scroll")
         self.page_scroller.set_shadow_type(Gtk.ShadowType.NONE)
@@ -222,7 +213,8 @@ class Launcher:
         self.page_scroller.set_max_content_width(680)
         self.page_scroller.set_halign(Gtk.Align.START)
         self.page_scroller.add(body)
-        scene.pack_start(self.page_scroller, True, True, 0)
+        stage.pack_start(self.page_scroller, True, True, 0)
+        stage.pack_end(self.build_rail(), False, False, 0)
         self.stack = Gtk.Stack()
         self.stack.set_transition_duration(220)
         self.stack.set_hhomogeneous(False)
@@ -254,7 +246,6 @@ class Launcher:
             self.set_ready()
         else:
             self.play_button.set_sensitive(False)
-            self.status.set_text(tr("Escolha sua ROM para começar."))
         self.refresh_prepare_controls()
         self.focus_gamepad_page()
         if args.page == "more":
@@ -772,6 +763,14 @@ class Launcher:
             self.move_gamepad_widget(target, focus, action, scope=scope)
 
     def move_gamepad_widget(self, target, focus, action, *, scope=None):
+        if scope is None and target is self.window and self.masthead.get_mapped():
+            if action == "left" and focus.is_ancestor(self.navigation_rail):
+                if controller_focus.move(target, focus, action, scope=self.masthead):
+                    return
+            elif action == "right" and focus.is_ancestor(self.masthead):
+                if (controller_focus.move(target, focus, action, scope=self.masthead)
+                        or controller_focus.move(target, focus, action, scope=self.navigation_rail)):
+                    return
         viewport = focus.get_ancestor(Gtk.Viewport)
         vertical = action in ("up", "down")
         if vertical and viewport is not None:
@@ -824,7 +823,7 @@ class Launcher:
             if preferred.is_sensitive():
                 controller_focus.grab(preferred)
                 return
-        preferred = next(controller_focus.focusables(self.stack.get_visible_child()), self.nav[page])
+        preferred = next(controller_focus.focusables(self.stack.get_visible_child()), self.nav.get(page, self.menu_button))
         controller_focus.grab(preferred)
 
     def configure_file_chooser(self, dialog):
@@ -846,21 +845,38 @@ class Launcher:
         self.connect_feedback(dialog)
         dialog.connect("set-focus", self.focus_feedback)
 
-    def build_rail(self):
-        rail = self.navigation_rail = box(spacing=4, classes=("navigation-rail",))
-        self.play_button = style(FocusButton(label=tr("▶   Iniciar jogo")), "nav", "primary-action")
-        self.play_button.get_child().set_xalign(0)
+    def build_masthead(self):
+        masthead = box(spacing=4, classes=("launcher-masthead",))
+        masthead.set_valign(Gtk.Align.CENTER)
+        masthead.pack_start(label("SHADOW OF THE", "masthead-prefix"), False, False, 0)
+        masthead.pack_start(label("Colossus", "masthead-title"), False, False, 0)
+        actions = box(Gtk.Orientation.HORIZONTAL, 10, classes=("hero-actions",))
+        self.play_button = style(FocusButton(label=tr("▶   Iniciar jogo")), "secondary", "hero-action")
         self.play_button.connect("clicked", self.play)
-        rail.pack_start(self.play_button, False, False, 0)
+        self.choose_button = style(FocusButton(label=tr("Escolher arquivo…")), "secondary", "hero-action")
+        self.choose_button.connect("clicked", self.choose)
+        self.play_button.connect("notify::sensitive", self.update_hero_action)
+        actions.pack_start(self.play_button, False, False, 0)
+        actions.pack_start(self.choose_button, False, False, 0)
+        masthead.pack_start(actions, False, False, 0)
+        self.update_hero_action()
+        return masthead
+
+    def update_hero_action(self, *_):
+        can_play = self.play_button.get_sensitive()
+        for button, primary in ((self.play_button, can_play), (self.choose_button, not can_play)):
+            context = button.get_style_context()
+            (context.add_class if primary else context.remove_class)("primary-action")
+
+    def build_rail(self):
+        rail = self.navigation_rail = box(spacing=6, classes=("navigation-rail",))
         self.nav = {}
-        for key, title, icon in PAGES:
+        for key, title, icon in PAGES[1:]:
             button = self.rail_action(title, icon, lambda item, name=key: self.open_rail_page(item, name))
             rail.pack_start(button, False, False, 0)
             self.nav[key] = button
-        self.check_button = self.rail_action("Verificar agora", "↻", self.check_updates)
+        self.check_button = style(self.rail_action("Verificar agora", "↻", self.check_updates), "rail-update")
         rail.pack_start(self.check_button, False, False, 0)
-        self.exit_button = self.rail_action("Sair", "↪", self.close)
-        rail.pack_start(self.exit_button, False, False, 0)
         self.compile_button = style(FocusButton(label=tr("Compilar / atualizar")), "secondary")
         self.compile_button.set_tooltip_text(tr("Prepara a compilação em segundo plano. Inicie o jogo quando quiser."))
         self.compile_button.connect("clicked", self.compile_game)
@@ -868,18 +884,23 @@ class Launcher:
         scroll = style(Gtk.ScrolledWindow(), "rail-scroll")
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroll.set_propagate_natural_width(True)
+        scroll.set_propagate_natural_height(True)
+        scroll.set_valign(Gtk.Align.CENTER)
         scroll.set_shadow_type(Gtk.ShadowType.NONE)
         scroll.add(rail)
         return scroll
 
     def rail_action(self, title, icon, callback):
         button = style(FocusButton(), "nav")
-        row = box(Gtk.Orientation.HORIZONTAL, 12)
+        row = box(Gtk.Orientation.HORIZONTAL, 10)
         symbol = label(icon, "rail-icon")
         symbol.set_width_chars(2)
         symbol.set_xalign(.5)
         row.pack_start(symbol, False, False, 0)
-        row.pack_start(label(tr(title), "rail-label"), True, True, 0)
+        caption = label(tr(title), "rail-label")
+        caption.set_ellipsize(Pango.EllipsizeMode.END)
+        row.pack_start(caption, True, True, 0)
+        row.pack_end(label("›", "rail-chevron"), False, False, 0)
         button.add(row)
         button.get_accessible().set_name(tr(title))
         button.connect("clicked", callback)
@@ -890,7 +911,7 @@ class Launcher:
         self.drop = style(Gtk.EventBox(), "drop-zone")
         self.drop.set_tooltip_text(tr("Dica: você também pode arrastar o arquivo para a área acima."))
         disc = box(Gtk.Orientation.HORIZONTAL, 10, classes=("disc-status",))
-        disc.pack_start(Artwork(small=True), False, False, 0)
+        disc.pack_start(label("◉", "disc-symbol"), False, False, 0)
         info = box(spacing=2)
         self.file_title = label(tr("Selecione sua ROM"), "file-title")
         self.file_title.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
@@ -900,7 +921,7 @@ class Launcher:
         self.file_subtitle.set_ellipsize(Pango.EllipsizeMode.END)
         self.file_subtitle.set_max_width_chars(28)
         info.pack_start(self.file_subtitle, False, False, 0)
-        self.status = label(tr("Escolha sua ROM para começar."), "status")
+        self.status = label("", "status")
         self.status.set_ellipsize(Pango.EllipsizeMode.END)
         self.status.set_max_width_chars(30)
         info.pack_start(self.status, False, False, 0)
@@ -912,10 +933,6 @@ class Launcher:
         self.progress.set_no_show_all(True)
         info.pack_start(self.progress, False, False, 0)
         disc.pack_start(info, True, True, 0)
-        self.choose_button = style(FocusButton(label=tr("Escolher arquivo…")), "secondary", "strip-action")
-        self.choose_button.set_valign(Gtk.Align.CENTER)
-        self.choose_button.connect("clicked", self.choose)
-        disc.pack_start(self.choose_button, False, False, 0)
         self.drop.add(disc)
         strip.pack_start(self.drop, True, True, 0)
         strip.pack_start(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), False, False, 0)
@@ -939,6 +956,9 @@ class Launcher:
         self.presentation_button.set_tooltip_text("F11")
         self.presentation_button.connect("clicked", self.toggle_presentation)
         footer.pack_start(self.presentation_button, False, False, 0)
+        self.exit_button = style(FocusButton(label=tr("Sair")), "footer-action")
+        self.exit_button.connect("clicked", self.close)
+        footer.pack_start(self.exit_button, False, False, 0)
         self.update_save_hint()
         return footer
 
@@ -1732,14 +1752,14 @@ class Launcher:
         self.stack.set_visible_child_name(name)
         self.refresh_achievements()
         at_home = name == "home"
-        self.masthead.set_reveal_child(at_home)
+        self.masthead.set_visible(at_home)
+        self.page_scroller.set_visible(not at_home)
         self.check_button.set_visible(at_home)
         if changed:
             for scroll in (self.page_scroller, self.navigation_rail.get_ancestor(Gtk.ScrolledWindow)):
                 adjustment = scroll.get_vadjustment()
                 adjustment.set_value(adjustment.get_lower())
         for key, button in self.nav.items():
-            button.set_visible(key in ("achievements", "settings", "about"))
             context = button.get_style_context()
             (context.add_class if key == name else context.remove_class)("active")
 
