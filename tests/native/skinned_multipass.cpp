@@ -164,6 +164,32 @@ namespace {
             }
         }
     }
+    void verifyPortalBackdrop()
+    {
+        setup(false, false, true, false);
+        using namespace sotc_native;
+        const std::array<float, 16> clip = {2, 3, 4, 0, 1, 2, 3, 0, 0, 4, 5, 1, -0.25f, 3, 7, 1};
+        std::array<float, 16> out{};
+        put(0x0118FE64u, 1.0f);
+        check(!portalBackdropProjection(kPortalBackdropMesh, clip.data(), out.data()),
+              "original interlaced 4:3 backdrop keeps its projection");
+        put(0x0118FE64u, 4.0f / 3.0f);
+        check(!portalBackdropProjection(kPortalBackdropMesh ^ 1u, clip.data(), out.data()),
+              "unrelated meshes keep the widescreen projection");
+        check(portalBackdropProjection(kPortalBackdropMesh, clip.data(), out.data()),
+              "widescreen restores the portal backdrop's horizontal coverage");
+        for (size_t i = 0; i < clip.size(); ++i)
+            check(near(out[i], i % 4 == 0 ? clip[i] * (4.0f / 3.0f) : clip[i]),
+                  "the backdrop correction only changes the horizontal clip row");
+        put(0x011DF760u, 1u);
+        put(0x0118FE64u, 0.75f);
+        check(!portalBackdropProjection(kPortalBackdropMesh, clip.data(), out.data()),
+              "original progressive 4:3 backdrop keeps its projection");
+        put(0x0118FE64u, 1.0f);
+        check(portalBackdropProjection(kPortalBackdropMesh, clip.data(), out.data()) && near(out[0], 8.0f / 3.0f),
+              "progressive widescreen uses the same backdrop scale as interlaced");
+    }
+
     void verifySpecular(bool skin, bool fast, uint32_t program)
     {
         setup(skin, false, fast, true);
@@ -596,6 +622,7 @@ int main(){
     verifyCase("GPU dual opacity",true,true,true,true,0.5f);
     verifyCase("CPU dual opacity",true,true,true,false,0.75f);
     verifyCase("single opacity",true,false,true,true,0.25f);
+    verifyPortalBackdrop();
     verifySpecular(true, true, 0x26);
     verifySpecular(true, false, 0x26);
     verifySpecular(true, true, 0x28);

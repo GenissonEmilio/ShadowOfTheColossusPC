@@ -4826,6 +4826,29 @@ namespace sotc_native
         bool showRefraction = std::getenv("SOTC_REFRACT_SHOW") != nullptr; // debugging: where it lands, in red
     };
 
+    // The USA victory tunnel draws its black backdrop as a flat, one-packet
+    // model using loading_white. Identify the quad by its VIF payload so a
+    // recycled guest address or another use of that texture cannot match.
+    constexpr uint64_t kPortalBackdropMesh = 0x0fefd54101d24a7aull;
+
+    bool portalBackdropProjection(uint64_t mesh, const float *clip, float *out)
+    {
+        if (g_palNativeCompare || mesh != kPortalBackdropMesh)
+            return false;
+
+        // Restore the backdrop's original horizontal coverage. The glyphs
+        // and the camera still use the selected aspect ratio. The guest
+        // stores the same ratio multiplied by 0.75 in progressive scan.
+        const float baseRatio = word(0x011DF760u) ? 0.75f : 1.0f;
+        const float scale = real(0x0118FE64u) / baseRatio;
+        if (!(scale > 1.0f) || !std::isfinite(scale))
+            return false;
+        std::copy_n(clip, 16, out);
+        for (uint32_t i = 0; i < 16; i += 4)
+            out[i] *= scale;
+        return true;
+    }
+
     void modelDispHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         syncFrame(rdram, runtime);
@@ -5420,6 +5443,9 @@ namespace sotc_native
                 state.writeDepth = true;
             if (!bossMask && !state.debugColour && state.texture)
                 surfaceAlphaTest(header, surface, state);
+            float portalClip[16];
+            if (!posed && portalBackdropProjection(id, clip, portalClip))
+                transform = portalClip;
             const bool traceDraw = trace && state.background;
             const auto *counters = traceDraw ? &native_renderer::frameCounters() : nullptr;
             const uint32_t before = counters ? counters->draws : 0u, held = counters ? counters->heldDraws : 0u;
