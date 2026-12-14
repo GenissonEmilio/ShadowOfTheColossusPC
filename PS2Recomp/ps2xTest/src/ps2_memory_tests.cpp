@@ -5,6 +5,9 @@
 #include "runtime/gs/ps2_gs_psmct32.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
+#if defined(PS2X_TEST_ANDROID_GUEST_MEMORY)
+#include "android_guest_memory.h"
+#endif
 #include "Stubs/DMA.h"
 #include "Stubs/GS.h"
 #include "ps2_vif1_compact.h"
@@ -369,6 +372,8 @@ void register_ps2_memory_tests()
             constexpr uint64_t scratchHi = 0xFEDCBA9876543210ull;
             writeU64(rdram, offset, ramLo);
             writeU64(rdram, offset + 8u, ramHi);
+            writeU64(rdram, 0x00100000u + offset, ramLo);
+            writeU64(rdram, 0x00100000u + offset + 8u, ramHi);
             writeU64(mem.getScratchpad(), offset, scratchLo);
             writeU64(mem.getScratchpad(), offset + 8u, scratchHi);
 
@@ -396,12 +401,78 @@ void register_ps2_memory_tests()
 
             checkReads(offset, ramLo, ramHi);
             checkReads(PS2_EE_UNCACHED_RAM_MIRROR_BASE + offset, ramLo, ramHi);
+            checkReads(0x30100000u + offset, ramLo, ramHi);
+            checkReads(PS2_KSEG0_BASE + offset, ramLo, ramHi);
+            checkReads(0xA0000000u + offset, ramLo, ramHi);
             checkReads(PS2_SCRATCHPAD_BASE + offset, scratchLo, scratchHi);
+
+            constexpr uint32_t tlbPage = 0x180u;
+            constexpr uint32_t tlbAddr = PS2_KSEG2_BASE + offset;
+            constexpr uint32_t tlbPhysical = (tlbPage << 12u) + offset;
+            t.IsTrue(mem.tlbWrite(0u, PS2_KSEG2_BASE, tlbPage, 0u, true), "map the KSEG2 page through the TLB");
+            writeU64(rdram, tlbPhysical, scratchLo);
+            writeU64(rdram, tlbPhysical + 8u, scratchHi);
+            checkReads(tlbAddr, scratchLo, scratchHi);
+            WRITE32(tlbAddr, 0x31415926u);
+            t.Equals(READ32(tlbPhysical), 0x31415926u, "WRITE32 respects the KSEG2 translation");
+            t.Equals(READ32(offset), static_cast<uint32_t>(ramLo), "KSEG2 store leaves the masked RDRAM alias intact");
 
             constexpr uint32_t dpcr = 0x1000E020u;
             constexpr uint32_t dpcrValue = 0x12345678u;
             t.IsTrue(mem.writeIORegister(dpcr, dpcrValue), "write D_PCR");
             t.Equals(READ32(dpcr), dpcrValue, "READ32 dispatches the DMA register to the runtime");
+            constexpr uint32_t dpcrAlias = 0xA0000000u | dpcr;
+            t.Equals(READ32(dpcrAlias), dpcrValue, "READ32 dispatches a KSEG1 DMA alias to the runtime");
+            WRITE32(dpcrAlias, 0x23456789u);
+            t.Equals(READ32(dpcr), 0x23456789u, "WRITE32 updates the DMA register through its KSEG1 alias");
+
+#if defined(PS2X_TEST_ANDROID_GUEST_MEMORY)
+            unsigned evaluations = 0;
+            const auto writeAddress = [&]()
+            {
+                t.Equals(evaluations++, 0u, "WRITE32 evaluates the address first");
+                return offset + 1u;
+            };
+            const auto writeValue = [&]()
+            {
+                t.Equals(evaluations++, 1u, "WRITE32 evaluates the value after the address");
+                return 0x11223344u;
+            };
+            WRITE32(writeAddress(), writeValue());
+            t.Equals(evaluations, 2u, "WRITE32 evaluates each operand once");
+#else
+            WRITE32(offset + 1u, 0x11223344u);
+#endif
+            t.Equals(READ32(offset + 1u), 0x11223344u, "unaligned contiguous RDRAM access");
+
+            const bool watchWasEnabled = g_ps2WatchWriteEnabled;
+            g_ps2WatchWriteEnabled = true;
+            WRITE64(0x30100000u + offset + 8u, scratchHi);
+            g_ps2WatchWriteEnabled = watchWasEnabled;
+            t.Equals(READ64(0x00100000u + offset + 8u), scratchHi, "write watching preserves the uncached alias store");
+
+            const auto checkWrapped = [&]<typename Value>(Value value, auto read, auto write)
+            {
+                uint8_t expected[sizeof(Value)];
+                std::memcpy(expected, &value, sizeof(value));
+                for (uint32_t base : {0u, PS2_EE_UNCACHED_RAM_MIRROR_BASE, 0x30000000u, PS2_KSEG0_BASE, 0xA0000000u})
+                {
+                    for (uint32_t tail = 1; tail <= sizeof(Value); ++tail)
+                    {
+                        const uint32_t address = base + PS2_RAM_SIZE - tail;
+                        write(address, value);
+                        for (uint32_t i = 0; i < sizeof(Value); ++i)
+                            t.Equals(rdram[(address + i) & PS2_RAM_MASK], expected[i], "scalar store preserves each RDRAM byte");
+                        t.Equals(read(address), value, "scalar load preserves RDRAM byte order");
+                    }
+                }
+            };
+            checkWrapped(static_cast<uint16_t>(0x6142u), [&](uint32_t address) { return READ16(address); },
+                         [&](uint32_t address, uint16_t value) { WRITE16(address, value); });
+            checkWrapped(0x78563412u, [&](uint32_t address) { return READ32(address); },
+                         [&](uint32_t address, uint32_t value) { WRITE32(address, value); });
+            checkWrapped(ramLo, [&](uint32_t address) { return READ64(address); },
+                         [&](uint32_t address, uint64_t value) { WRITE64(address, value); });
         });
 
         tc.Run("fast memory helpers wrap safely at RAM boundary", [](TestCase &t)

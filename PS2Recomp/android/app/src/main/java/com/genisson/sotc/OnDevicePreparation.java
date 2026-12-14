@@ -49,7 +49,7 @@ final class OnDevicePreparation {
     private static final String STATIC_WORK_DIRECTORY = "work/static-o1";
     private static final String COMPILER_OPTIMIZATION = "-O1";
     private static final String SHARED_PREFIX = """
-            #include "ps2_runtime_macros.h"
+            #include "android_guest_memory.h"
             """;
     private static final String FULL_PREFIX = SHARED_PREFIX + """
             #include <ps2_recompiled_functions.h>
