@@ -164,6 +164,63 @@ namespace {
             }
         }
     }
+    void verifySpecular(bool skin, bool fast, uint32_t program)
+    {
+        setup(skin, false, fast, true);
+        constexpr uint32_t call = 0x7000u;
+        put(packets + 0x1Cu, call);
+        put(call + 0x18u, 0x14000000u | program);
+        put(surface + 0x18u, 1u << 5);
+        put(surface + 0x60u, 0x44u);
+        put(surface + 0x70u, 0x44u);
+        put(surface + 0xf0u, 192.0f);
+        put(surface + 0xf4u, 128.0f);
+        put(surface + 0xf8u, 64.0f);
+        put(textureHeaders + 0x200u + 0x100u, 0x80402010u);
+        put(0x0118BA60u, 0.3f);
+        R5900Context ctx{};
+        SET_GPR_U32(&ctx, 4, instance);
+        SET_GPR_U32(&ctx, 5, matrix);
+        sotc_native::modelDispHook(ram.data(), &ctx, nullptr);
+        check(draws.size() == 2, "specular material emits base and generated-UV passes");
+        if (draws.size() != 2)
+            return;
+        const auto &base = draws[0], &light = draws[1];
+        check(base.state.lit && !light.state.lit && base.state.texture != light.state.texture &&
+              light.state.clamp == 1 && light.state.alphaReference == 193 &&
+              light.state.blend == native_renderer::Blend::Normal && light.state.overlay,
+              "highlight keeps its own texture, blend, clamp and TEST without diffuse lighting");
+        const auto shade = [&]() { return meshes.at(light.mesh).vertices.at(0); };
+        const auto v = shade();
+        const auto &p = meshes.at(base.mesh).vertices.at(0);
+        check(near(v.x, p.x) && near(v.y, p.y) && near(v.z, p.z) &&
+              base.transform == light.transform, "base and specular use the same depth");
+        check(v.r == 192 && v.g == 128 && v.b == 64 && v.a == 38,
+              "specular RGBA uses material RGB and truncates scaled vertex alpha");
+        if (program == 0x26)
+        {
+            const float viewZ = 42.0f / std::sqrt(12.0f * 12.0f + 26.0f * 26.0f + 42.0f * 42.0f);
+            check(near(v.u, (1.0f + viewZ) * 0.5f) && near(v.v, (1.0f + 4.0f * viewZ) * 0.5f),
+                  "MSCAL 0x26 maps the camera vector and posed normal to UV");
+        }
+        else
+            check(near(v.u, 0.5f) && near(v.v, 0.5f), "MSCAL 0x28 maps the posed normal XY to UV");
+
+        if (skin)
+        {
+            put(ret + 12 + 12 * 4, 20.0f);
+            sotc_native::refreshSkinnedDrawsAtKick();
+            check(near(shade().x, 22.0f) && near(meshes.at(base.mesh).vertices.at(0).x, 22.0f),
+                  "base and highlight both follow the final VIF pose");
+            if (program == 0x26)
+                check(shade().u < v.u, "generated UV follows late changes to the bone palette");
+        }
+        put(call + 0x18u, 0x14000020u);
+        draws.clear();
+        sotc_native::modelDispHook(ram.data(), &ctx, nullptr);
+        check(draws.size() == 1, "unrelated MSCAL does not get a specular pass");
+    }
+
     void verifySharedPaletteAtKick(bool fast, bool gpu) {
         setup(true, true, fast, gpu);
         const auto drawPart = [](uint32_t address) {
@@ -539,6 +596,10 @@ int main(){
     verifyCase("GPU dual opacity",true,true,true,true,0.5f);
     verifyCase("CPU dual opacity",true,true,true,false,0.75f);
     verifyCase("single opacity",true,false,true,true,0.25f);
+    verifySpecular(true, true, 0x26);
+    verifySpecular(true, false, 0x26);
+    verifySpecular(true, true, 0x28);
+    verifySpecular(false, true, 0x28);
     verifySharedPaletteAtKick(true, true);
     verifySharedPaletteAtKick(true, false);
     verifySharedPaletteAtKick(false, false);
