@@ -505,12 +505,18 @@ void main()
         oColor = vec4(texture(uSrc, vec2(uv.x, 1.0 - uv.y)).rgb * uB.rgb * uB.a, 1.0);
     }
 #ifndef GL_ES
-    else if (uMode == 19) // DoF reduction: one bilinear tap per quadrant of the output pixel
+    else if (uMode == 19) // Average bilinear samples across each DoF pixel's footprint.
     {
-        vec2 d = uA.xy;
-        vec3 rgb = texture(uSrc, vUV - d).rgb + texture(uSrc, vUV + d).rgb
-                 + texture(uSrc, vUV + vec2(d.x, -d.y)).rgb + texture(uSrc, vUV + vec2(-d.x, d.y)).rgb;
-        oColor = vec4(rgb * 0.25, 1.0);
+        int taps = int(uA.z);
+        vec2 stepUV = uA.xy / float(taps);
+        vec3 rgb = vec3(0.0);
+        for (int y = 0; y < taps; ++y)
+            for (int x = 0; x < taps; ++x)
+            {
+                vec2 offset = (vec2(x, y) + 0.5) * stepUV - 0.5 * uA.xy;
+                rgb += texture(uSrc, vUV + offset).rgb;
+            }
+        oColor = vec4(rgb / float(taps * taps), 1.0);
     }
 #endif
     else if (uMode == 12) // zFog: background (uSrc) by the depth's slice; uA = start, width, steps
@@ -530,9 +536,9 @@ void main()
         float z = gsZ(d, uA.x, uA.y);
         float keep = 1.0;
         int slices = int(uA.w);
-        for (int i = 0; i < slices; ++i)
-            if (z <= float(uint(uA.z) >> uint(i)))
-                keep *= 1.0 - float(i + 1) / float(slices);
+        int alphaStep = 128 / slices;
+        for (int i = 0; i < slices && z <= float(uint(uA.z) >> uint(i)); ++i)
+            keep *= 1.0 - float(alphaStep * (i + 1)) / 128.0;
         oColor = vec4(texture(uSrc, vUV).rgb, 1.0 - keep);
     }
 }
@@ -3812,20 +3818,29 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 snapshotColor();
             const Target &source = usesFullSizeEffectSource ? snapshot : colorPlain;
 #if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
-            // At higher resolutions a center tap misses most of the source
-            // texels. Spread four taps across the same 256 x 256 copy.
+            // Keep the PS2-sized copy and cover its wider texel footprint
+            // when the game is rendered at higher resolutions.
             if (source.width >= 2u * refraction.width && source.height >= 2u * refraction.height)
             {
-                const float offsets[4] = {0.25f / refraction.width, 0.25f / refraction.height, 0.0f, 0.0f};
+                const bool wideFootprint = source.width >= 4u * refraction.width ||
+                                           source.height >= 4u * refraction.height;
+                const float offsets[4] = {1.0f / refraction.width, 1.0f / refraction.height,
+                                          wideFootprint ? 4.0f : 2.0f, 0.0f};
                 bindTexture(0, source.texture);
                 quad(refraction, 19, QuadBlend::None, offsets);
             }
             else
 #endif
                 copy(source, refraction);
-            for (int i = 0; i < dof.rounds; ++i)
+            if (dof.rounds > 0)
             {
                 copy(refraction, refractionHalf);
+                if (dof.rounds > 1)
+                {
+                    // The completed glow pass has released its 64 x 64 scratch.
+                    copy(refractionHalf, glowSmall[2]);
+                    copy(glowSmall[2], refractionHalf);
+                }
                 copy(refractionHalf, refraction);
             }
             const float a[4] = {dof.zA, dof.zB, static_cast<float>(dof.focusZ), static_cast<float>(dof.slices)};

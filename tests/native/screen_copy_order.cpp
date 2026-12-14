@@ -205,6 +205,26 @@ int main() {
         check(pixel[0] >= 126 && pixel[0] <= 130 && pixel[1] >= 126 && pixel[1] <= 130 &&
               pixel[2] >= 62 && pixel[2] <= 66, "high-resolution DoF includes all four regions of the source pixel footprint");
     }
+    // At 8:1, two taps along each axis fall between the colored edges.
+    std::array<uint8_t, 8 * 8 * 4> widePattern{};
+    for (unsigned y = 0; y < 8; ++y) {
+        for (unsigned x = 0; x < 8; ++x) {
+            const bool outerX = x == 0 || x == 7, outerY = y == 0 || y == 7;
+            auto *pixel = widePattern.data() + (y * 8 + x) * 4;
+            pixel[0] = outerX ? 255 : 0;
+            pixel[1] = outerY ? 255 : 0;
+            pixel[2] = outerX && outerY ? 255 : 0;
+            pixel[3] = 128;
+        }
+    }
+    native_renderer::uploadTexture(10, 8, 8, widePattern.data());
+    const auto wideDof = patternedFrame(2048, 6, true);
+    if (!wideDof.empty()) {
+        const auto *pixel = wideDof.data() + (1024 * 2048 + 1024) * 4;
+        std::printf("DoF 8:1 RGB sample = %u,%u,%u\n", pixel[0], pixel[1], pixel[2]);
+        check(pixel[0] >= 62 && pixel[0] <= 66 && pixel[1] >= 62 && pixel[1] <= 66 &&
+              pixel[2] >= 14 && pixel[2] <= 18, "wide DoF reduction preserves energy at the edges of the footprint");
+    }
     std::fflush(nullptr);
     std::_Exit(failures ? 1 : 0);
 }

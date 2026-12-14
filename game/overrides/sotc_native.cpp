@@ -2065,8 +2065,8 @@ namespace sotc_native
                 dof.zA = real(m + 10u * 4u);
                 dof.zB = real(m + 14u * 4u);
                 dof.focusZ = dof.enabled ? static_cast<uint32_t>(std::max(0.0f, (real(m + 10u * 4u) * focus + real(m + 14u * 4u)) / w)) : 0u;
-                dof.slices = std::clamp(static_cast<int32_t>(word(0x11862D8u)), 0, 8);
-                dof.rounds = std::clamp(static_cast<int32_t>(word(0x11862D4u)), 0, 4);
+                dof.slices = std::clamp(static_cast<int32_t>(word(0x11862D8u)), 0, 32);
+                dof.rounds = std::clamp(static_cast<int32_t>(word(0x11862D4u)), 0, 2);
             }
             native_renderer::setDepthOfField(dof);
         }

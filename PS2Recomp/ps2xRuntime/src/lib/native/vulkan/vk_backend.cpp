@@ -632,7 +632,7 @@ namespace native_renderer::detail
             uint32_t m_pendingVertices = 0, m_pendingIndices = 0;
 
             std::unique_ptr<Target> m_target, m_backdrop, m_reflection;
-            std::unique_ptr<FullscreenTarget> m_backgroundSmall, m_dofSmall, m_dofHalf;
+            std::unique_ptr<FullscreenTarget> m_backgroundSmall, m_dofSmall, m_dofHalf, m_dofQuarter;
             std::array<std::unique_ptr<FullscreenTarget>, 4> m_glowSmall;
             std::vector<Draw> m_draws;
             std::vector<const Draw *> m_drawOrder;
@@ -1360,7 +1360,9 @@ namespace native_renderer::detail
                     return false;
             }
 
-            if (dofActive() && (!scratch(m_dofSmall, 256) || (m_dof.rounds > 0 && !scratch(m_dofHalf, 128))))
+            if (dofActive() && (!scratch(m_dofSmall, 256) ||
+                (m_dof.rounds > 0 && !scratch(m_dofHalf, 128)) ||
+                (m_dof.rounds > 1 && !scratch(m_dofQuarter, 64))))
                 return false;
 
             if (m_glow.enabled)
@@ -2516,7 +2518,9 @@ namespace native_renderer::detail
             if (extent.width >= 2u * small.extent.width && extent.height >= 2u * small.extent.height)
             {
                 reduce.mode = FullscreenMode::Downsample;
-                reduce.values = {0.25f / small.extent.width, 0.25f / small.extent.height, 0, 0};
+                reduce.values = {1.0f / small.extent.width, 1.0f / small.extent.height, 0, 0};
+                reduce.count = extent.width >= 4u * small.extent.width ||
+                               extent.height >= 4u * small.extent.height ? 4u : 2u;
             }
 #endif
             transitionImage(m_cmd, m_target->color, kColorAttachment, kColorSample);
@@ -2524,11 +2528,19 @@ namespace native_renderer::detail
             transitionImage(m_cmd, m_target->color, kColorSample, kColorAttachment);
             if (!check(result, "reduce depth-of-field image"))
                 return false;
-            for (int i = 0; i < m_dof.rounds; ++i)
+            if (m_dof.rounds > 0)
             {
                 const auto &half = *m_dofHalf;
-                if (!check(m_effects.draw(m_cmd, half.framebuffer, half.extent, small.image.view, {}), "halve depth-of-field image") ||
-                    !check(m_effects.draw(m_cmd, small.framebuffer, small.extent, half.image.view, {}), "expand depth-of-field image"))
+                if (!check(m_effects.draw(m_cmd, half.framebuffer, half.extent, small.image.view, {}), "halve depth-of-field image"))
+                    return false;
+                if (m_dof.rounds > 1)
+                {
+                    const auto &quarter = *m_dofQuarter;
+                    if (!check(m_effects.draw(m_cmd, quarter.framebuffer, quarter.extent, half.image.view, {}), "reduce depth-of-field image to a quarter") ||
+                        !check(m_effects.draw(m_cmd, half.framebuffer, half.extent, quarter.image.view, {}), "restore half-size depth-of-field image"))
+                        return false;
+                }
+                if (!check(m_effects.draw(m_cmd, small.framebuffer, small.extent, half.image.view, {}), "expand depth-of-field image"))
                     return false;
             }
             FullscreenParams params;

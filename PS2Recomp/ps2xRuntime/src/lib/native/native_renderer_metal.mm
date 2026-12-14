@@ -349,7 +349,7 @@ struct DofParams
 };
 
 // depthOfField's slices: the blurred copy where the GS Z is at most
-// focusZ >> i, each pass blending by (i + 1) / slices over the last.
+// focusZ >> i, with the GS's integer alpha step applied over the last slice.
 fragment float4 dofComposite(Quad in [[stage_in]], texture2d<float> blurred [[texture(0)]], depth2d<float> depth [[texture(1)]],
                              constant DofParams &p [[buffer(0)]])
 {
@@ -358,9 +358,9 @@ fragment float4 dofComposite(Quad in [[stage_in]], texture2d<float> blurred [[te
     float d = depth.read(min(uint2(in.position.xy), size - 1));
     float gsz = d >= 1.0 ? 0.0 : p.zA + p.zB * (1.0 - d) / kNearW;
     float keep = 1.0; // the share of the picture left
-    for (int i = 0; i < p.slices; ++i)
-        if (gsz <= float(p.focusZ >> uint(i)))
-            keep *= 1.0 - float(i + 1) / float(p.slices);
+    int alphaStep = 128 / p.slices;
+    for (int i = 0; i < p.slices && gsz <= float(p.focusZ >> uint(i)); ++i)
+        keep *= 1.0 - float(alphaStep * (i + 1)) / 128.0;
     return float4(blurred.sample(s, in.uv).rgb, 1.0 - keep);
 }
 
@@ -1647,10 +1647,20 @@ fragment float4 bloomComposite(Quad in [[stage_in]], texture2d<float> src [[text
                         setReduce(q, snapshot, refractionColor, copySmall);
                         [q setFragmentTexture:snapshot atIndex:0];
                     });
-                    for (int i = 0; i < dof.rounds; ++i)
+                    if (dof.rounds > 0)
                     {
-                        quad(refractionHalf, copySmall, false, [&](id<MTLRenderCommandEncoder> q) { [q setFragmentTexture:refractionColor atIndex:0]; });
-                        quad(refractionColor, copySmall, false, [&](id<MTLRenderCommandEncoder> q) { [q setFragmentTexture:refractionHalf atIndex:0]; });
+                        const auto copyLevel = [&](id<MTLTexture> from, id<MTLTexture> to)
+                        {
+                            quad(to, copySmall, false, [&](id<MTLRenderCommandEncoder> q) { [q setFragmentTexture:from atIndex:0]; });
+                        };
+                        copyLevel(refractionColor, refractionHalf);
+                        if (dof.rounds > 1)
+                        {
+                            // The completed glow pass has released its 64 x 64 scratch.
+                            copyLevel(refractionHalf, glowSmall[2]);
+                            copyLevel(glowSmall[2], refractionHalf);
+                        }
+                        copyLevel(refractionHalf, refractionColor);
                     }
                     struct
                     {
