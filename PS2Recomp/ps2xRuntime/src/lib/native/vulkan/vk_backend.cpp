@@ -631,6 +631,7 @@ namespace native_renderer::detail
             std::vector<uint32_t> m_indexScratch;
             uint32_t m_pendingVertices = 0, m_pendingIndices = 0;
 
+            bool m_backdropPass = false;
             std::unique_ptr<Target> m_target, m_backdrop, m_reflection;
             std::unique_ptr<FullscreenTarget> m_backgroundSmall, m_dofSmall, m_dofHalf, m_dofQuarter;
             std::array<std::unique_ptr<FullscreenTarget>, 4> m_glowSmall;
@@ -1351,7 +1352,7 @@ namespace native_renderer::detail
                 return true;
             };
 
-            if (fogActive())
+            if (m_backdropPass)
             {
                 if (!m_backdrop || m_backdrop->extent.width != extent.width || m_backdrop->extent.height != extent.height)
                 {
@@ -1365,7 +1366,7 @@ namespace native_renderer::detail
                         return false;
                     m_backdrop = std::move(backdrop);
                 }
-                if (!scratch(m_backgroundSmall, 256))
+                if (fogActive() && !scratch(m_backgroundSmall, 256))
                     return false;
             }
 
@@ -2191,7 +2192,7 @@ namespace native_renderer::detail
                 const auto blend = static_cast<size_t>(state.blend) < m_pipelines.size() ? state.blend : Blend::Normal;
                 // The backdrop pass has its own freshly-cleared depth attachment.
                 // The main scene starts with fresh Z after the backdrop is copied.
-                const bool depthBackdrop = fogActive() && state.background && !state.reflectionSource;
+                const bool depthBackdrop = m_backdropPass && state.background && !state.reflectionSource;
                 const bool depthFree = state.screen || (state.background && !depthBackdrop);
                 const bool testDepth = !depthFree || state.screenDepthTest;
                 const bool writeDepth = testDepth && !state.screenDepthTest && !state.overlay && !state.noDepthWrite &&
@@ -2463,6 +2464,8 @@ namespace native_renderer::detail
                     drawPrepared(draw, false, bindings);
             vkCmdEndRenderPass(m_cmd);
             transitionImage(m_cmd, m_backdrop->color, kColorAttachment, kColorSample);
+            if (!fogActive())
+                return true;
             const auto &small = *m_backgroundSmall;
             return check(m_effects.draw(m_cmd, small.framebuffer, small.extent, m_backdrop->color.view, {}), "reduce backdrop");
         }
@@ -2691,9 +2694,9 @@ namespace native_renderer::detail
             bool loaded = false;
             if (m_copyPlan.hasReflection())
                 recordReflection();
-            if (fog && !recordBackdrop())
+            if (m_backdropPass && !recordBackdrop())
                 return false;
-            if (fog && showBackdrop())
+            if (m_backdropPass && (!fog || showBackdrop()))
             {
                 beginGeometry(m_renderPass, m_target->framebuffer, extent, 1.0f);
                 vkCmdEndRenderPass(m_cmd);
@@ -2702,7 +2705,10 @@ namespace native_renderer::detail
 #else
                 const auto source = m_backdrop->color.view;
 #endif
-                if (!check(m_effects.draw(m_cmd, m_target->effectFramebuffer, extent, source, {}, true), "lay backdrop behind scene"))
+                FullscreenParams copy;
+                if (!fog)
+                    copy.mode = FullscreenMode::ShiftedCopy;
+                if (!check(m_effects.draw(m_cmd, m_target->effectFramebuffer, extent, source, copy, true), "lay backdrop behind scene"))
                     return false;
                 loaded = true;
             }
@@ -2731,7 +2737,7 @@ namespace native_renderer::detail
                 bool success = true;
                 for (; next != end; ++next)
                 {
-                    if (next->reflectionSource || (fog && next->background))
+                    if (next->reflectionSource || (m_backdropPass && next->background))
                         continue;
                     if (pendingShadow && next->order > pendingShadow->order && !resolve())
                     {
@@ -2989,6 +2995,13 @@ namespace native_renderer::detail
             const uint64_t prepareStart = profile ? ps2_stats::nowUs() : 0;
             if (profile)
                 profile->retireUs = prepareStart - profile->time;
+            m_backdropPass = fogActive();
+#if !defined(__ANDROID__)
+            if (!held && !m_backdropPass)
+                m_backdropPass = std::any_of(m_draws.begin(), m_draws.end(), [](const Draw &draw) {
+                    return draw.state.background && !draw.state.reflectionSource;
+                });
+#endif
             const bool drawReady = !held && width && height && createTarget({width, height}) &&
                 prepareEffects() && prepareScreenEffects();
             const uint64_t prepareDrawsStart = profile && drawReady ? ps2_stats::nowUs() : 0;

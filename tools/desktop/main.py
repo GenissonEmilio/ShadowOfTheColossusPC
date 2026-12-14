@@ -32,6 +32,7 @@ from language import GRAPHICS_APIS, LANGUAGES, PAL_RENDERERS, PREFERENCES, PROMP
 from launcher_audio import LauncherAudio
 from pipeline import CompilationError, PreparationProgress
 from texture_mods import TextureMods
+from texture_pack_import import MissingTextureDumps, report_text
 from updates import RateLimitedError, check_for_update, confirm_startup, restart_with_update, stage_update
 
 if sys.platform.startswith("linux"):
@@ -148,6 +149,7 @@ class Launcher:
         activate(self.preferences["language"])
         self.graphics = Graphics(self.library)
         self.texture_mods = TextureMods(self.library)
+        self.texture_importing = False
         self.feedback = LauncherAudio(self.library.program, enabled=self.preferences["ui_sounds"])
         self.presentation_fullscreen = self.preferences["launcher_fullscreen"]
         self.busy = False; self.process = None; self.closing = False; self.failed = False
@@ -1296,14 +1298,14 @@ class Launcher:
         page.pack_start(label(tr("Mods de textura"), "section-title"), False, False, 0)
         panel = self.texture_panel = box(spacing=14, classes=("panel", "graphics-panel"))
         panel.pack_start(label(tr("Pacote de texturas"), "panel-title"), False, False, 0)
-        panel.pack_start(label(tr("Na edição USA, selecione a pasta com PNGs ou DDS (BC1, BC2, BC3 ou BC7). O jogo aplica as imagens com os mesmos identificadores e proporções das texturas exportadas pelo port. As mudanças valem na próxima abertura."),
+        panel.pack_start(label(tr("Na edição USA, selecione um pacote do port, do PCSX2 ou com texture-map.json. O PCSX2 usa os PNGs originais das duas versões para conferir os IDs. As mudanças valem na próxima abertura."),
                                "muted", wrap=True), False, False, 0)
         self.texture_status = label("", "status", wrap=True)
         panel.pack_start(self.texture_status, False, False, 0)
         actions = box(Gtk.Orientation.HORIZONTAL, 10)
-        choose = style(FocusButton(label=tr("Selecionar pasta…")), "secondary")
-        choose.connect("clicked", self.choose_texture_pack)
-        actions.pack_start(choose, False, False, 0)
+        self.texture_choose = style(FocusButton(label=tr("Selecionar pasta…")), "secondary")
+        self.texture_choose.connect("clicked", self.choose_texture_pack)
+        actions.pack_start(self.texture_choose, False, False, 0)
         self.texture_clear = style(FocusButton(label=tr("Desativar pacote")), "secondary")
         self.texture_clear.connect("clicked", self.clear_texture_pack)
         actions.pack_start(self.texture_clear, False, False, 0)
@@ -1324,34 +1326,66 @@ class Launcher:
         self.refresh_texture_pack()
         return page
 
-    def choose_texture_pack(self, *_):
-        dialog = Gtk.FileChooserDialog(title=tr("Selecionar pasta de texturas"), parent=self.window,
+    def choose_texture_folder(self, title, accept):
+        dialog = Gtk.FileChooserDialog(title=title, parent=self.window,
                                        action=Gtk.FileChooserAction.SELECT_FOLDER)
-        dialog.add_buttons(tr("Cancelar"), Gtk.ResponseType.CANCEL, tr("Ativar pacote"), Gtk.ResponseType.OK)
+        dialog.add_buttons(tr("Cancelar"), Gtk.ResponseType.CANCEL, accept, Gtk.ResponseType.OK)
         dialog.set_default_response(Gtk.ResponseType.OK)
         self.configure_file_chooser(dialog)
         folder = dialog.get_filename() if dialog.run() == Gtk.ResponseType.OK else None
         dialog.destroy()
+        return folder
+
+    def choose_texture_pack(self, *_):
+        folder = self.choose_texture_folder(tr("Selecionar pasta de texturas"), tr("Ativar pacote"))
         if folder:
+            self.import_texture_pack(folder)
+
+    def import_texture_pack(self, folder, dumps=None):
+        self.texture_importing = True
+        self.refresh_texture_pack()
+
+        def worker():
             try:
-                self.texture_mods.set_pack(folder)
-                self.refresh_texture_pack()
-            except (OSError, ValueError, RuntimeError) as exc:
-                self.error(tr("O pacote de texturas não foi ativado"), str(exc))
+                self.texture_mods.set_pack(folder, pcsx2_dumps=dumps)
+            except (OSError, ValueError, RuntimeError) as error:
+                GLib.idle_add(self.texture_pack_imported, folder, dumps, error)
+            else:
+                GLib.idle_add(self.texture_pack_imported, folder, dumps, None)
+
+        threading.Thread(target=worker, daemon=False).start()
+
+    def texture_pack_imported(self, folder, dumps, error):
+        self.texture_importing = False
+        if self.disposed or self.closing:
+            return
+        self.refresh_texture_pack()
+        if isinstance(error, MissingTextureDumps) and dumps is None:
+            selected = self.choose_texture_folder(str(error), tr("Usar pasta"))
+            if selected:
+                self.import_texture_pack(folder, selected)
+        elif error:
+            self.error(tr("O pacote de texturas não foi ativado"), str(error))
 
     def refresh_texture_pack(self):
         folder, _ = self.texture_mods.preferences()
-        if self.library.is_pal:
+        cache = self.texture_mods.active_cache(self.texture_mods.state())
+        self.texture_status.set_tooltip_text(str(folder) if folder else None)
+        self.texture_choose.set_sensitive(not self.texture_importing)
+        self.texture_export.set_sensitive(not self.texture_importing)
+        if self.texture_importing:
+            self.texture_status.set_text(tr("Conferindo pacote de texturas…"))
+        elif self.library.is_pal:
             self.texture_status.set_text(tr("A edição PAL usa as texturas originais."))
-            self.texture_status.set_tooltip_text(None)
         elif folder:
             text = tr("Pacote selecionado · {name}") if folder.is_dir() else tr("Pasta indisponível: {name}")
-            self.texture_status.set_text(text.format(name=folder.name))
-            self.texture_status.set_tooltip_text(str(folder))
+            detail = text.format(name=folder.name)
+            if cache and "report" in cache:
+                detail += "\n" + report_text(cache["report"])
+            self.texture_status.set_text(detail)
         else:
             self.texture_status.set_text(tr("Texturas originais"))
-            self.texture_status.set_tooltip_text(None)
-        self.texture_clear.set_sensitive(folder is not None)
+        self.texture_clear.set_sensitive(folder is not None and not self.texture_importing)
 
     def clear_texture_pack(self, *_):
         try:

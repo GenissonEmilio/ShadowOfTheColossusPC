@@ -17,7 +17,7 @@ from compile_inputs import file_sha256
 from pipeline import (BOOT, CompilationError, PAL_BOOT, Pipeline, PROCESS_FLAGS, WINDOWS,
                       build_directory, compatible_build_ids, compiler_tool, executable_name, read_completion_stamp)
 
-VERSION = "1.2.33"
+VERSION = "1.2.34"
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 APPLICATION_ID = "io.github.GenissonEmilio.ShadowOfTheColossusPC"
 PORTABLE_MARKER_NAME = "portable.ini"
@@ -551,7 +551,8 @@ class Library:
             print(f"[launcher] textureModsEligible={int(texture_supported)} "
                   f"texturePackConfigured={int(texture_selection[0] is not None)} "
                   f"texturePackSearchEnabled={int(bool(texture_environment['SOTC_TEXTURE_MOD_DIR']))} "
-                  f"textureExportEnabled={int(bool(texture_environment['SOTC_TEXTURE_EXPORT_DIR']))}",
+                  f"textureExportEnabled={int(bool(texture_environment['SOTC_TEXTURE_EXPORT_DIR']))} "
+                  f"textureMapEnabled={int(bool(texture_environment['SOTC_TEXTURE_MOD_MAP']))}",
                   file=output, flush=True)
             if gpu_status:
                 print(f"[gpu] {gpu_status}", file=output, flush=True)

@@ -145,6 +145,8 @@ namespace {
 
         const std::array<RGB, 2> sharp{red, blue};
         check(render(false, 0) == sharp, "layer 1 keeps its sharp colours with fog disabled");
+        check(render(false, 0, true, nullptr, 0.1f, true) == sharp,
+              "layer-1 depth remains active with fog disabled");
         // Without fog slices the backdrop is visible before the distance-fog composite.
         check(render(true, 0) == sharp, "layer 1 keeps adjacent colours in the full-size backdrop");
         check(render(true, 0, true, nullptr, 0.1f, true) == sharp,

@@ -2888,10 +2888,17 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 }
         const bool softShadows = softOrder != 0;
         static const bool bgFog = std::getenv("SOTC_NATIVE_BGFOG") != nullptr;
-        const bool showBackdrop = fogOn && native_renderer::tuning().skyImage;
 #if defined(PS2X_NATIVE_VITA) || defined(__ANDROID__)
+        const bool backdropPass = fogOn;
         constexpr bool reuseBackdrop = false;
 #else
+        // Layer 1 has its own depth range, including with the fog effect off.
+        const bool backdropPass = fogOn || std::any_of(draws.begin(), draws.end(), [](const Draw &draw) {
+            return draw.state.background && !draw.state.reflectionSource;
+        });
+#endif
+        const bool showBackdrop = backdropPass && (!fogOn || native_renderer::tuning().skyImage);
+#if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
         const bool reuseBackdrop = showBackdrop;
 #endif
         Target &backdropTarget = reuseBackdrop ? color : background;
@@ -2937,11 +2944,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 // A prefix replay into a separate target still needs the backdrop.
                 bindTexture(0, backdropTarget.texture);
 #endif
-                quad(target, 0, QuadBlend::None);
+                quad(target, fogOn ? 0 : 13, QuadBlend::None);
             }
             // The old backdrop copy forced alpha to 1. Keep the cleared alpha
             // while drawing layer 1 directly into the scene, for the same result.
-            const bool writeAlpha = !backgroundOnly || !reuseBackdrop;
+            const bool writeAlpha = !fogOn || !backgroundOnly || !reuseBackdrop;
             if (!writeAlpha)
                 glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
             useProgram(mainProgram);
@@ -3003,7 +3010,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     continue;
                 if (d.state.previousFrame && !previousReady)
                     continue;
-                if (!backgroundOnly && fogOn && d.state.background)
+                if (!backgroundOnly && backdropPass && d.state.background)
                     continue;
                 if (shadowAmount && d.state.order > shadowOrder)
                     resolveShadows();
@@ -3582,10 +3589,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 
         if (haveMirror)
             pass(reflection, false, 0, ~0u, false, true);
-        if (fogOn)
+        if (backdropPass)
         {
             pass(backdropTarget, true);
-            copy(backdropTarget, backgroundSmall); // bgEnd: reduced to 256 x 256
+            if (fogOn)
+                copy(backdropTarget, backgroundSmall); // bgEnd: reduced to 256 x 256
         }
 #if defined(PS2X_NATIVE_VITA)
         const bool bloomOn = false; // the Mac's reads depth; the Vita's is vitaBloom

@@ -331,9 +331,9 @@ namespace native_renderer
              nullptr, &Tuning::textureFilter, 0.0f, 6.0f, 1.0f, "SOTC_TEXTURE_FILTER"},
             {"model_detail", "Model detail", "Detalhe dos modelos",
              "Which of a model's detail levels is drawn. Game's choice: the one the game picks by distance (the PS2's). Finer: one level more detailed. "
-             "Finest: always the most detailed (far hills and colossi lose their blocky outlines; more geometry to draw).",
+             "Finest: the most detailed level available that keeps both scenery passes. Can increase GPU load.",
              "Qual nível de detalhe de cada modelo é desenhado. Escolha do jogo: o que o jogo escolhe pela distância (o do PS2). Mais fino: um nível mais detalhado. "
-             "Máximo: sempre o mais detalhado (morros e colossos distantes perdem o contorno quadrado; mais geometria a desenhar).",
+             "Máximo: o nível mais detalhado disponível que preserva as passagens do cenário. Pode aumentar o custo na GPU.",
              nullptr, &Tuning::modelDetail, 0.0f, 2.0f, 1.0f, "SOTC_MODEL_DETAIL"},
 #ifdef PS2X_DESKTOP_VIDEO
             {"water_detail", "Water effect detail", "Detalhe da água",
