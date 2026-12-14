@@ -144,6 +144,12 @@ jobs:
               -o "$out/libc_rng"
             "$clang" "${flags[@]}" -I"$headers" -I"$runtime" tests/android/pad_input_latch.cpp \
               -o "$out/pad_input_latch"
+            vu_flags=(-DPS2X_ANDROID_GUEST_COMPILE=1)
+            if [ "$abi" = aarch64 ]; then
+              vu_flags+=(-DUSE_SSE2NEON)
+            fi
+            "$clang" "${flags[@]}" "${vu_flags[@]}" -I"$headers" tests/native/android_guest_vu_normalize.cpp \
+              -o "$out/android_guest_vu_normalize"
           done
       - name: Enable KVM for the Android emulator
         run: |
@@ -165,6 +171,7 @@ jobs:
             adb push "$RUNNER_TEMP/sotc-native-fixtures/x86_64/shared_renderer_gles" /data/local/tmp/sotc-native-fixtures/
             adb push "$RUNNER_TEMP/sotc-native-fixtures/x86_64/libc_rng" /data/local/tmp/sotc-native-fixtures/
             adb push "$RUNNER_TEMP/sotc-native-fixtures/x86_64/pad_input_latch" /data/local/tmp/sotc-native-fixtures/
+            adb push "$RUNNER_TEMP/sotc-native-fixtures/x86_64/android_guest_vu_normalize" /data/local/tmp/sotc-native-fixtures/
             adb shell 'chmod 700 /data/local/tmp/sotc-native-fixtures/*'
             adb shell /data/local/tmp/sotc-native-fixtures/presentation_gles
             bash -o pipefail -c 'adb shell /data/local/tmp/sotc-native-fixtures/shared_renderer_gles | tee "$RUNNER_TEMP/alpha-batched.log"'
@@ -178,6 +185,7 @@ jobs:
             adb shell 'SOTC_GL_UPLOAD_FLUSH_MB=0 /data/local/tmp/sotc-native-fixtures/shared_renderer_gles cpu'
             adb shell /data/local/tmp/sotc-native-fixtures/libc_rng
             adb shell /data/local/tmp/sotc-native-fixtures/pad_input_latch
+            adb shell /data/local/tmp/sotc-native-fixtures/android_guest_vu_normalize
       - name: Upload the verified standalone Android debug APK
         uses: actions/upload-artifact@v4
         with:

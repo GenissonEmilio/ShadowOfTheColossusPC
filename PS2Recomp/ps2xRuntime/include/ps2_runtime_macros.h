@@ -164,6 +164,15 @@ static PS2_FORCE_INLINE uint32_t ps2_plzcw32(uint32_t x)
 // signed FLT_MAX. Without this, NaN spreads through game math (bone matrices).
 static PS2_FORCE_INLINE __m128 ps2VuNormalize(__m128 v)
 {
+#if defined(PS2X_ANDROID_GUEST_COMPILE) && PS2X_ANDROID_GUEST_COMPILE && defined(__aarch64__) && defined(USE_SSE2NEON)
+    // Shift away the sign to normalize the magnitude with integer NEON, then
+    // restore the original sign. The limits below use that shifted magnitude.
+    const uint32x4_t bits = vreinterpretq_u32_f32(v);
+    const uint32x4_t doubledMagnitude = vshlq_n_u32(bits, 1);
+    const uint32x4_t finite = vminq_u32(doubledMagnitude, vdupq_n_u32(0xFEFFFFFEu));
+    const uint32x4_t normal = vcgeq_u32(doubledMagnitude, vdupq_n_u32(0x01000000u));
+    return vreinterpretq_f32_u32(vsriq_n_u32(bits, vandq_u32(finite, normal), 1));
+#else
     const __m128i bits = _mm_castps_si128(v);
     const __m128i sign = _mm_and_si128(bits, _mm_set1_epi32(static_cast<int>(0x80000000u)));
     const __m128i exponent = _mm_and_si128(bits, _mm_set1_epi32(0x7F800000));
@@ -173,6 +182,7 @@ static PS2_FORCE_INLINE __m128 ps2VuNormalize(__m128 v)
     const __m128i clamped = _mm_or_si128(sign, _mm_set1_epi32(0x7F7FFFFF));
     result = _mm_or_si128(_mm_andnot_si128(isMaxExp, result), _mm_and_si128(isMaxExp, clamped));
     return _mm_castsi128_ps(result);
+#endif
 }
 static PS2_FORCE_INLINE float ps2VuNormalizeScalar(float v)
 {
