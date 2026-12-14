@@ -105,7 +105,9 @@ public final class NativeGameActivity extends NativeActivity {
         requestedRenderer = GraphicsRenderer.validated(intent.getIntExtra(
                 GraphicsRenderer.EXTRA_RENDERER, GraphicsRenderer.AUTOMATIC));
         try {
-            nativeSetRendererPreference(requestedRenderer);
+            int renderer = requestedRenderer == GraphicsRenderer.VULKAN && !GraphicsRenderer.deviceAdvertisesVulkan(this)
+                    ? GraphicsRenderer.OPENGL_ES : requestedRenderer;
+            nativeSetRendererPreference(renderer);
             rendererBridge = true;
         } catch (UnsatisfiedLinkError legacyRunner) {
             // The previously prepared runner uses the default OpenGL ES path.

@@ -205,6 +205,12 @@ For a signed release, configure its release keystore and run from
 Run the same release command with the kit property omitted to build the
 portable variant that uses private `.sotcplay` packages.
 
+For an experimental Vulkan build, configure the Android kit with
+`-DPS2X_ENABLE_VULKAN=ON` and add `-PsotcExperimentalVulkan=true` to the Gradle
+command. Select **Vulkan (experimental)** in the launcher graphics settings
+before starting the game. The renderer falls back to OpenGL ES when Vulkan
+initialization fails. Automatic mode uses OpenGL ES.
+
 ### Private development builds
 
 Prepare generated C++ from the owned disc outside the repository using

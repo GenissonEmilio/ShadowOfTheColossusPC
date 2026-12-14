@@ -404,14 +404,15 @@ namespace ps2x::android
 
     bool initializeRenderer()
     {
+        const bool vulkanRequested = requestedRenderer.load(std::memory_order_relaxed) == RendererVulkan;
 #if defined(PS2X_HAVE_VULKAN)
-        if (rendererFlag("SOTC_ANDROID_VULKAN_DIRECT"))
+        if (vulkanRequested || rendererFlag("SOTC_ANDROID_VULKAN_DIRECT"))
         {
             std::string error;
             if (initializeVulkanOutput(error))
             {
                 activeRenderer.store(RendererVulkan, std::memory_order_relaxed);
-                __android_log_print(ANDROID_LOG_INFO, "ps2x", "Vulkan direct game presentation diagnostic selected");
+                __android_log_print(ANDROID_LOG_INFO, "ps2x", "Vulkan direct game presentation selected");
                 return true;
             }
             __android_log_print(ANDROID_LOG_WARN, "ps2x", "Vulkan setup failed: %s", error.c_str());
@@ -474,8 +475,8 @@ namespace ps2x::android
         native_renderer::setVulkanDiagnosticMode(diagnostic);
 #endif
         activeRenderer.store(RendererGles, std::memory_order_relaxed);
-        if (requestedRenderer.load(std::memory_order_relaxed) == RendererVulkan)
-            __android_log_print(ANDROID_LOG_WARN, "ps2x", "Vulkan game presentation is unavailable in this build; using OpenGL ES");
+        if (vulkanRequested)
+            __android_log_print(ANDROID_LOG_WARN, "ps2x", "Vulkan game presentation is unavailable; using OpenGL ES");
         __android_log_print(ANDROID_LOG_INFO, "ps2x", "Native GLES presentation: %s",
                             sharedPresentation ? "shared textures" : "CPU fallback");
         return true;
