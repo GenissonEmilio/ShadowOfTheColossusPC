@@ -19,13 +19,18 @@ final class PreparationWorkers {
 
     static int compilerLimit(int cores, long totalMemory) {
         if (cores < 2 || totalMemory <= 0) return 1;
+        if (cores >= 8 && totalMemory >= 7 * GIB) return 6;
         return cores >= 6 && totalMemory >= 6 * GIB ? 4 : 2;
     }
 
     static int memoryAdmission(int limit, long available, long threshold, boolean lowMemory) {
         long headroom = available - Math.max(threshold, 0);
         if (lowMemory || available < GIB || headroom < 512 * MIB) return 1;
-        if (limit == 4 && available >= 2 * GIB && headroom >= GIB) return 4;
+        if (limit >= 6 && headroom >= 1536 * MIB) {
+            if (available >= 2560 * MIB) return 6;
+            if (available >= 2304 * MIB) return 5;
+        }
+        if (limit >= 4 && available >= 2 * GIB && headroom >= GIB) return 4;
         return Math.min(limit, 2);
     }
 

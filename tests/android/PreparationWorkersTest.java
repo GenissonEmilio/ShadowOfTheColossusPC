@@ -24,6 +24,9 @@ public final class PreparationWorkersTest {
         long gib = 1024L * 1024 * 1024;
         check(PreparationWorkers.compilerLimit(8, 4 * gib) == 2, "4 GiB device must cap at two");
         check(PreparationWorkers.compilerLimit(6, 6 * gib) == 4, "large device can admit four");
+        check(PreparationWorkers.compilerLimit(8, 7 * gib) == 6, "eight cores and 7 GiB can admit six");
+        check(PreparationWorkers.compilerLimit(7, 7 * gib) == 4, "six compilers require at least eight cores");
+        check(PreparationWorkers.compilerLimit(8, 7 * gib - 1) == 4, "six compilers require at least 7 GiB total");
         check(PreparationWorkers.compilerLimit(1, 8 * gib) == 1, "single core must compile in series");
         check(PreparationWorkers.compilerLimit(8, 0) == 1, "unknown memory must compile in series");
         check(PreparationWorkers.memoryAdmission(2, 2 * gib, gib / 4, true) == 1,
@@ -38,6 +41,20 @@ public final class PreparationWorkersTest {
                 "four compilers require more headroom than two");
         check(PreparationWorkers.memoryAdmission(4, 2 * gib, gib / 2, false) == 4,
                 "admission can recover when headroom improves");
+        check(PreparationWorkers.memoryAdmission(6, 5 * gib / 2, gib, false) == 6,
+                "six compilers can start with enough available memory and headroom");
+        check(PreparationWorkers.memoryAdmission(6, 5 * gib / 2 - 1, gib / 2, false) == 5,
+                "available memory can limit six compilers to five");
+        check(PreparationWorkers.memoryAdmission(6, 9 * gib / 4, 3 * gib / 4, false) == 5,
+                "five compilers can start with enough memory and headroom");
+        check(PreparationWorkers.memoryAdmission(6, 9 * gib / 4 - 1, gib / 2, false) == 4,
+                "five compilers require at least 2.25 GiB available");
+        check(PreparationWorkers.memoryAdmission(6, 5 * gib / 2, gib + 1, false) == 4,
+                "headroom above the system threshold can limit six compilers to four");
+        check(PreparationWorkers.memoryAdmission(6, 2 * gib, 3 * gib / 2, false) == 2,
+                "a six-compiler device can fall back to two under memory pressure");
+        check(PreparationWorkers.memoryAdmission(6, 5 * gib / 2, gib, true) == 1,
+                "Android low-memory signal also overrides a six-compiler limit");
     }
 
     private static void verifyAdaptiveBatches() throws Exception {

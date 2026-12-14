@@ -61,7 +61,8 @@ final class OnDevicePreparation {
             "--target=aarch64-linux-android28", "-std=c++20", "-fintegrated-cc1", "-fPIC", "-DNDEBUG",
             "-fno-strict-aliasing", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden",
             "-DUSE_SSE2NEON", "-DPLATFORM_ANDROID", "-DPS2_RUNTIME_LOGS=1",
-            "-DPS2X_ENABLE_IOP_RPC_TRACE=0", "-DPS2X_VU1_TRUST_FPU=1");
+            "-DPS2X_ENABLE_IOP_RPC_TRACE=0", "-DPS2X_VU1_TRUST_FPU=1",
+            "-DPS2X_ANDROID_GUEST_COMPILE=1");
     private static PublishedRunner checkedRunner;
     private static boolean checkedRunnerValid;
     private final Context context;

@@ -49,7 +49,9 @@ game's loader. The process marks the linked library read-only and checks that
 it loads before recording its SHA-256 and publishing it.
 
 Preparation checks free memory before starting another compiler in parallel.
-The limit is one, two or four workers depending on CPU and available memory.
+The limit depends on CPU and available memory. Five or six workers require at
+least eight cores, 7 GiB of usable RAM and 1.5 GiB above Android's low-memory
+threshold. Five require 2.25 GiB available and six require 2.5 GiB available.
 A batch can always run alone, and unusually large batches run in isolation.
 Retrying can reuse completed objects, and subsequent launches
 reuse the verified runner for the installed kit. Keep the launcher on screen
