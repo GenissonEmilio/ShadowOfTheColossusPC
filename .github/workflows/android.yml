@@ -123,7 +123,7 @@ jobs:
           cp "$apk" "$RUNNER_TEMP/sotc-standalone-android/ShadowOfTheColossus-android-arm64-standalone-debug.apk"
           cd "$RUNNER_TEMP/sotc-standalone-android"
           sha256sum ShadowOfTheColossus-android-arm64-standalone-debug.apk > ShadowOfTheColossus-android-arm64-standalone-debug.apk.sha256
-      - name: Compile GLES, Bionic RNG, state identity and touch input fixtures
+      - name: Compile GLES, widescreen, Bionic RNG, state identity and touch input fixtures
         run: |
           clang="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++"
           runtime=PS2Recomp/ps2xRuntime/src/lib
@@ -142,6 +142,15 @@ jobs:
               -o "$out/shared_renderer_gles" -Wl,--wrap=glDrawArrays -lEGL -lGLESv3
             "$clang" "${flags[@]}" -I"$headers" -I"$runtime/Kernel/Stubs" tests/android/libc_rng.cpp \
               -o "$out/libc_rng"
+            "$clang" "${flags[@]}" -I"$headers" -I"$runtime" tests/android/state_identity.cpp \
+              -o "$out/state_identity"
+            widescreen_flags=(-msse4.1)
+            if [ "$abi" = aarch64 ]; then
+              widescreen_flags=(-DUSE_SSE2NEON)
+            fi
+            "$clang" "${flags[@]}" "${widescreen_flags[@]}" -ffunction-sections -fdata-sections \
+              -DPS2_RUNTIME_LOGS=1 -DPS2X_ENABLE_IOP_RPC_TRACE=0 -I"$headers" -I"$runtime/Kernel" \
+              tests/native/widescreen.cpp "$runtime/desktop_video.cpp" -Wl,--gc-sections -o "$out/widescreen"
             "$clang" "${flags[@]}" -I"$headers" -I"$runtime" tests/android/pad_input_latch.cpp \
               -o "$out/pad_input_latch"
             vu_flags=(-DPS2X_ANDROID_GUEST_COMPILE=1)
@@ -156,7 +165,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Run GLES, RNG, state identity and touch input fixtures on Android
+      - name: Run GLES, widescreen, RNG, state identity and touch input fixtures on Android
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         timeout-minutes: 15
         with:
@@ -170,6 +179,8 @@ jobs:
             adb push "$RUNNER_TEMP/sotc-native-fixtures/x86_64/presentation_gles" /data/local/tmp/sotc-native-fixtures/
             adb push "$RUNNER_TEMP/sotc-native-fixtures/x86_64/shared_renderer_gles" /data/local/tmp/sotc-native-fixtures/
             adb push "$RUNNER_TEMP/sotc-native-fixtures/x86_64/libc_rng" /data/local/tmp/sotc-native-fixtures/
+            adb push "$RUNNER_TEMP/sotc-native-fixtures/x86_64/state_identity" /data/local/tmp/sotc-native-fixtures/
+            adb push "$RUNNER_TEMP/sotc-native-fixtures/x86_64/widescreen" /data/local/tmp/sotc-native-fixtures/
             adb push "$RUNNER_TEMP/sotc-native-fixtures/x86_64/pad_input_latch" /data/local/tmp/sotc-native-fixtures/
             adb push "$RUNNER_TEMP/sotc-native-fixtures/x86_64/android_guest_vu_normalize" /data/local/tmp/sotc-native-fixtures/
             adb shell 'chmod 700 /data/local/tmp/sotc-native-fixtures/*'
@@ -184,6 +195,8 @@ jobs:
             adb shell 'SOTC_GL_ALPHA_PHASE_PAIR=0 /data/local/tmp/sotc-native-fixtures/shared_renderer_gles cpu'
             adb shell 'SOTC_GL_UPLOAD_FLUSH_MB=0 /data/local/tmp/sotc-native-fixtures/shared_renderer_gles cpu'
             adb shell /data/local/tmp/sotc-native-fixtures/libc_rng
+            adb shell /data/local/tmp/sotc-native-fixtures/state_identity
+            adb shell /data/local/tmp/sotc-native-fixtures/widescreen
             adb shell /data/local/tmp/sotc-native-fixtures/pad_input_latch
             adb shell /data/local/tmp/sotc-native-fixtures/android_guest_vu_normalize
       - name: Upload the verified standalone Android debug APK

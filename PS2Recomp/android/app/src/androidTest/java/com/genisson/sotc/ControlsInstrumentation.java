@@ -6,13 +6,17 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import android.view.View;
+import android.widget.Button;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -55,6 +59,8 @@ public final class ControlsInstrumentation extends Instrumentation {
             tests++;
             GameOptionsInstrumentation.verify(getTargetContext());
             tests++;
+            GameWindowInsetsInstrumentation.verify();
+            tests++;
             DiscImageImportInstrumentation.verify(getTargetContext());
             tests++;
             if (Boolean.parseBoolean(arguments.getString("launcherSettings"))) {
@@ -82,6 +88,10 @@ public final class ControlsInstrumentation extends Instrumentation {
             verifyDpad(view, probe);
             tests++;
             verifyLayoutPersistence(activity, view, preferences, probe);
+            tests++;
+            onMain(() -> verifyResponsiveHud(launched, preferences));
+            tests++;
+            onMain(() -> verifyResponsiveMenu(launched));
             tests++;
             if (BuildConfig.PORTABLE) {
                 PlayerPackageInstrumentation.verify(getTargetContext());
@@ -219,6 +229,95 @@ public final class ControlsInstrumentation extends Instrumentation {
                 check(probe.isNeutral(), "action button left its input held: " + button);
             }
         });
+    }
+
+    private static void verifyResponsiveHud(Activity activity, SharedPreferences preferences) {
+        Probe probe = new Probe();
+        check(preferences.edit().putFloat("scale", 1.3f).putFloat("jump-x", .73f).putFloat("jump-y", .71f)
+                        .commit(),
+                "could not seed the normalized jump position");
+        TouchControlsView hud = new TouchControlsView(LauncherLanguage.localized(activity, "es"), preferences);
+        hud.setListener(probe);
+        Rect[] windows = {new Rect(0, 0, 1600, 640), new Rect(0, 0, 620, 390)};
+        Rect[] safeAreas = {new Rect(96, 16, 1580, 600), new Rect(0, 28, 566, 368)};
+        int[] buttons = {0, TouchInputState.L1, TouchInputState.LEFT, TouchInputState.RIGHT, TouchInputState.R1,
+                TouchInputState.TRIANGLE, TouchInputState.SQUARE, TouchInputState.CIRCLE, TouchInputState.CROSS,
+                TouchInputState.MAP};
+        float lastDiameter = Float.POSITIVE_INFINITY;
+        for (int i = 0; i < windows.length; i++) {
+            Rect frame = windows[i];
+            Rect safe = safeAreas[i];
+            hud.layout(0, 0, frame.width(), frame.height());
+            hud.setSafeBounds(safe);
+            for (int button : buttons) checkSafeCircle(safe, hud.controlBounds(button));
+            checkSafeCircle(safe, hud.menuBounds());
+            checkSafeCircle(safe, hud.dpadBounds());
+            RectF jump = hud.controlBounds(TouchInputState.TRIANGLE);
+            check(near(jump.centerX(), safe.left + safe.width() * .73f)
+                            && near(jump.centerY(), safe.top + safe.height() * .71f),
+                    "custom control did not keep its position in the safe area");
+            check(jump.width() < lastDiameter, "control size did not follow the available short side");
+            lastDiameter = jump.width();
+
+            TouchSequence touch = new TouchSequence(hud);
+            Contact grip = Contact.at(6, hud.controlBounds(TouchInputState.R1));
+            touch.send(MotionEvent.ACTION_DOWN, grip);
+            check(probe.buttons == TouchInputState.R1, "resized hit box did not match its glyph");
+            hud.setSafeBounds(new Rect(safe.left + 1, safe.top, safe.right, safe.bottom));
+            check(probe.isNeutral(), "inset change left the old touch input active");
+        }
+        hud.setSafeBounds(new Rect());
+        check(hud.menuBounds().isEmpty(), "fully obscured HUD still has a hit box");
+        hud.resetSettings();
+    }
+
+    private static void checkSafeCircle(Rect safe, RectF bounds) {
+        check(bounds.width() > 0 && near(bounds.width(), bounds.height()),
+                "touch control was stretched: " + bounds);
+        check(bounds.left >= safe.left && bounds.top >= safe.top
+                        && bounds.right <= safe.right && bounds.bottom <= safe.bottom,
+                "touch control is outside of the safe area: " + bounds);
+    }
+
+    private static void verifyResponsiveMenu(Activity activity) {
+        Configuration config = new Configuration();
+        config.fontScale = 2f;
+        Context largeText = activity.createConfigurationContext(config);
+        int[] presses = new int[2];
+        GameMenu.MenuPanel menu = new GameMenu.MenuPanel(largeText);
+        menu.back.setOnClickListener(view -> presses[0]++);
+        menu.resume.setOnClickListener(view -> presses[1]++);
+        menu.showPage("Configurações de áudio e vídeo", false, "Voltar", "Retomar jogo");
+        for (int i = 0; i < 8; i++) {
+            Button option = new Button(largeText);
+            option.setText("Opção de exibição em tela cheia " + i);
+            menu.entries.addView(option);
+        }
+        int width = LauncherScreen.dp(largeText, 370);
+        int roomyHeight = LauncherScreen.dp(largeText, 700);
+        int shortHeight = LauncherScreen.dp(largeText, 240);
+        measureMenu(menu, width, roomyHeight);
+        check(menu.title.getParent() == menu, "roomy menus lost the fixed title");
+        measureMenu(menu, width, shortHeight);
+        check(menu.title.getParent() == menu.scroll.getChildAt(0), "short menus cannot scroll the title");
+        check(menu.getHeight() <= shortHeight && menu.scroll.getHeight() > 0,
+                "large type consumed the compact menu viewport");
+        check(menu.resume.getLineCount() > 0 && menu.resume.getHeight() >= menu.resume.getLineHeight(),
+                "resume control text was clipped");
+        check(menu.resume.performClick() && menu.back.performClick() && presses[0] == 1 && presses[1] == 1,
+                "compact menu navigation did not activate");
+        menu.scroll.scrollTo(0, menu.entries.getHeight());
+        check(menu.scroll.getScrollY() > 0, "compact menu settings are not scrollable");
+        measureMenu(menu, width, roomyHeight);
+        check(menu.title.getParent() == menu && menu.entries.getChildCount() == 8,
+                "expanding the menu did not retain the current page");
+    }
+
+    private static void measureMenu(GameMenu.MenuPanel menu, int width, int height) {
+        menu.setViewport(width, height);
+        menu.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.AT_MOST));
+        menu.layout(0, 0, menu.getMeasuredWidth(), menu.getMeasuredHeight());
     }
 
     private void verifyReadableLabels(TouchControlsView view) throws Exception {

@@ -16,6 +16,10 @@ set(path "${RAYLIB_SOURCE_DIR}/src/platforms/rcore_android.c")
 file(READ "${path}" original)
 string(REPLACE "\r\n" "\n" source "${original}")
 
+replace_android_source([=[    // Set desired windows flags before initializing anything
+    ANativeActivity_setWindowFlags(platform.app->activity, AWINDOW_FLAG_FULLSCREEN, 0);  //AWINDOW_FLAG_SCALED, AWINDOW_FLAG_DITHER]=]
+    [=[    // The Android activity manages system bars for its current window mode.]=])
+
 replace_android_source([=[        EGL_CONTEXT_CLIENT_VERSION, 2,]=]
     [=[        EGL_CONTEXT_CLIENT_VERSION, (rlGetVersion() == RL_OPENGL_ES_30) ? 3 : 2,]=])
 

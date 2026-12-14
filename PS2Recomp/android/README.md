@@ -100,10 +100,12 @@ texture filtering is limited to the levels the GPU supports. Older
 `.sotcplay` runners may offer fewer settings.
 
 **Adaptive widescreen** is the default for landscape displays wider than 4:3.
-It expands the horizontal view while preserving the proportions of the menus,
-subtitles and HUD. Prerecorded movies use their original framing. Use
-**Display and sound → Screen mode** to switch to centered 4:3, stretch or
-integer scaling.
+It expands the horizontal view to fit the game surface while preserving the
+proportions of menus, subtitles and the HUD. Prerecorded movies keep their
+original framing. In fullscreen, the system bars return temporarily with an
+edge swipe. Touch controls and pause menus adapt to the available space around
+display cutouts and system gestures. Use **Display and sound → Screen mode**
+to switch to centered 4:3, stretch or integer scaling.
 
 ### Android save states
 
@@ -112,10 +114,12 @@ shows timestamps and sizes for existing states. The game processes a request
 when it can safely run the operation.
 
 Android writes `.sotcstate` files atomically in app-private
-`files/savestates`. The Android v2 format records the runner’s GNU build ID
-and the disc executable’s CRC32. Loading requires the same runner build and
-a matching disc and memory card. Use in-game shrine saves on the memory card
-to carry progress between builds.
+`files/savestates`. The Android v3 format uses a stable ARM64 state schema
+and fingerprints of the game executable and modules. A compatible runner
+can also load existing Android v2 states from the supported USA disc after an
+update. Loading checks the state contents and the matching memory card before
+restoring play. To carry progress across incompatible state versions, use an
+in-game shrine save on the memory card.
 
 ## Optional legacy play bundle
 

@@ -3273,9 +3273,11 @@ void PS2Runtime::run()
             ClearBackground(BLACK);
             auto &video = hostmenu::settings();
             int screenMode = video.screenMode.load(std::memory_order_relaxed);
+#if !defined(__ANDROID__)
             if (screenMode == hostmenu::kScreenWidescreen &&
                 (!video.widescreenActive.load(std::memory_order_relaxed) || ps2_stubs::mpegPlaybackActive()))
                 screenMode = hostmenu::kScreenFit;
+#endif
 #ifdef PS2X_DESKTOP_VIDEO
             const auto filterStart = tracePresentation(nullptr, 0);
 #if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
@@ -3292,17 +3294,8 @@ void PS2Runtime::run()
             const float screenWidth = static_cast<float>(GetScreenWidth());
             const float screenHeight = static_cast<float>(GetScreenHeight());
             // The guest framebuffer dimensions are independent of its display aspect.
-            float aspect = screenMode == hostmenu::kScreenWidescreen ? hostmenu::kWidescreenAspect : hostmenu::kOriginalAspect;
-#if defined(__ANDROID__)
-            if (const float widescreen = ps2x::android::activeWidescreenAspect(); widescreen > 0.0f)
-            {
-                // PSS movies use the original display aspect. The camera and
-                // 2D coordinates determine the aspect of the live picture.
-                if (!ps2_stubs::mpegPlaybackActive())
-                    aspect = widescreen;
-                screenMode = hostmenu::kScreenFit;
-            }
-#endif
+            const float aspect = screenMode == hostmenu::kScreenWidescreen
+                ? hostmenu::kWidescreenAspect : hostmenu::kOriginalAspect;
             float dstWidth = std::min(screenWidth, screenHeight * aspect);
             float dstHeight = dstWidth / aspect;
             if (screenMode == hostmenu::kScreenStretch)

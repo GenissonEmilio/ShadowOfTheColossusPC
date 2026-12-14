@@ -1,8 +1,10 @@
 #include "runtime/ps2_android_runtime.h"
+#include "android_screen_presentation.h"
+#include "desktop_widescreen.h"
 #include "android_pad_input.h"
 #include "runtime/achievement_recomp.h"
 #include "runtime/achievements.h"
-#include "runtime/android_state_identity.h"
+#include "android_state_archive.h"
 #include "runtime/desktop_video.h"
 #include "runtime/host_menu.h"
 #include "runtime/native_renderer.h"
@@ -490,6 +492,16 @@ namespace ps2x::android
     }
 
 #if defined(PS2X_HAVE_VULKAN)
+    float vulkanPresentationAspect(bool movie)
+    {
+        const float aspect = activeWidescreenAspect();
+        const int requestedMode = hostmenu::settings().screenMode.load(std::memory_order_relaxed);
+        const int mode = presentationScreenMode(requestedMode, movie, aspect);
+        if (mode == hostmenu::kScreenStretch)
+            return 0.0f;
+        return mode == hostmenu::kScreenWidescreen ? aspect : hostmenu::kOriginalAspect;
+    }
+
     bool directVulkanPresentation()
     {
         return vulkanOutput != nullptr;
@@ -512,13 +524,7 @@ namespace ps2x::android
     {
         if (!vulkanOutput)
             return false;
-        float aspect = kOriginalAspect;
-        if (!vulkanFallbackMovie)
-            if (const float widescreen = activeWidescreenAspect(); widescreen > 0.0f)
-                aspect = widescreen;
-        if (hostmenu::settings().screenMode.load(std::memory_order_relaxed) == hostmenu::kScreenStretch)
-            aspect = 0.0f;
-        return vulkanOutput->presentFallback(rgba, {width, height}, aspect);
+        return vulkanOutput->presentFallback(rgba, {width, height}, vulkanPresentationAspect(vulkanFallbackMovie));
     }
 #endif
 
@@ -591,9 +597,9 @@ Java_com_genisson_sotc_NativeGameActivity_nativeSetInput(JNIEnv *, jclass, jint 
 extern "C" JNIEXPORT void JNICALL
 Java_com_genisson_sotc_NativeGameActivity_nativeSetWidescreen(JNIEnv *, jclass, jboolean enabled, jfloat aspect)
 {
-    requestedAspect.store(enabled != JNI_FALSE && std::isfinite(aspect) && aspect > ps2x::android::kOriginalAspect
-                              ? aspect : 0.0f,
-                          std::memory_order_relaxed);
+    const float requested = enabled != JNI_FALSE && std::isfinite(aspect) && aspect > hostmenu::kOriginalAspect
+        ? desktop_video::clampWidescreenAspect(aspect) : 0.0f;
+    requestedAspect.store(requested, std::memory_order_relaxed);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -659,8 +665,8 @@ Java_com_genisson_sotc_NativeGameActivity_nativeApplyOptions(JNIEnv *env, jclass
 extern "C" JNIEXPORT jint JNICALL
 Java_com_genisson_sotc_NativeGameActivity_nativeOptionCapabilities(JNIEnv *, jclass)
 {
-    const bool saves = !ps2x::android::runnerBuildId().empty();
-    return presentationOptions.load() | (saves ? kSaveStatesSupported : 0) | (maxTextureFilter.load() << 8);
+    const int saves = ps2state::android::RuntimeSupportsArchive ? kSaveStatesSupported : 0;
+    return presentationOptions.load() | saves | (maxTextureFilter.load() << 8);
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL
@@ -689,7 +695,7 @@ Java_com_genisson_sotc_NativeGameActivity_nativeStateSlots(JNIEnv *env, jclass)
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_genisson_sotc_NativeGameActivity_nativeRequestState(JNIEnv *, jclass, jint action, jint slot)
 {
-    if (action < 0 || action > 2 || ps2x::android::runnerBuildId().empty())
+    if (action < 0 || action > 2 || !ps2state::android::RuntimeSupportsArchive)
         return JNI_FALSE;
     constexpr savestates::Action actions[] = {savestates::Action::Save, savestates::Action::Load, savestates::Action::Delete};
     return savestates::tryRequest(actions[action], slot) ? JNI_TRUE : JNI_FALSE;

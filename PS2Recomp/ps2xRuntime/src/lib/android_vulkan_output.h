@@ -1,5 +1,7 @@
 #pragma once
 
+#include "android_screen_presentation.h"
+
 #include "../../platform/android/raylib_presentation.h"
 #include "android_vulkan_upload.h"
 #include "native/vulkan/vk_backend.h"
@@ -163,8 +165,7 @@ namespace ps2x::android
                 if (initializePresentation(error))
                 {
                     PresentImage source{frame.image, frame.format, frame.extent};
-                    const float widescreen = activeWidescreenAspect();
-                    source.aspectRatio = widescreen > 0.0f ? widescreen : kOriginalAspect;
+                    source.aspectRatio = vulkanPresentationAspect(false);
                     result = presenter_.present(source, extent, error);
                 }
             }

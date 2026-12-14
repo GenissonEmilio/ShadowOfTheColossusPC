@@ -5,7 +5,15 @@ import static com.genisson.sotc.GameOptions.Option.*;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Rect;
 import android.os.Build;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.WindowMetrics;
 import android.window.OnBackInvokedDispatcher;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -45,7 +53,7 @@ final class GameMenu {
     private Context labels;
     private AlertDialog dialog;
     private AlertDialog prompt;
-    private ScrollView scroller;
+    private MenuPanel panel;
     private LinearLayout content;
     private Button presetButton;
     private Page currentPage;
@@ -77,22 +85,19 @@ final class GameMenu {
     }
 
     void show() {
-        content = new LinearLayout(activity);
-        content.setOrientation(LinearLayout.VERTICAL);
-        int pad = Math.round(20 * activity.getResources().getDisplayMetrics().density);
-        content.setPadding(pad, pad / 2, pad, pad / 2);
-        scroller = new ScrollView(activity);
-        scroller.setFillViewport(true);
-        scroller.addView(content);
-        dialog = new AlertDialog.Builder(activity).setTitle(text(Page.HOME.title)).setView(scroller)
-                .setPositiveButton(text(R.string.game_resume), null)
-                .setNegativeButton(text(R.string.game_menu_back), null).create();
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity);
+        panel = new MenuPanel(builder.getContext());
+        panel.back.setOnClickListener(view -> showPage(Page.HOME));
+        panel.resume.setOnClickListener(view -> dialog.dismiss());
+        content = panel.entries;
+        dialog = builder.setView(panel).create();
         dialog.setOnDismissListener(ignored -> {
             dialog = null;
             onClosed.run();
         });
+        showPage(Page.HOME);
         dialog.show();
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(view -> showPage(Page.HOME));
+        onViewportChanged();
         if (Build.VERSION.SDK_INT >= 33 && dialog.getOnBackInvokedDispatcher() != null) {
             dialog.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::back);
@@ -103,7 +108,35 @@ final class GameMenu {
                 return true;
             });
         }
-        showPage(Page.HOME);
+    }
+
+    void onViewportChanged() {
+        if (!isShowing()) return;
+        Rect safe = dialogArea();
+        int margin = LauncherScreen.dp(activity, 12);
+        int width = Math.max(1, Math.min(LauncherScreen.dp(activity, 560), safe.width() - 2 * margin));
+        int height = Math.max(1, safe.height() - 2 * margin);
+        panel.setViewport(width, height);
+        setDialogWidth(dialog, width);
+        if (prompt != null) setDialogWidth(prompt, width);
+    }
+
+    private Rect dialogArea() {
+        WindowManager manager = activity.getWindowManager();
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowMetrics metrics = manager.getCurrentWindowMetrics();
+            Rect window = metrics.getBounds();
+            return GameWindowInsets.safeBounds(window.width(), window.height(), metrics.getWindowInsets(), true);
+        }
+        View decor = activity.getWindow().getDecorView();
+        return GameWindowInsets.safeBounds(decor.getWidth(), decor.getHeight(), decor.getRootWindowInsets(), true);
+    }
+
+    private static void setDialogWidth(AlertDialog dialog, int width) {
+        Window window = dialog.getWindow();
+        if (window != null && window.getAttributes().width != width) {
+            window.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
     }
 
     void dispose() {
@@ -131,12 +164,9 @@ final class GameMenu {
         currentPage = page;
         presetButton = null;
         content.removeAllViews();
-        scroller.scrollTo(0, 0);
-        dialog.setTitle(text(page.title));
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText(text(R.string.game_resume));
-        Button back = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
-        back.setText(text(R.string.game_menu_back));
-        back.setVisibility(page == Page.HOME ? android.view.View.GONE : android.view.View.VISIBLE);
+        panel.showPage(text(page.title), page == Page.HOME, text(R.string.game_menu_back),
+                text(R.string.game_resume));
+        dialog.getWindow().setTitle(text(page.title));
         switch (page) {
             case HOME:
                 button(R.string.game_quality, () -> showPage(Page.QUALITY));
@@ -406,6 +436,7 @@ final class GameMenu {
     private void toggle(int name, boolean checked, boolean enabled, Consumer<Boolean> change) {
         CheckBox check = new CheckBox(activity);
         check.setText(text(name));
+        check.setMinHeight(LauncherScreen.dp(activity, 48));
         check.setChecked(checked);
         check.setEnabled(enabled);
         check.setOnCheckedChangeListener((view, value) -> change.accept(value));
@@ -416,6 +447,7 @@ final class GameMenu {
             Consumer<Float> change) {
         TextView label = new TextView(activity);
         SeekBar seek = new SeekBar(activity);
+        seek.setMinimumHeight(LauncherScreen.dp(activity, 48));
         seek.setContentDescription(text(name));
         seek.setMax(Math.round((max - min) / step));
         seek.setProgress(Math.round((value - min) / step));
@@ -453,6 +485,7 @@ final class GameMenu {
         Button button = new Button(activity);
         button.setText(title);
         button.setAllCaps(false);
+        button.setMinHeight(LauncherScreen.dp(activity, 48));
         if (click != null) button.setOnClickListener(view -> click.run());
         content.addView(button);
         return button;
@@ -471,8 +504,109 @@ final class GameMenu {
             if (prompt == next) prompt = null;
         });
         next.show();
+        onViewportChanged();
     }
 
     private String[] strings(int id) { return labels.getResources().getStringArray(id); }
     private String text(int id, Object... arguments) { return labels.getString(id, arguments); }
+
+    static final class MenuPanel extends LinearLayout {
+        final LinearLayout entries;
+        final TextView title;
+        final Button back;
+        final Button resume;
+        final ScrollView scroll;
+        private final LinearLayout scrollingContent;
+        private final LinearLayout actions;
+        private int maximumHeight = Integer.MAX_VALUE;
+        private boolean compact;
+
+        MenuPanel(Context context) {
+            super(context);
+            setOrientation(VERTICAL);
+            int padding = LauncherScreen.dp(context, 20);
+            setPaddingRelative(padding, padding / 2, padding, padding / 2);
+
+            title = new TextView(context);
+            title.setTextAppearance(android.R.style.TextAppearance_Material_Title);
+            title.setAccessibilityHeading(true);
+            title.setPadding(0, padding / 2, 0, padding / 2);
+            addView(title, new LayoutParams(-1, -2));
+
+            scroll = new ScrollView(context);
+            scroll.setFillViewport(true);
+            scrollingContent = new LinearLayout(context);
+            scrollingContent.setOrientation(VERTICAL);
+            entries = new LinearLayout(context);
+            entries.setOrientation(VERTICAL);
+            scrollingContent.addView(entries, new LayoutParams(-1, -2));
+            scroll.addView(scrollingContent, new ScrollView.LayoutParams(-1, -2));
+            addView(scroll, new LayoutParams(-1, 0, 1));
+
+            actions = new LinearLayout(context);
+            actions.setGravity(Gravity.END);
+            back = actionButton(context);
+            resume = actionButton(context);
+            actions.addView(back, new LayoutParams(-2, -2));
+            actions.addView(resume, new LayoutParams(-2, -2));
+            addView(actions, new LayoutParams(-1, -2));
+        }
+
+        void setViewport(int width, int height) {
+            Context context = getContext();
+            if (maximumHeight != height) {
+                maximumHeight = height;
+                requestLayout();
+            }
+            float textLine = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16,
+                    getResources().getDisplayMetrics());
+            boolean nextCompact = height < Math.max(LauncherScreen.dp(context, 300), 16 * textLine);
+            if (nextCompact != compact) {
+                // Give the controls and their labels a shared scroll area if the title and
+                // action bar would take up too much of the available height.
+                View focused = findFocus();
+                ((ViewGroup) title.getParent()).removeView(title);
+                ((ViewGroup) actions.getParent()).removeView(actions);
+                compact = nextCompact;
+                LinearLayout host = compact ? scrollingContent : this;
+                host.addView(title, 0, new LayoutParams(-1, -2));
+                host.addView(actions, compact ? 1 : host.getChildCount(), new LayoutParams(-1, -2));
+                if (focused != null) focused.requestFocus();
+            }
+
+            boolean stack = width < Math.max(LauncherScreen.dp(context, 320), 22 * textLine);
+            int orientation = stack ? VERTICAL : HORIZONTAL;
+            if (actions.getOrientation() != orientation) {
+                actions.setOrientation(orientation);
+                back.setLayoutParams(new LayoutParams(stack ? -1 : -2, -2));
+                resume.setLayoutParams(new LayoutParams(stack ? -1 : -2, -2));
+            }
+        }
+
+        void showPage(String heading, boolean home, String backLabel, String resumeLabel) {
+            title.setText(heading);
+            back.setText(backLabel);
+            back.setVisibility(home ? View.GONE : View.VISIBLE);
+            resume.setText(resumeLabel);
+            scroll.scrollTo(0, 0);
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int mode = MeasureSpec.getMode(heightMeasureSpec);
+            int height = MeasureSpec.getSize(heightMeasureSpec);
+            if (maximumHeight != Integer.MAX_VALUE
+                    && (mode == MeasureSpec.UNSPECIFIED || height > maximumHeight)) {
+                heightMeasureSpec = MeasureSpec.makeMeasureSpec(maximumHeight, MeasureSpec.AT_MOST);
+            }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+        }
+
+        private static Button actionButton(Context context) {
+            Button button = new Button(context, null, android.R.attr.borderlessButtonStyle);
+            button.setAllCaps(false);
+            button.setMinHeight(LauncherScreen.dp(context, 48));
+            return button;
+        }
+    }
 }
