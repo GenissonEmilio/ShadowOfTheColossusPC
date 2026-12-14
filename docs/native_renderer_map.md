@@ -114,8 +114,11 @@ stencil count modulo 256 against the scene's Z. `shadowDraw` reduces that
 buffer (256 -> 128 -> 256) and darkens the picture by it.
 
 Natively: stencil volumes (front +1, back -1, depth clamped so the caps at
-z = 0.1 stay), the counted pixels reduced 4 x 4, blurred and darkened by
-0.5 (`SOTC_SHADOW_AMOUNT`; `SOTC_SHADOW_HARD` darkens without the blur,
+z = 0.1 stay), the counted pixels resampled through the game's 256 → 128
+→ 256 mask sizes before compositing. The default mask footprint is fixed in
+game pixels. `SOTC_SHADOW_BLUR` selects the old quarter-size Gaussian filter
+for comparisons. The composite darkens by 0.5 (`SOTC_SHADOW_AMOUNT`;
+`SOTC_SHADOW_HARD` darkens without filtering,
 `SOTC_SHADOW_SHOW` draws the volumes flat, `SOTC_NATIVE_NOSHADOWS` turns
 them off). The emulated GS used to clamp where COLCLAMP 0 wraps, which
 turned the sword's thin shadow into a dark wedge wherever the volume's back
@@ -152,12 +155,17 @@ depth test). In the opening: a textured ribbon at layer 23 (0x10f4724).
 The solar flare mode 2 (0x109fb08, `solarFlare` when *0x118c090 == 2) only
 runs in the first boot frames; mode 1 is the bloom chain.
 
-Depth of field: `depthOfField` (0x10874e8, layer 20, while 0x11862d0 is
-set) copies the picture to 256 x 256 (rounds 0x11862d4 of 256 -> 128 ->
-256), then lays it over the frame in 0x11862d8 slices: sprite i at GS Z =
-focusZ >> i (focus 0x11862dc taken through the camera's 0x4a0 matrix),
-ZTST GEQUAL, alpha (0x80 / slices) x (i + 1). Natively: `setDepthOfField`,
-one pass reading the depth (`SOTC_NATIVE_NODOF`).
+Depth of field (`depthOfField` at 0x10874e8 on layer 20) copies the
+picture to 256 × 256. The first blur level reduces that copy to 128 × 128.
+The second also reduces it to 64 × 64 before expanding it back through
+128 × 128 and 256 × 256. The effect composites the copy in
+`0x11862d8` depth slices, including scenes that use 16. Slice `i` passes
+where the GS Z is at most `focusZ >> i`. The camera matrix converts the
+focus distance at `0x11862dc` to `focusZ`. Each slice uses the integer
+alpha step `(0x80 / slices) × (i + 1)`. The native renderers combine
+those slices in one pass. Desktop OpenGL and Vulkan also spread the
+initial reduction samples across the pixel footprint at higher render
+resolutions.
 
 Mip levels: an NTO2 texture has (format >> 12) & 15 levels, each half the
 last, stored one after the other (byte +0x1f: a swizzle bit per level).

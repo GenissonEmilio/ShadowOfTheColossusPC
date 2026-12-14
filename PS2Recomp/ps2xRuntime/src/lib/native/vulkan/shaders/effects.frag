@@ -102,22 +102,25 @@ void main()
         float depth = texelFetch(sourceDepth, ivec2(gl_FragCoord.xy), 0).r;
         float z = depth >= 1.0 ? 0.0 : effect.values.x + effect.values.y * (1.0 - depth) / 0.1;
         float keep = 1.0;
-        for (uint i = 0u; i < effect.count; ++i)
-        {
-            if (z <= float(effect.focusZ >> min(i, 31u)))
-                keep *= 1.0 - float(i + 1u) / float(effect.count);
-        }
+        uint alphaStep = 128u / effect.count;
+        for (uint i = 0u; i < effect.count && z <= float(effect.focusZ >> min(i, 31u)); ++i)
+            keep *= 1.0 - float(alphaStep * (i + 1u)) / 128.0;
         outColour = vec4(texture(sourceColour, uv).rgb, 1.0 - keep);
     }
     else if (effect.mode == 4u) // Tint cutscene glow and scale its alpha.
         outColour = clamp(texture(sourceColour, uv) * effect.values, 0.0, 1.0);
-    else if (effect.mode == 5u) // One bilinear tap per quadrant of an output pixel.
+    else if (effect.mode == 5u) // Average bilinear samples across each DoF pixel's footprint.
     {
-        vec2 d = effect.values.xy;
-        vec3 colour = texture(sourceColour, uv - d).rgb + texture(sourceColour, uv + d).rgb
-                   + texture(sourceColour, uv + vec2(d.x, -d.y)).rgb
-                   + texture(sourceColour, uv + vec2(-d.x, d.y)).rgb;
-        outColour = vec4(colour * 0.25, 1.0);
+        int taps = int(effect.count);
+        vec2 stepUV = effect.values.xy / float(taps);
+        vec3 colour = vec3(0.0);
+        for (int y = 0; y < taps; ++y)
+            for (int x = 0; x < taps; ++x)
+            {
+                vec2 offset = (vec2(x, y) + 0.5) * stepUV - 0.5 * effect.values.xy;
+                colour += texture(sourceColour, uv + offset).rgb;
+            }
+        outColour = vec4(colour / float(taps * taps), 1.0);
     }
     else if (effect.mode == 6u) // Legacy bloom mask.
         outColour = vec4(effect.colour.rgb * reduceBloomMask(), 1.0);

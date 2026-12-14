@@ -865,6 +865,19 @@ int main()
             "only the far side of the focus boundary samples the blurred picture");
     pixel(image, 500, 256, blue, "depth-of-field reduction preserves flat colors away from the boundary");
 
+    focus.rounds = 2;
+    backend->beginFrame();
+    backend->setDepthOfField(focus);
+    draw(*backend, focusLeft, 2, opaque);
+    draw(*backend, focusRight, 2, opaque);
+    draw(*backend, fogLate, focus.order + 1, opaque);
+    publish(*backend, image, 512, 512);
+    const auto *quarterBlurred = &image.pixels[(size_t{256} * image.w + 260) * 4];
+    require(quarterBlurred[0] >= 19 && quarterBlurred[0] <= 28 && quarterBlurred[3] == 255,
+            "two DoF rounds reduce to 64 pixels before expanding");
+    pixel(image, 255, 256, red, "near pixels stay sharp with two DoF rounds");
+
+
     upload(*backend, glowLayer, 2.0f, {0, 255, 0, 128});
     GlowComposite glow;
     glow.enabled = true;

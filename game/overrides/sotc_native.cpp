@@ -792,6 +792,54 @@ namespace sotc_native
         return true;
     }
 
+    constexpr uint64_t kIntroHorizonTexture = 0x070b7c1a38d90d75ull;
+    constexpr uint64_t kIntroCreditAtlas = 0x06073ad517c34abdull;
+    // Separate from the content hashes used by decodedTexture.
+    constexpr uint64_t kPaddedIntroCreditAtlas = kIntroCreditAtlas | (1ull << 59);
+
+    bool uploadPaddedIntroCredits(const sotc_texture_mods::Texture &atlas)
+    {
+        constexpr uint32_t side = 128, stride = side * 4, stripHeight = 25;
+        if (atlas.width != side || atlas.height != side || atlas.levels != 1)
+            return false;
+        // The first line uses four strips. Its first three quads reach U = 128.5
+        // in texel space, where filtering needs column zero of the next strip.
+        // Give that column its own texel instead of wrapping to the current strip.
+        std::vector<uint8_t> padded;
+        try
+        {
+            padded.resize(2u * stride * side);
+        }
+        catch (const std::bad_alloc &)
+        {
+            return false;
+        }
+        for (uint32_t row = 0; row < side; ++row)
+        {
+            uint8_t *destination = padded.data() + row * 2u * stride;
+            std::copy_n(atlas.pixels.data() + row * stride, stride, destination);
+            if (row <= 3u * stripHeight)
+                std::copy_n(atlas.pixels.data() + (row + stripHeight) * stride, 4, destination + stride);
+        }
+        native_renderer::uploadTexture(kPaddedIntroCreditAtlas, 2u * side, side, padded.data(), 1u);
+        return true;
+    }
+
+    void repairIntroHorizonSeam(uint8_t *rgba, uint32_t width)
+    {
+        // The dark texels at the right edge become two rectangular patches
+        // when the horizon tiles. Match the colour of the ridge below and
+        // preserve every alpha value so the silhouette keeps its shape.
+        const uint8_t *ridgeColour = rgba + ((32u * width + 127u) * 4u);
+        for (uint32_t y = 22; y <= 28; ++y)
+            for (uint32_t x = 122; x < width; ++x)
+            {
+                uint8_t *pixel = rgba + ((y * width + x) * 4u);
+                if (pixel[3] >= 100) // GS alpha uses 128 for full opacity.
+                    std::copy_n(ridgeColour, 3, pixel);
+            }
+    }
+
     bool decodeTextureReference(uint32_t header, std::vector<uint8_t> &rgba, uint32_t &decodedOut);
 
     uint64_t decodedTexture(uint32_t header)
@@ -886,6 +934,8 @@ namespace sotc_native
             buttonAtlas = isButtonAtlas();
         }
         if (buttonAtlas) key = sotc_button_prompts::textureKey(key, g_buttonPromptVariant);
+        if (key == kIntroCreditAtlas && native_renderer::hasTexture(kPaddedIntroCreditAtlas))
+            return kPaddedIntroCreditAtlas;
         if (native_renderer::hasTexture(key))
             return key;
         const uint64_t decodeStart = native_renderer::tuning().frameLog ? native_renderer::nowUs() : 0u;
@@ -934,6 +984,8 @@ namespace sotc_native
             texture.height = height;
             if (exportOriginal)
                 sotc_texture_mods::dump(exportDir, key, width, height, texture.pixels.data());
+            if (key == kIntroHorizonTexture && width == 128 && height == 64)
+                repairIntroHorizonSeam(texture.pixels.data(), width);
             if (buttonAtlas)
                 sotc_button_prompts::apply(texture.pixels.data(), texture.pixels.size(), prompts);
             if (rawDump)
@@ -953,7 +1005,10 @@ namespace sotc_native
         };
         const auto finish = [key](const sotc_texture_mods::Texture &texture)
         {
+            if (key == kIntroCreditAtlas && uploadPaddedIntroCredits(texture))
+                return kPaddedIntroCreditAtlas;
             native_renderer::uploadTexture(key, texture.width, texture.height, texture.pixels.data(), texture.levels);
+            return key;
         };
         // Decode on the worker and upload on the render thread.
         auto out = std::make_shared<sotc_texture_mods::Texture>();
@@ -975,8 +1030,7 @@ namespace sotc_native
             return 0;
         if (decodeStart)
             native_renderer::frameCounters().decodeUs += native_renderer::nowUs() - decodeStart;
-        finish(texture);
-        return key;
+        return finish(texture);
     }
 
     // The earlier decoder (per pixel through the GS address functions,
@@ -1147,7 +1201,7 @@ namespace sotc_native
         return id;
     }
 
-    // The surface's texture: +0x2c, or +0x3c for the second (texture mode 2).
+    // The surface's texture: +0x2c for context 1, +0x3c for context 2.
     uint64_t surfaceTexture(uint32_t header, uint32_t surface, uint32_t field = 0x2Cu)
     {
         const uint32_t s = word(header + 0x50u) + surface * 0x120u;
@@ -1204,7 +1258,9 @@ namespace sotc_native
         const uint32_t material = static_cast<uint32_t>(surfaceAt), mode = word(material + 0x1Cu);
         // Bit 17 replaces TEST through setBossEffectTexture; its NTO2 is a
         // placeholder even when the diagnostic boss-mask override is disabled.
-        if ((word(material + 0x18u) & (1u << 17)) || (mode != 1u && mode != 2u) || (field == 0x3Cu && mode != 2u))
+        const uint32_t flags = word(material + 0x18u);
+        if ((flags & (1u << 17)) || (mode != 1u && mode != 2u) ||
+            (field == 0x3Cu && mode != 2u && !(flags & (1u << 5))))
             return;
         const uint32_t index = word(material + field), table = word(header + 0x40u);
         const uint64_t entry = static_cast<uint64_t>(table & 0x1FFFFFFFu) + static_cast<uint64_t>(index) * 0x20u;
@@ -1571,7 +1627,39 @@ namespace sotc_native
         const uint32_t *index = nullptr; // indexed: the indices (from `base`)
         uint32_t base = 0;
     };
-    PosedMesh poseSkinned(const SkinnedPacket &packet, const float *palette, native_renderer::Vertex *out, bool secondTexture = false)
+    enum class SpecularUv : uint8_t { None, ViewNormal, NormalXY };
+
+    struct SpecularPass
+    {
+        SpecularUv uv = SpecularUv::None;
+        uint8_t rgb[3] = {};
+        float opacity = 0.0f;
+    };
+
+    // USA VU1 micro5: MSCAL 0x26 calls 0x0d10 and 0x28 calls 0x0ed0.
+    // Generate context 2's ST from the posed camera-space inputs before
+    // interpolation. Its RGB comes from the material, independent of lighting.
+    void shadeSpecular(native_renderer::Vertex &v, const SpecularPass &pass,
+                       float x, float y, float z, const float normal[3])
+    {
+        float u = normal[0], t = normal[1];
+        if (pass.uv == SpecularUv::ViewNormal)
+        {
+            const float length = std::sqrt(x * x + y * y + z * z);
+            const float inv = length > 0.0f ? 1.0f / length : 0.0f;
+            u = z * inv;
+            t = (x * normal[0] + y * normal[1] + z * normal[2]) * inv;
+        }
+        v.u = (u + 1.0f) * 0.5f;
+        v.v = (t + 1.0f) * 0.5f;
+        v.r = pass.rgb[0];
+        v.g = pass.rgb[1];
+        v.b = pass.rgb[2];
+        v.a = static_cast<uint8_t>(std::fmin(v.a * pass.opacity, 255.0f));
+    }
+
+    PosedMesh poseSkinned(const SkinnedPacket &packet, const float *palette, native_renderer::Vertex *out,
+                        bool secondTexture = false, const SpecularPass &specular = {})
     {
         static std::vector<Posed> posed;
         const size_t count = packet.bind.size();
@@ -1634,6 +1722,8 @@ namespace sotc_native
             o.nx = normal[0], o.ny = normal[1], o.nz = normal[2];
             o.u = secondTexture ? src.u2 : src.u, o.v = secondTexture ? src.v2 : src.v;
             o.r = src.r, o.g = src.g, o.b = src.b, o.a = src.a;
+            if (specular.uv != SpecularUv::None)
+                shadeSpecular(o, specular, o.x, o.y, o.z, p.n);
         };
         PosedMesh mesh;
         uint32_t first = 0;
@@ -1707,6 +1797,7 @@ namespace sotc_native
         uint32_t handle;
         bool secondTexture;
         bool fast;
+        SpecularPass specular = {};
     };
     struct SkinPaletteAtDraw
     {
@@ -1725,13 +1816,13 @@ namespace sotc_native
     }
 
     void poseCpuMesh(uint64_t mesh, const SkinnedPacket &packet, const float *palette,
-                     bool secondTexture, bool fast)
+                     bool secondTexture, bool fast, const SpecularPass &specular = {})
     {
         if (fast)
         {
             if (auto *out = native_renderer::frameMesh(std::max<uint32_t>(packet.maxVertices, static_cast<uint32_t>(packet.bind.size()))))
             {
-                const PosedMesh written = poseSkinned(packet, palette, out, secondTexture);
+                const PosedMesh written = poseSkinned(packet, palette, out, secondTexture, specular);
                 native_renderer::commitFrameMesh(mesh, written.vertices, written.indices);
             }
             return;
@@ -1754,6 +1845,12 @@ namespace sotc_native
         static std::vector<native_renderer::Vertex> vertices;
         vertices.clear();
         triangulate(packet.strips, place, vertices, secondTexture);
+        if (specular.uv != SpecularUv::None)
+            for (auto &v : vertices)
+            {
+                const float normal[3] = {v.nx, v.ny, v.nz};
+                shadeSpecular(v, specular, v.x, v.y, v.z, normal);
+            }
         native_renderer::uploadMesh(mesh, vertices.data(), static_cast<uint32_t>(vertices.size()), true);
     }
 
@@ -1783,7 +1880,7 @@ namespace sotc_native
                     native_renderer::rewriteFramePalette(draw.handle, finalPalette.data() + packet.lo * 4u,
                                                         packet.hi - packet.lo);
                 else
-                    poseCpuMesh(draw.mesh, packet, finalPalette.data(), draw.secondTexture, draw.fast);
+                    poseCpuMesh(draw.mesh, packet, finalPalette.data(), draw.secondTexture, draw.fast, draw.specular);
             }
             if (log && logged < 30)
             {
@@ -2011,8 +2108,8 @@ namespace sotc_native
                 dof.zA = real(m + 10u * 4u);
                 dof.zB = real(m + 14u * 4u);
                 dof.focusZ = dof.enabled ? static_cast<uint32_t>(std::max(0.0f, (real(m + 10u * 4u) * focus + real(m + 14u * 4u)) / w)) : 0u;
-                dof.slices = std::clamp(static_cast<int32_t>(word(0x11862D8u)), 0, 8);
-                dof.rounds = std::clamp(static_cast<int32_t>(word(0x11862D4u)), 0, 4);
+                dof.slices = std::clamp(static_cast<int32_t>(word(0x11862D8u)), 0, 32);
+                dof.rounds = std::clamp(static_cast<int32_t>(word(0x11862D4u)), 0, 2);
             }
             native_renderer::setDepthOfField(dof);
         }
@@ -2442,7 +2539,6 @@ namespace sotc_native
             return;
         }
         const uint64_t mesh = (1ull << 62) | g_skinnedDraws++;
-        native_renderer::uploadMesh(mesh, a.batch.data(), static_cast<uint32_t>(a.batch.size()), true);
         native_renderer::DrawState state;
         state.screen = true;
         state.screenCopy = a.batchHeader == kScreenCopy && (a.batchPrim & 0x10u);
@@ -2452,7 +2548,11 @@ namespace sotc_native
             const bool font = g_palNativePreview && a.batchHeader >= kPalFontBinding &&
                               a.batchHeader - kPalFontBinding < kPalFontPages * 2u;
             state.texture = font ? palFontTexture(a.batchHeader) : texture(a.batchHeader);
+            if (state.texture == kPaddedIntroCreditAtlas)
+                for (auto &vertex : a.batch)
+                    vertex.u *= 0.5f;
         }
+        native_renderer::uploadMesh(mesh, a.batch.data(), static_cast<uint32_t>(a.batch.size()), true);
         // SOTC_LOG_2D_ALPHA=1: the distinct ALPHA / PRIM pairs of the 2D draws.
         static const bool logAlpha = std::getenv("SOTC_LOG_2D_ALPHA") != nullptr;
         if (logAlpha)
@@ -4726,6 +4826,29 @@ namespace sotc_native
         bool showRefraction = std::getenv("SOTC_REFRACT_SHOW") != nullptr; // debugging: where it lands, in red
     };
 
+    // The USA victory tunnel draws its black backdrop as a flat, one-packet
+    // model using loading_white. Identify the quad by its VIF payload so a
+    // recycled guest address or another use of that texture cannot match.
+    constexpr uint64_t kPortalBackdropMesh = 0x0fefd54101d24a7aull;
+
+    bool portalBackdropProjection(uint64_t mesh, const float *clip, float *out)
+    {
+        if (g_palNativeCompare || mesh != kPortalBackdropMesh)
+            return false;
+
+        // Restore the backdrop's original horizontal coverage. The glyphs
+        // and the camera still use the selected aspect ratio. The guest
+        // stores the same ratio multiplied by 0.75 in progressive scan.
+        const float baseRatio = word(0x011DF760u) ? 0.75f : 1.0f;
+        const float scale = real(0x0118FE64u) / baseRatio;
+        if (!(scale > 1.0f) || !std::isfinite(scale))
+            return false;
+        std::copy_n(clip, 16, out);
+        for (uint32_t i = 0; i < 16; i += 4)
+            out[i] *= scale;
+        return true;
+    }
+
     void modelDispHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         syncFrame(rdram, runtime);
@@ -4998,6 +5121,12 @@ namespace sotc_native
         float projection[16];
         for (int i = 0; i < 16; ++i)
             projection[i] = real(g_cameraContext + 0x40u + i * 4u);
+        const auto placeRigid = [](const BatchVertex &v, native_renderer::Vertex &o)
+        {
+            o.x = v.x, o.y = v.y, o.z = v.z;
+            o.nx = v.nx, o.ny = v.ny, o.nz = v.nz;
+        };
+        const float specularOpacity = g_palNativeCompare ? 0.0f : real(0x0118BA60u);
         for (uint32_t k = 0; k < count; ++k)
         {
             const uint32_t pk = packets + k * 32u;
@@ -5026,10 +5155,28 @@ namespace sotc_native
             const uint64_t id = packetId(data, size, fast);
             const bool changedInPlace = g_packetChangedInPlace;
             auto skinnedPacket = g_skinnedIds.count(id) ? g_skinnedPackets.find(id) : g_skinnedPackets.end();
-            const bool twoPasses = word(s + 0x1Cu) == 2u;
+            const uint32_t textureMode = word(s + 0x1Cu);
+            const bool twoPasses = textureMode == 2u;
+            SpecularPass specular;
+            uint64_t specularTexture = 0;
+            if (textureMode == 1u && specularOpacity > 0.0f && (word(s + 0x18u) & (1u << 5)))
+            {
+                const uint32_t mscal = word(word(pk + 0x1Cu) + 0x18u);
+                if (mscal == 0x14000026u || mscal == 0x14000028u)
+                {
+                    specularTexture = surfaceTexture(header, surface, 0x3Cu);
+                    if (specularTexture)
+                    {
+                        specular.uv = mscal == 0x14000026u ? SpecularUv::ViewNormal : SpecularUv::NormalXY;
+                        specular.opacity = specularOpacity;
+                        for (uint32_t c = 0; c < 3; ++c)
+                            specular.rgb[c] = static_cast<uint8_t>(std::fmin(std::fmax(real(s + 0xF0u + c * 4u), 0.0f), 255.0f));
+                    }
+                }
+            }
             const bool needsBuild = skinnedPacket == g_skinnedPackets.end() &&
                                     (!native_renderer::hasMesh(id) || (twoPasses && !native_renderer::hasMesh(id ^ (1ull << 61))));
-            if (needsBuild && !g_palNativeCompare && !changedInPlace && buildPacketAsync(id, data, size, twoPasses))
+            if (needsBuild && !specularTexture && !g_palNativeCompare && !changedInPlace && buildPacketAsync(id, data, size, twoPasses))
                 ; // on the worker: this packet is left out until it is taken up
             else if (needsBuild)
             {
@@ -5058,21 +5205,12 @@ namespace sotc_native
                     vertices.clear();
                     if (lit(strips))
                         g_litPackets.insert(id);
-                    const auto place = [](const BatchVertex &v, native_renderer::Vertex &o)
-                    {
-                        o.x = v.x;
-                        o.y = v.y;
-                        o.z = v.z;
-                        o.nx = v.nx;
-                        o.ny = v.ny;
-                        o.nz = v.nz;
-                    };
-                    triangulate(strips, place, vertices);
+                    triangulate(strips, placeRigid, vertices);
                     native_renderer::uploadMesh(id, vertices.data(), static_cast<uint32_t>(vertices.size()));
                     if (twoPasses) // two textures: the second pass's mesh, with the second coordinates
                     {
                         vertices.clear();
-                        triangulate(strips, place, vertices, true);
+                        triangulate(strips, placeRigid, vertices, true);
                         native_renderer::uploadMesh(id ^ (1ull << 61), vertices.data(), static_cast<uint32_t>(vertices.size()));
                     }
                 }
@@ -5088,7 +5226,9 @@ namespace sotc_native
                 if (!hasPalette || (g_palNativeCompare && (packet.lo < palette.lo || packet.hi > palette.hi)))
                     continue;
                 posed = true;
-                if (!g_palNativeCompare && fast && packet.gpu && native_renderer::gpuSkinning())
+                // Both passes need identical projected depth. Pose these
+                // few packets on the CPU for the generated coordinates.
+                if (!g_palNativeCompare && !specularTexture && fast && packet.gpu && native_renderer::gpuSkinning())
                 {
                     // Posed by the GPU: the bind pose kept under the packet's
                     // id, this instance's matrices sent with the draw.
@@ -5117,15 +5257,38 @@ namespace sotc_native
                     mesh = (1ull << 63) | g_skinnedDraws++;
                     poseCpuMesh(mesh, packet, palette.data(), false, fast);
                     rememberSkinDraw({&packet, mesh, 0, false, fast});
-                    if (twoPasses)
+                    if (twoPasses || specularTexture)
                     {
                         secondMesh = (1ull << 63) | g_skinnedDraws++;
-                        poseCpuMesh(secondMesh, packet, palette.data(), true, fast);
-                        rememberSkinDraw({&packet, secondMesh, 0, true, fast});
+                        poseCpuMesh(secondMesh, packet, palette.data(), twoPasses, fast, specular);
+                        rememberSkinDraw({&packet, secondMesh, 0, twoPasses, fast, specular});
                     }
                     transform = projection;
                 }
             }
+            else if (specularTexture && hasPalette && palette.lo == 0u && palette.hi >= 4u)
+            {
+                // Rigid materials (e.g. the sword) keep their base mesh in
+                // model space. Transform only the inputs to the UV formula.
+                strips.clear();
+                readBatches(data, size, strips);
+                vertices.clear();
+                triangulate(strips, placeRigid, vertices);
+                for (auto &v : vertices)
+                {
+                    float point[3], normal[3];
+                    for (uint32_t c = 0; c < 3; ++c)
+                    {
+                        point[c] = palette[c] * v.x + palette[4u + c] * v.y + palette[8u + c] * v.z + palette[12u + c];
+                        normal[c] = palette[c] * v.nx + palette[4u + c] * v.ny + palette[8u + c] * v.nz;
+                    }
+                    shadeSpecular(v, specular, point[0], point[1], point[2], normal);
+                }
+                secondMesh = (1ull << 63) | g_skinnedDraws++;
+                native_renderer::uploadMesh(secondMesh, vertices.data(), static_cast<uint32_t>(vertices.size()), true);
+            }
+            else
+                specularTexture = 0;
             const bool logPasses = env.logPasses;
             if (logPasses)
             {
@@ -5178,6 +5341,10 @@ namespace sotc_native
             state.texture = surfaceTexture(header, surface);
             state.blend = surfaceBlend(s);
             state.clamp = surfaceClamp(s);
+            // Repeat the horizon across U and stop the opaque bottom row
+            // from wrapping into the transparent border at the top.
+            if (state.texture == kIntroHorizonTexture)
+                state.clamp |= 2u;
             state.order = layer; // surfaceLayer above (pure)
             state.opacity = opacity;
             const bool noMips = g_palNativeCompare || !native_renderer::tuning().mipmaps;
@@ -5276,6 +5443,9 @@ namespace sotc_native
                 state.writeDepth = true;
             if (!bossMask && !state.debugColour && state.texture)
                 surfaceAlphaTest(header, surface, state);
+            float portalClip[16];
+            if (!posed && portalBackdropProjection(id, clip, portalClip))
+                transform = portalClip;
             const bool traceDraw = trace && state.background;
             const auto *counters = traceDraw ? &native_renderer::frameCounters() : nullptr;
             const uint32_t before = counters ? counters->draws : 0u, held = counters ? counters->heldDraws : 0u;
@@ -5298,12 +5468,17 @@ namespace sotc_native
                 logPalWaterDraw(layer);
             ++g_frameDraws;
             ++g_modelDraws;
-            if (twoTextures)
+            if (twoTextures || (specularTexture && !state.debugColour && !bossMask))
             {
-                // The microcode draws the batch again with the second texture
-                // and coordinates, blended by ALPHA_2 (context 2).
+                // Context 2 blends the second texture using ALPHA_2.
                 native_renderer::DrawState second = state;
-                second.texture = surfaceTexture(header, surface, 0x3Cu);
+                second.texture = specularTexture ? specularTexture : surfaceTexture(header, surface, 0x3Cu);
+                if (specularTexture)
+                {
+                    second.lit = false;
+                    // The global VU specular strength is baked into RGBAQ.a.
+                    second.opacity = 1.0f;
+                }
                 // Context 2 has its own NTO2 TEST and keeps the surface mask.
                 second.noDepthWrite = surfaceDepthMask;
                 second.framebufferOnlyAlphaFail = false;
