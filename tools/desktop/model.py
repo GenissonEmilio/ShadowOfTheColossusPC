@@ -551,7 +551,8 @@ class Library:
             print(f"[launcher] textureModsEligible={int(texture_supported)} "
                   f"texturePackConfigured={int(texture_selection[0] is not None)} "
                   f"texturePackSearchEnabled={int(bool(texture_environment['SOTC_TEXTURE_MOD_DIR']))} "
-                  f"textureExportEnabled={int(bool(texture_environment['SOTC_TEXTURE_EXPORT_DIR']))}",
+                  f"textureExportEnabled={int(bool(texture_environment['SOTC_TEXTURE_EXPORT_DIR']))} "
+                  f"textureMapEnabled={int(bool(texture_environment['SOTC_TEXTURE_MOD_MAP']))}",
                   file=output, flush=True)
             if gpu_status:
                 print(f"[gpu] {gpu_status}", file=output, flush=True)

@@ -315,23 +315,46 @@ settings. ReShade `.fx` and RetroArch `.slangp` presets lack direct compatibilit
 
 ## Texture mods
 
-On desktop with the USA edition (SCUS-97472), open **Textures** and choose the
-folder containing your native PNG or DDS replacements. Extract archives first.
-Each image must use the 16-digit hexadecimal texture ID exported by the port.
-PCSX2 packs use a different set of IDs and require
-[texture mapping](https://github.com/GenissonEmilio/ShadowOfTheColossusPC/issues/41).
-The selection takes effect on the next launch. **Disable pack** restores the
-original textures and keeps the mod’s files.
+Open **Textures → Select folder…** in the desktop launcher with the USA edition
+(SCUS-97472). The native renderer supports packs on Linux and Windows with OpenGL
+or Vulkan. PAL, Android, and the GS compatibility renderer use the original
+textures. Changes take effect at the next launch. **Disable pack** keeps the pack
+files and restores the original textures.
 
-To create a pack, enable **Export textures during gameplay**, visit the areas
-you want to modify, and select **Open export folder**. Each supported native
-texture is exported as a PNG with a 16-digit hexadecimal filename. Keep the
-ID and aspect ratio when editing. The port accepts files up to 64 MiB and
-4096 px in either dimension. DDS files must be 2D BC1 (DXT1), BC2 (DXT3),
-BC3 (DXT5), or BC7 (DX10). The port keeps mip levels supplied in DDS and generates missing
-levels when mipmapping is enabled. For the same ID it tries PNG first, then
-DDS, and uses the original texture if neither replacement loads. Each session
-can export up to 512 MiB of new PNGs.
+- **Native packs** use PNG and DDS files named with the port’s 16-digit texture
+  IDs. To create a pack, enable **Export textures during gameplay**, visit the
+  relevant areas, and choose **Open export folder**. Keep the filename and aspect
+  ratio when editing the image. Each session exports up to 512 MiB of PNGs.
+- **PCSX2 packs** can use the usual `SCUS-97472/replacements` layout, including
+  nested folders. Extract the archive first. In PCSX2, disable texture replacements
+  and dump the original textures from the USA disc. Enable texture export in the
+  port and visit the same areas in both builds. Select the extracted pack and,
+  when asked, choose the PCSX2 `dumps` directory. The importer compares dimensions
+  and exact RGBA pixels after converting GS alpha to the port’s export range. It
+  counts mapped, unmatched, ambiguous and skipped textures. Visit more areas and
+  select the pack again to expand coverage. Ambiguous matches, cropped regions
+  without an exact full-image match and standalone mip files are skipped.
+- **Other packs** can provide a `texture-map.json` in the selected folder with
+  verified native IDs and paths relative to the pack. Each ID can name one PNG or
+  DDS, or an array containing both. Keep PNG and DDS files from this format in
+  standard image alpha range.
+
+```json
+{
+  "version": 1,
+  "serial": "SCUS-97472",
+  "textures": {
+    "0400123456789abc": "Environment/Stone.dds"
+  }
+}
+```
+
+The launcher caches the imported mapping locally and keeps the images in their
+original pack folder. Images must retain the aspect ratio and fit within 4096 px
+per dimension and 64 MiB per file. DDS support covers 2D BC1 (DXT1), BC2 (DXT3),
+BC3 (DXT5) and BC7 (DX10), including supplied mip levels. The renderer generates
+missing mip levels when enabled. For the same ID it tries PNG first, then DDS,
+and uses the original texture if neither replacement loads.
 
 ## Controls
 

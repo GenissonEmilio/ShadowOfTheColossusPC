@@ -147,6 +147,62 @@ int main(int argc, char **argv)
     write(ddsOnlyPath, bc3);
     assert(!mods::loadDds(ddsOnlyPath, 5, 3, false, texture));
 
+    const auto mappedFolder = mods::fs::absolute(folder / "pack");
+    assert(mods::fs::create_directory(mappedFolder));
+    const mods::fs::path pngRelative(u8"Textura edição.PNG");
+    const mods::fs::path ddsRelative("replacement.DdS");
+    assert(mods::fs::copy_file(path, mappedFolder / pngRelative));
+    assert(mods::fs::copy_file(ddsPath, mappedFolder / ddsRelative));
+    const auto mapPath = mods::fs::absolute(folder / "pcsx2.map");
+    const auto writeMap = [&mapPath](std::u8string_view text) {
+        std::ofstream stream(mapPath, std::ios::binary | std::ios::trunc);
+        stream.write(reinterpret_cast<const char *>(text.data()), text.size());
+        stream.close();
+        assert(stream);
+    };
+    writeMap(u8"SOTC_TEXTURE_MAP_V1\n0400123456789abc\tTextura edição.PNG\n0400123456789ABC\treplacement.DdS\n");
+    const auto map = mods::readReplacementMap(mapPath);
+    assert(map && map->size() == 1 && map->count(id) && !map->count(ddsOnlyId));
+    assert(map->at(id).png == pngRelative && map->at(id).dds == ddsRelative);
+    assert(mods::load(mods::mappedImage(mappedFolder, map->at(id).png), 2, 2, false, texture));
+    assert(mods::loadDds(mods::mappedImage(mappedFolder, map->at(id).dds), 2, 2, true, texture));
+    assert(mods::load(mods::mappedImage(mappedFolder, map->at(id).png), 2, 2, false, texture, true));
+    assert(hasColor(texture, 0, {240, 0, 0, 255}));
+    assert(hasColor(texture, 2, {240, 0, 0, 128}));
+    assert(mods::loadDds(mods::mappedImage(mappedFolder, map->at(id).dds), 2, 2, true, texture, true));
+    assert(hasColor(texture, 0, {0, 0, 0, 255}));
+    assert(hasColor(texture, 3, {0, 0, 0, 0}));
+    assert(hasColor(texture, 16, {0, 255, 0, 255}));
+
+    std::array<uint8_t, 3> opaquePixel{16, 32, 64};
+    Image opaqueImage{opaquePixel.data(), 1, 1, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8};
+    int opaqueSize = 0;
+    std::unique_ptr<unsigned char, decltype(&MemFree)> opaqueEncoded(
+        ExportImageToMemory(opaqueImage, ".png", &opaqueSize), MemFree);
+    assert(opaqueEncoded && opaqueSize > 25 && opaqueEncoded.get()[25] == 2);
+    const auto opaquePath = mappedFolder / "opaque.png";
+    write(opaquePath, std::vector<uint8_t>(opaqueEncoded.get(), opaqueEncoded.get() + opaqueSize));
+    assert(mods::load(opaquePath, 1, 1, false, texture, true));
+    assert(hasColor(texture, 0, {16, 32, 64, 128}));
+    assert(mods::mappedImage(mappedFolder, "missing.png").empty());
+
+    for (const auto invalid : {u8"../outside.png", u8"nested/../outside.png", u8"nested//path.png",
+                               u8"/absolute.png", u8"C:\\absolute.png", u8"file.png:stream", u8"bad\xff.png"})
+    {
+        std::u8string row = u8"SOTC_TEXTURE_MAP_V1\n0400123456789abc\t";
+        row += invalid;
+        writeMap(row);
+        assert(!mods::readReplacementMap(mapPath));
+    }
+    writeMap(u8"SOTC_TEXTURE_MAP_V1\n0400123456789abc\tone.png\n0400123456789abc\ttwo.PNG\n");
+    assert(!mods::readReplacementMap(mapPath));
+    writeMap(u8"SOTC_TEXTURE_MAP_V2\n0400123456789abc\tone.png\n");
+    assert(!mods::readReplacementMap(mapPath));
+    std::error_code linkError;
+    mods::fs::create_symlink(mods::fs::absolute(path), mappedFolder / "outside.png", linkError);
+    if (!linkError)
+        assert(mods::mappedImage(mappedFolder, "outside.png").empty());
+
     // One synthetic block per BC7 mode, in order. Pillow 13.0.0's DDS
     // decoder produced these RGBA hashes after conversion to PS2 alpha.
     constexpr std::array<std::array<uint8_t, 16>, 8> bc7Blocks{{

@@ -4,18 +4,22 @@
 #include "sotc_texture_dds.h"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -130,7 +134,7 @@ namespace sotc_texture_mods
     }
 
     inline bool load(const fs::path &path, uint32_t originalWidth, uint32_t originalHeight,
-                     bool mipmaps, Texture &result)
+                     bool mipmaps, Texture &result, bool gsAlpha = false)
     {
         try
         {
@@ -163,7 +167,11 @@ namespace sotc_texture_mods
                 return false;
             const auto *pixels = static_cast<const uint8_t *>(image.data);
             Texture decoded{width, height, 1, {pixels, pixels + size_t(width) * height * 4u}};
-            normalizeAlpha(decoded);
+            if (!gsAlpha)
+                normalizeAlpha(decoded);
+            else if (encoded[25] == 2) // PNG truecolor without an alpha channel
+                for (size_t i = 3; i < decoded.pixels.size(); i += 4u)
+                    decoded.pixels[i] = 0x80u;
             if (mipmaps)
                 appendMips(decoded);
             result = std::move(decoded);
@@ -176,7 +184,7 @@ namespace sotc_texture_mods
     }
 
     inline bool loadDds(const fs::path &path, uint32_t originalWidth, uint32_t originalHeight,
-                        bool mipmaps, Texture &result)
+                        bool mipmaps, Texture &result, bool gsAlpha = false)
     {
         try
         {
@@ -211,7 +219,8 @@ namespace sotc_texture_mods
                 width = std::max(1u, width / 2u);
                 height = std::max(1u, height / 2u);
             }
-            normalizeAlpha(decoded);
+            if (!gsAlpha)
+                normalizeAlpha(decoded);
             if (mipmaps)
                 appendMips(decoded);
             result = std::move(decoded);
@@ -223,12 +232,161 @@ namespace sotc_texture_mods
         }
     }
 
+    struct ReplacementPaths
+    {
+        fs::path png;
+        fs::path dds;
+    };
+
+    using ReplacementMap = std::unordered_map<uint64_t, ReplacementPaths>;
+
+    inline bool validUtf8(std::string_view text)
+    {
+        for (size_t i = 0; i < text.size();)
+        {
+            const uint8_t first = static_cast<uint8_t>(text[i++]);
+            if (first < 0x80u)
+                continue;
+            if (first < 0xc2u || first > 0xf4u)
+                return false;
+            const size_t continuation = first < 0xe0u ? 1u : (first < 0xf0u ? 2u : 3u);
+            if (continuation > text.size() - i)
+                return false;
+            const auto second = static_cast<uint8_t>(text[i]);
+            if ((first == 0xe0u && second < 0xa0u) || (first == 0xedu && second >= 0xa0u) ||
+                (first == 0xf0u && second < 0x90u) || (first == 0xf4u && second >= 0x90u))
+                return false;
+            for (size_t end = i + continuation; i < end; ++i)
+                if ((static_cast<uint8_t>(text[i]) & 0xc0u) != 0x80u)
+                    return false;
+        }
+        return true;
+    }
+
+    inline bool validRelativePath(std::string_view path)
+    {
+        if (!validUtf8(path) || std::any_of(path.begin(), path.end(), [](unsigned char c) {
+                return c < 32u || c == 127u || std::string_view(R"(:\<>|?*")").find(c) != std::string_view::npos;
+            }))
+            return false;
+        while (true)
+        {
+            const size_t slash = path.find('/');
+            const auto component = path.substr(0, slash);
+            if (component.empty() || component.back() == '.' || component.back() == ' ')
+                return false;
+            if (slash == std::string_view::npos)
+                return true;
+            path.remove_prefix(slash + 1);
+        }
+    }
+
+    inline std::optional<ReplacementMap> readReplacementMap(const fs::path &path)
+    {
+        constexpr uintmax_t maxMapBytes = 8u * 1024u * 1024u;
+        constexpr size_t maxRows = 50000;
+        constexpr std::string_view header = "SOTC_TEXTURE_MAP_V1";
+
+        try
+        {
+            std::error_code ec;
+            if (!path.is_absolute() || !fs::is_regular_file(path, ec))
+                return std::nullopt;
+            const auto bytes = fs::file_size(path, ec);
+            if (ec || bytes < header.size() || bytes > maxMapBytes)
+                return std::nullopt;
+            std::ifstream stream(path, std::ios::binary);
+            std::string contents(static_cast<size_t>(bytes), '\0');
+            if (!stream.read(contents.data(), contents.size()) || stream.peek() != std::char_traits<char>::eof())
+                return std::nullopt;
+            std::string_view remaining(contents);
+            if (remaining.substr(0, remaining.find('\n')) != header)
+                return std::nullopt;
+            remaining.remove_prefix(std::min(header.size() + 1, remaining.size()));
+
+            ReplacementMap entries;
+            for (size_t row = 0; !remaining.empty(); ++row)
+            {
+                const auto line = remaining.substr(0, remaining.find('\n'));
+                if (row >= maxRows || line.size() < 22 || line[16] != '\t')
+                    return std::nullopt;
+                remaining.remove_prefix(std::min(line.size() + 1, remaining.size()));
+
+                uint64_t key = 0;
+                const auto end = line.data() + 16;
+                const auto parsed = std::from_chars(line.data(), end, key, 16);
+                if (parsed.ec != std::errc{} || parsed.ptr != end || !key)
+                    return std::nullopt;
+                const auto relative = line.substr(17);
+                if (!validRelativePath(relative))
+                    return std::nullopt;
+                std::string extension(relative.substr(relative.size() - 4));
+                std::transform(extension.begin(), extension.end(), extension.begin(), [](char c) {
+                    return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
+                });
+                if (extension != ".png" && extension != ".dds")
+                    return std::nullopt;
+
+                auto &paths = entries[key];
+                auto &target = extension == ".png" ? paths.png : paths.dds;
+                if (!target.empty())
+                    return std::nullopt;
+                target = fs::path(std::u8string(relative.begin(), relative.end()));
+            }
+            return entries;
+        }
+        catch (const std::exception &)
+        {
+            return std::nullopt;
+        }
+    }
+
+    inline fs::path mappedImage(const fs::path &root, const fs::path &relative)
+    {
+        if (relative.empty())
+            return {};
+        std::error_code ec;
+        const fs::path canonicalRoot = fs::canonical(root, ec);
+        if (ec)
+            return {};
+        const fs::path file = fs::canonical(canonicalRoot / relative, ec);
+        if (ec)
+            return {};
+        const auto [rootEnd, filePart] = std::mismatch(canonicalRoot.begin(), canonicalRoot.end(), file.begin(), file.end());
+        return rootEnd == canonicalRoot.end() && filePart != file.end() ? file : fs::path{};
+    }
+
     inline bool loadReplacement(const fs::path &folder, uint64_t key, uint32_t width,
                                 uint32_t height, bool mipmaps, Texture &result)
     {
-        const bool png = load(texturePath(folder, key), width, height, mipmaps, result);
-        if (!png && !loadDds(texturePath(folder, key, "dds"), width, height, mipmaps, result))
+        if (folder.empty())
             return false;
+        static const auto mapPath = directory("SOTC_TEXTURE_MOD_MAP");
+        bool png;
+        if (mapPath.empty())
+        {
+            png = load(texturePath(folder, key), width, height, mipmaps, result);
+            if (!png && !loadDds(texturePath(folder, key, "dds"), width, height, mipmaps, result))
+                return false;
+        }
+        else
+        {
+            static const auto map = readReplacementMap(mapPath);
+            if (!map)
+                return false;
+            const auto match = map->find(key);
+            if (match == map->end())
+                return false;
+            static const bool gsAlpha = directory("SOTC_TEXTURE_MOD_ALPHA") == "gs";
+            const auto pngPath = mappedImage(folder, match->second.png);
+            png = !pngPath.empty() && load(pngPath, width, height, mipmaps, result, gsAlpha);
+            if (!png)
+            {
+                const auto ddsPath = mappedImage(folder, match->second.dds);
+                if (ddsPath.empty() || !loadDds(ddsPath, width, height, mipmaps, result, gsAlpha))
+                    return false;
+            }
+        }
         static std::once_flag pngDecoded, ddsDecoded;
         std::call_once(png ? pngDecoded : ddsDecoded, [key, png] {
             std::fprintf(stderr, "[sotc:textures] decoded replacement %016llx.%s\n",
