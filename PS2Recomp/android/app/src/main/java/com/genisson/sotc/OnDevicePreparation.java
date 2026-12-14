@@ -22,10 +22,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorCompletionService;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
 import java.util.zip.ZipInputStream;
@@ -399,6 +395,7 @@ final class OnDevicePreparation {
         int compilePercent = staticModules ? 92 : 18;
         progress.accept(firstPercent + compilePercent * hits / batchCount);
         int workers = 0;
+        int workerLimit = 0;
         if (hits < batchCount) {
             List<String> sharedFlags = compilerFlags();
             List<String> stageFlags = new ArrayList<>(sharedFlags);
@@ -420,54 +417,52 @@ final class OnDevicePreparation {
                 sharedPch = precompile(stage.getParent().resolve("guest-prefix"), SHARED_PREFIX, sharedFlags, sharedKey);
             }
             prefixAt = System.nanoTime();
-            workers = compilerWorkers();
+            ActivityManager manager = context.getSystemService(ActivityManager.class);
+            ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+            if (manager != null) manager.getMemoryInfo(memory);
+            workerLimit = PreparationWorkers.compilerLimit(
+                    Runtime.getRuntime().availableProcessors(), memory.totalMem);
             Log.i("SOTC", "Preparation " + STAGES[index] + " compiler: optimization=" + COMPILER_OPTIMIZATION
-                    + ", workers=" + workers + ", pending=" + (batchCount - hits)
+                    + ", worker_limit=" + workerLimit + ", pending=" + (batchCount - hits)
                     + ", isolated=" + isolatedBatches + ", source_bytes=" + freshBytes);
-            ExecutorService pool = Executors.newFixedThreadPool(workers);
-            Semaphore compilerSlots = new Semaphore(workers, true);
-            var completed = new ExecutorCompletionService<Void>(pool);
+            List<PreparationWorkers.Batch> pending = new ArrayList<>(batchCount - hits);
+            for (int position : StageObjectCache.compilationOrder(batches)) {
+                if (!missing[position]) continue;
+                StageObjectCache.Batch batch = batches.get(position);
+                String name = String.format(Locale.ROOT, "batch-%05d", position);
+                Path object = objects.get(position);
+                Path pch = batch.reusable() ? sharedPch : fullPch;
+                List<String> flags = batch.reusable() ? sharedFlags : stageFlags;
+                // Registration and unusually large functions can consume all
+                // available compiler memory. Run each in isolation.
+                boolean isolate = batch.bytes() > BATCH_BYTES;
+                pending.add(new PreparationWorkers.Batch(isolate, () -> {
+                    long batchStarted = System.nanoTime();
+                    compileBatch(directory, name, object, batch, pch, flags, generated);
+                    if (isolate) {
+                        Log.i("SOTC", "Preparation " + STAGES[index] + " " + name + ": source_bytes="
+                                + batch.bytes() + ", elapsed_ms=" + millisBetween(batchStarted, System.nanoTime()));
+                    }
+                    return null;
+                }));
+            }
+            int reused = hits;
+            int limit = workerLimit;
             try {
-                for (int position : StageObjectCache.compilationOrder(batches)) {
-                    if (!missing[position]) continue;
-                    StageObjectCache.Batch batch = batches.get(position);
-                    String name = String.format(Locale.ROOT, "batch-%05d", position);
-                    Path object = objects.get(position);
-                    Path pch = batch.reusable() ? sharedPch : fullPch;
-                    List<String> flags = batch.reusable() ? sharedFlags : stageFlags;
-                    // Registration and unusually large functions can consume all
-                    // available compiler memory. Run each in isolation.
-                    boolean isolate = batch.bytes() > BATCH_BYTES;
-                    int slots = isolate ? workers : 1;
-                    completed.submit(() -> {
-                        compilerSlots.acquire(slots);
-                        try {
-                            long batchStarted = System.nanoTime();
-                            compileBatch(directory, name, object, batch, pch, flags, generated);
-                            if (isolate) {
-                                Log.i("SOTC", "Preparation " + STAGES[index] + " " + name + ": source_bytes="
-                                        + batch.bytes() + ", elapsed_ms=" + millisBetween(batchStarted, System.nanoTime()));
-                            }
-                            return null;
-                        } finally {
-                            compilerSlots.release(slots);
-                        }
-                    });
-                }
-                for (int count = hits + 1; count <= batchCount; ++count) {
-                    completed.take().get();
-                    progress.accept(firstPercent + compilePercent * count / batchCount);
-                }
+                workers = PreparationWorkers.compile(pending, limit, () -> {
+                    if (manager == null) return 1;
+                    manager.getMemoryInfo(memory);
+                    return PreparationWorkers.memoryAdmission(limit, memory.availMem, memory.threshold, memory.lowMemory);
+                }, count -> progress.accept(firstPercent + compilePercent * (reused + count) / batchCount));
             } catch (ExecutionException error) {
                 Throwable reason = error.getCause();
                 if (reason instanceof IOException ioException) throw ioException;
                 throw new IOException("Compiler worker failed", reason);
-            } finally {
-                PreparationWorkers.stop(pool);
             }
         }
         writeText(stage.resolve("compile.log"), "Batches: " + batchCount + ", compiled: " + (batchCount - hits)
-                + ", reused: " + hits + ", workers: " + workers + ", optimization: " + COMPILER_OPTIMIZATION + "\n"
+                + ", reused: " + hits + ", workers: " + workers + ", worker_limit: " + workerLimit
+                + ", optimization: " + COMPILER_OPTIMIZATION + "\n"
                 + "plan_ms=" + millisBetween(started, plannedAt) + ", cache_check_ms="
                 + millisBetween(plannedAt, verifiedAt) + ", pch_ms=" + millisBetween(verifiedAt, prefixAt)
                 + ", workers_ms=" + (workers > 0 ? millisBetween(prefixAt, System.nanoTime()) : 0)
@@ -509,17 +504,6 @@ final class OnDevicePreparation {
             }
         }
         return pch;
-    }
-
-    private int compilerWorkers() {
-        ActivityManager manager = context.getSystemService(ActivityManager.class);
-        int cores = Runtime.getRuntime().availableProcessors();
-        if (manager == null || cores < 2) return 1;
-        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
-        manager.getMemoryInfo(memory);
-        long gibibyte = 1024L * 1024 * 1024;
-        if (memory.lowMemory || memory.availMem < gibibyte) return 1;
-        return cores >= 6 && memory.totalMem >= 6 * gibibyte && memory.availMem >= 2 * gibibyte ? 4 : 2;
     }
 
     private void compileBatch(Path directory, String name, Path object, StageObjectCache.Batch batch,

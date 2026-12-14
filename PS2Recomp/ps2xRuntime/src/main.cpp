@@ -236,15 +236,26 @@ namespace
                 if (!line.empty() && line.back() == '\r')
                     line.pop_back();
                 const auto split = line.find('=');
-                if (split == std::string::npos || line.size() != split + 2 ||
-                    (line.back() != '0' && line.back() != '1'))
+                if (split == std::string::npos)
                     continue;
                 const std::string name = line.substr(0, split);
+                const std::string value = line.substr(split + 1);
+                if (name == "SOTC_GL_CACHE_MB" || name == "SOTC_GL_UPLOAD_FLUSH_MB")
+                {
+                    // The backend checks range and conversion. Only accept a
+                    // decimal byte-budget override from the private file.
+                    if (!value.empty() && value.find_first_not_of("0123456789.") == std::string::npos)
+                        setenv(name.c_str(), value.c_str(), 0);
+                    continue;
+                }
+                if (value != "0" && value != "1")
+                    continue;
                 if (name == "SOTC_RENDER_THREAD" || name == "SOTC_REUSE_NATIVE_FRAME" ||
                     name == "SOTC_ANDROID_FRAME_STATS" || name == "SOTC_GL_ALPHA_PHASE_PAIR" ||
                     name == "SOTC_ANDROID_VULKAN_READBACK" || name == "SOTC_ANDROID_VULKAN_COMPARE" ||
-                    name == "SOTC_ANDROID_VULKAN_DIRECT")
-                    setenv(name.c_str(), line.c_str() + split + 1, 0);
+                    name == "SOTC_ANDROID_VULKAN_DIRECT" ||
+                    (name == "SOTC_GL_MEM_LOG" && value == "1"))
+                    setenv(name.c_str(), value.c_str(), 0);
             }
 #if defined(PS2X_HAVE_VULKAN)
             std::ifstream input(directory / "benchmark-input.txt", std::ios::binary);

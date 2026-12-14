@@ -3589,6 +3589,7 @@ void PS2Runtime::run()
         }
         if (paused || eglGetCurrentContext() == EGL_NO_CONTEXT)
         {
+            ps2x::android::setSharedGlesFrameVisible(false);
             androidFrameWindowActive = false;
             PollInputEvents();
             if (WindowShouldClose())
@@ -4437,6 +4438,9 @@ void PS2Runtime::run()
 #endif
             drawHostFrame(shownTex, presentWidth, presentHeight);
 #endif
+#if defined(__ANDROID__)
+        ps2x::android::setSharedGlesFrameVisible(nativeOnScreen && sharedNative.texture != 0);
+#endif
 #ifdef PS2X_DESKTOP_VIDEO
         // Count the picture submitted by EndDrawing. A held picture can be
         // swapped several times while the window and overlay keep updating.
@@ -4482,7 +4486,7 @@ void PS2Runtime::run()
                              "uploads %llu shared %llu reused %llu | "
                              "render %.2f ms readback %.2f ms handoff %.2f ms | "
                              "realFps=%.1f generatedFps=%.1f repeatedFps=%.1f "
-                             "realGapSamples=%zu realGapP95Ms=%.2f realGapP99Ms=%.2f vblankStart=%llu vblank=%llu\n",
+                             "realGapSamples=%zu realGapP95Ms=%.2f realGapP99Ms=%.2f vblankStart=%llu vblank=%llu readbacks=%llu\n",
                              window, native_renderer::tuning().renderThread, reuseNativeFrame,
                              (real + generated + repeated) / window, published / window,
                              static_cast<unsigned long long>(androidUploads), static_cast<unsigned long long>(androidSharedFrames),
@@ -4494,7 +4498,8 @@ void PS2Runtime::run()
                              androidRealFrameGaps.size(), frameGapPercentileMs(androidRealFrameGaps, 95),
                              frameGapPercentileMs(androidRealFrameGaps, 99),
                              static_cast<unsigned long long>(androidFrameWindowVBlank),
-                             static_cast<unsigned long long>(currentVBlank));
+                             static_cast<unsigned long long>(currentVBlank),
+                             static_cast<unsigned long long>(stats.readbacks - lastAndroidFrameStats.readbacks));
                 androidFrameWindowStart = now;
                 androidFrameWindowVBlank = currentVBlank;
                 androidUploads = androidSharedFrames = androidReusedFrames = 0;
@@ -4593,6 +4598,9 @@ void PS2Runtime::run()
 #if defined(__vita__) && defined(PS2X_VITA_SDL2_SHIM)
     GSHwBackend::setPresentHook(nullptr); // drawHostFrame goes out of scope
     native_renderer::setPresentHook(nullptr);
+#endif
+#if defined(__ANDROID__)
+    ps2x::android::setSharedGlesFrameVisible(false);
 #endif
     requestStop();
 #if defined(PS2X_DESKTOP_VIDEO) && defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)

@@ -1,10 +1,11 @@
-// ROM-free regression for the Android native renderer. Link native_renderer.cpp
-// and native_renderer_gl.cpp with their usual includes, -lEGL -lGLESv3 and
-// -Wl,--wrap=glDrawArrays to inspect the real worker's draw submissions.
+// ROM-free regression for the Android renderer and GS captures. The Android
+// workflow builds it with the GLES and GS backends and --wrap=glDrawArrays.
 // Run via adb shell, with optional argument "cpu" to use the unshared path.
+#include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/native_renderer.h"
 #include "runtime/native_tuning.h"
 #include "runtime/ps2_android_runtime.h"
+#include "native/native_backend.h"
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -19,8 +20,16 @@
 #include <string_view>
 #include <vector>
 
-// The production hook publishes hardware capability to the Android UI.
+namespace
+{
+bool sharedGlesVisible = false;
+bool mpegActive = false;
+}
+
+// Drive the Android host and movie signals without launching the activity.
 void ps2x::android::setMaxAnisotropy(float) {}
+bool ps2x::android::sharedGlesFrameVisible() { return sharedGlesVisible; }
+namespace ps2_stubs { bool mpegPlaybackActive() { return mpegActive; } }
 
 namespace
 {
@@ -293,6 +302,56 @@ void checkPresentation(bool shared)
     compareToDiagnostic(sampled, kSide, diagnostic);
 }
 
+void checkGsCapture(bool shared)
+{
+    GSCpuBackend gs;
+    GSPresentationRequest request{};
+    request.pmode = 1; // CRT1 enabled.
+    request.dispfb1 = 1ull << 9; // One 64-pixel-wide GS framebuffer block.
+    request.display1 = ((kSide - 1ull) << 32) | ((kSide - 1ull) << 44);
+    request.skipIfUnchanged = true;
+    native_renderer::setShown(true);
+
+    bands(kSide, upper, lower);
+    const auto readbacks = [] { return native_renderer::detail::androidFrameStats().readbacks; };
+    const auto startupReads = readbacks();
+    const auto startup = gs.Present(request);
+    require(startup.width == kSide && startup.height == kSide, "GS captures a frame before the window handoff");
+    require(readbacks() == startupReads + shared, "only shared frames need a deferred readback");
+
+    uint64_t revision = 0;
+    std::vector<uint8_t> pixels;
+    PresentationFrame frame;
+    require(native_renderer::readPresentationFrame(frame, pixels, revision) == FrameRead::Updated &&
+                bool(frame.texture) == shared, "the window acquires the startup frame");
+    sharedGlesVisible = true;
+
+    bands(kSide, lower, upper);
+    const auto presentReads = readbacks();
+    require(static_cast<bool>(gs.Present(request)) == !shared, "only a ready shared frame skips the VBlank GS capture");
+    require(readbacks() == presentReads, "the VBlank request triggers no extra readback");
+
+    request.skipIfUnchanged = false;
+    const auto explicitFrame = gs.Present(request);
+    require(explicitFrame.width == kSide && explicitFrame.height == kSide, "explicit requests still capture the frame");
+    pixelIs(explicitFrame.pixels, kSide, kSide / 2, 0, {32, 104, 192, 255}, "explicit GS capture has the latest picture");
+    require(readbacks() == presentReads + shared, "the first explicit shared capture is counted");
+    require(static_cast<bool>(gs.Present(request)) && readbacks() == presentReads + shared,
+            "a second explicit capture reuses the pixels for the same publication");
+    request.skipIfUnchanged = true;
+
+    mpegActive = true;
+    bands(kSide, upper, lower);
+    require(static_cast<bool>(gs.Present(request)), "movie playback keeps VBlank captures");
+    mpegActive = false;
+
+    sharedGlesVisible = false;
+    bands(kSide, lower, upper);
+    require(static_cast<bool>(gs.Present(request)), "VBlank captures resume when the window stops presenting shared frames");
+    native_renderer::releasePresentationFrame(frame.texture);
+    native_renderer::setShown(false);
+}
+
 bool alphaBatchingEnabled()
 {
     const char *value = std::getenv("SOTC_GL_ALPHA_BATCH");
@@ -457,6 +516,61 @@ void checkMixedVertexAlphaDepth()
     pixelIs(grouped, kSide, 28, 40, {200, 0, 0, 255}, "the second uniform triangle writes depth");
     pixelIs(grouped, kSide, 48, 40, {0, 0, 220, 255}, "the final low-alpha triangle leaves depth available");
 }
+
+void checkEffectTargets()
+{
+    const auto rectangle = [](float left, float bottom, float right, float top, float depth, Pixel color, const DrawState &state) {
+        const Vertex mesh[] = {
+            vertex(left, bottom, depth, color), vertex(right, bottom, depth, color), vertex(right, top, depth, color),
+            vertex(left, bottom, depth, color), vertex(right, top, depth, color), vertex(left, top, depth, color),
+        };
+        emit(mesh, std::size(mesh), state);
+    };
+    constexpr Pixel blue{0, 0, 160, 128}, red{200, 0, 0, 128}, green{0, 180, 0, 128};
+    DrawState backdrop, receiver, shadow, glowing;
+    backdrop.blend = receiver.blend = glowing.blend = native_renderer::Blend::Opaque;
+    backdrop.background = true;
+    backdrop.order = 1;
+    receiver.order = 2;
+    receiver.writeDepth = true;
+    shadow.order = 7;
+    shadow.shadowVolume = true;
+    glowing.order = 8;
+
+    const auto render = [&](uint32_t side, bool effects) {
+        native_renderer::beginFrame();
+        native_renderer::Fog fog;
+        fog.enabled = effects;
+        native_renderer::setFog(fog);
+        native_renderer::GlowComposite glow;
+        glow.enabled = effects;
+        glow.rounds = 3;
+        glow.amountA = 1.0f;
+        native_renderer::setGlowComposite(glow);
+        if (effects)
+            rectangle(-1, -1, 1, 1, 0.5f, blue, backdrop);
+        rectangle(0, -1, 1, 1, 2, red, receiver);
+        if (effects)
+        {
+            rectangle(0.5f, -1, 1, 1, 1, red, shadow);
+            rectangle(-1, 0, 1, 1, 3, green, glowing);
+        }
+        finish(side);
+        const auto pixels = diagnosticFrame(side);
+        pixelIs(pixels, side, side / 8, 3 * side / 4, effects ? Pixel{0, 0, 160, 255} : Pixel{0, 0, 0, 255},
+                "background copy survives later use of the full-size scratch");
+        pixelIs(pixels, side, side / 8, side / 4, effects ? Pixel{0, 180, 0, 255} : Pixel{0, 0, 0, 255},
+                "glow clears its scratch and keeps scene depth available");
+        pixelIs(pixels, side, 5 * side / 8, side / 4, {200, 0, 0, 255},
+                "the receiver occludes the glow and regular geometry ignores backdrop depth");
+        pixelIs(pixels, side, 7 * side / 8, side / 4, effects ? Pixel{100, 0, 0, 255} : Pixel{200, 0, 0, 255},
+                "the mask borrows the scene stencil and remains visible after glow");
+    };
+    render(kSide, true);
+    render(kSide, false);
+    render(kSide + 16, true);
+    render(kSide, true);
+}
 }
 
 extern "C" void __real_glDrawArrays(GLenum mode, GLint first, GLsizei count);
@@ -474,6 +588,7 @@ int main(int argc, char **argv)
 {
     const bool shared = argc == 1;
     require(shared || (argc == 2 && std::string_view(argv[1]) == "cpu"), "usage: shared_renderer_gles [cpu]");
+    setenv("SOTC_ANDROID_FRAME_STATS", "1", 1);
     EGLFixture egl(shared);
     native_renderer::updateTuning([](native_renderer::Tuning &tuning) {
         tuning.renderThread = true;
@@ -483,9 +598,11 @@ int main(int argc, char **argv)
         tuning.textureFilter = 1;
     });
     checkPresentation(shared);
+    checkGsCapture(shared);
     checkAlphaDepth(false);
     checkAlphaDepth(true);
     checkPairedAlphaDepth();
     checkMixedVertexAlphaDepth();
+    checkEffectTargets();
     std::printf("PASS: native Android GLES renderer, %s presentation and alpha/depth ordering\n", shared ? "shared" : "CPU");
 }

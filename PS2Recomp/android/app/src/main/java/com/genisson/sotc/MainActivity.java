@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.AssetFileDescriptor;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.net.Uri;
@@ -17,9 +18,10 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.util.UUID;
 import java.util.concurrent.FutureTask;
@@ -34,6 +36,7 @@ import java.util.regex.Pattern;
 public final class MainActivity extends Activity {
     private static final int IMPORT_DISC = 100;
     private static final int IMPORT_PLAYER = 101;
+    private static final long IMPORT_RESERVE_BYTES = 512L * 1024 * 1024;
     private static final int RECOMP_CHANNEL_MAX_LENGTH = "tcp:65535:".length() + 32;
     private static final Pattern RECOMP_CHANNEL = Pattern.compile("tcp:([1-9][0-9]{0,4}):[0-9a-f]{32}");
     private static final String BOOT_SHA256 = BuildConfig.PORTABLE ? PlayerPackage.BOOT_SHA256 : BuildConfig.BOOT_SHA256;
@@ -432,46 +435,24 @@ public final class MainActivity extends Activity {
         try {
             if (gameRunning()) throw new DiskFailure(R.string.launcher_disc_running);
             recoverOnVerify = !recoverInterruptedImports(activePath);
-            byte[] block = new byte[256 * 1024];
-            long copied = 0;
-            long lastProgress = 0;
-            long available = new StatFs(getFilesDir().getAbsolutePath()).getAvailableBytes();
-            long maximum = Math.min(8L * 1024 * 1024 * 1024, Math.max(0, (available - 512L * 1024 * 1024) / 2));
-            try (InputStream input = getContentResolver().openInputStream(uri);
-                 OutputStream output = Files.newOutputStream(temporary.toPath())) {
-                if (input == null) throw new DiskFailure(R.string.launcher_disc_open_failed);
-                int count;
-                while ((count = input.read(block)) != -1) {
-                    checkDiskTask(id);
-                    copied += count;
-                    if (copied > maximum) throw new DiskFailure(R.string.launcher_disc_size_failed);
-                    output.write(block, 0, count);
-                    long now = System.nanoTime();
-                    if (now - lastProgress > 250_000_000L) {
-                        lastProgress = now;
-                        publishDiskProgress(id, new DiskStatus(R.string.launcher_disc_copying_mb, copied / (1024 * 1024)));
-                    }
-                }
-            }
-            final long[] lastExtractionProgress = { 0 };
-            DiscImageImporter.extract(temporary, destination, BOOT_SHA256, (bytes, files) -> {
-                long now = System.nanoTime();
-                if (now - lastExtractionProgress[0] > 250_000_000L) {
-                    lastExtractionProgress[0] = now;
-                    publishDiskProgress(id, new DiskStatus(R.string.launcher_disc_extracting_mb, bytes / (1024 * 1024)));
-                }
-            });
+            extractDisc(uri, temporary, destination, id);
             commitImportedDisc(destination, activePath, id);
             activePath = destination.getAbsolutePath();
             imported = true;
             message = new DiskStatus(R.string.launcher_disc_imported);
         } catch (DiskFailure error) {
             message = error.status;
+        } catch (DiscImageImporter.SizeLimitExceeded error) {
+            message = new DiskStatus(R.string.launcher_disc_size_failed);
         } catch (IOException | RuntimeException error) {
             Log.w("SOTC", "Could not import PS2 disc", error);
             message = new DiskStatus(R.string.launcher_disc_import_failed);
         } finally {
-            temporary.delete();
+            try {
+                Files.deleteIfExists(temporary.toPath());
+            } catch (IOException error) {
+                Log.w("SOTC", "Could not remove staged ISO", error);
+            }
             if (!gameRunning()) recoverOnVerify = !recoverInterruptedImports(activePath);
         }
         if (imported && BuildConfig.PORTABLE && !runnerInstalled()) {
@@ -479,6 +460,56 @@ public final class MainActivity extends Activity {
                     : new DiskStatus(R.string.launcher_disc_imported_waiting_for_player);
         }
         finishDiskTask(id, activePath, message);
+    }
+
+    private void extractDisc(Uri uri, File temporary, File destination, int id) throws IOException {
+        checkDiskTask(id);
+        DiscImageImporter.Progress extraction = discProgress(id, R.string.launcher_disc_extracting_mb);
+        try (AssetFileDescriptor asset = getContentResolver().openAssetFileDescriptor(uri, "r")) {
+            if (asset == null) throw new DiskFailure(R.string.launcher_disc_open_failed);
+            long length = asset.getLength();
+            if (length > DiscImageImporter.MAX_IMAGE_BYTES) throw new DiscImageImporter.SizeLimitExceeded();
+            // The asset owns the descriptor. Read its absolute range through the raw
+            // channel, since the asset stream can report only the slice's size.
+            try (FileInputStream input = new FileInputStream(asset.getFileDescriptor())) {
+                FileChannel channel = input.getChannel();
+                if (DiscImageImporter.canReadDirectly(channel, length)) {
+                    Log.i("SOTC", "Importing disc from a seekable descriptor");
+                    DiscImageImporter.extract(channel, asset.getStartOffset(), length, destination,
+                            BOOT_SHA256, importSpace(getFilesDir()), extraction);
+                    return;
+                }
+            }
+            checkDiskTask(id);
+            Log.i("SOTC", "Staging a disc from a streaming descriptor");
+            try (FileInputStream input = asset.createInputStream()) {
+                long copyLimit = Math.min(importSpace(getFilesDir()) / 2, importSpace(getCacheDir()));
+                DiscImageImporter.stage(input.getChannel(), length, copyLimit, temporary,
+                        discProgress(id, R.string.launcher_disc_copying_mb));
+                asset.getParcelFileDescriptor().checkError();
+            }
+        }
+        DiscImageImporter.extract(temporary, destination, BOOT_SHA256, importSpace(getFilesDir()), extraction);
+    }
+
+    private DiscImageImporter.Progress discProgress(int id, int resource) {
+        return new DiscImageImporter.Progress() {
+            private long lastUpdate;
+
+            @Override public void update(long bytes, int files) throws IOException {
+                checkDiskTask(id);
+                long now = System.nanoTime();
+                if (now - lastUpdate > 250_000_000L) {
+                    lastUpdate = now;
+                    publishDiskProgress(id, new DiskStatus(resource, bytes / (1024 * 1024)));
+                }
+            }
+        };
+    }
+
+    private static long importSpace(File directory) {
+        long available = new StatFs(directory.getAbsolutePath()).getAvailableBytes();
+        return Math.max(0, available - IMPORT_RESERVE_BYTES);
     }
 
     private void prepareActiveDisc() {

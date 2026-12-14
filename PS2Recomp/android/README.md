@@ -12,7 +12,9 @@ the game. The desktop launcher remains available separately.
    launcher and select **Import ISO** (**Importar ISO**).
 3. Wait while the app extracts the disc and prepares the ARM64 game runner.
    Preparation can continue when switching apps. Leave enough free storage
-   for the temporary ISO copy, extracted game files and build cache.
+   for the extracted game files and build cache. The launcher extracts
+   directly from a seekable file and stages a temporary ISO when the
+   provider supplies a stream.
 4. Select **Play** (**Jogar**) when the launcher says the game is ready.
 
 The kit compiles locally from the imported disc. Once the APK and ISO are on
@@ -317,6 +319,10 @@ them afterwards. It does not exercise the game's Save/Load menu.
 For frame timing comparisons, `files/renderer.env` in the app's private storage
 accepts `SOTC_RENDER_THREAD`, `SOTC_REUSE_NATIVE_FRAME`,
 `SOTC_ANDROID_FRAME_STATS`, and `SOTC_GL_ALPHA_PHASE_PAIR` as `0` or `1`.
+For GLES memory comparisons, set `SOTC_GL_MEM_LOG=1` to record cache
+residency, evictions and upload staging. The private file also accepts
+`SOTC_GL_CACHE_MB` and `SOTC_GL_UPLOAD_FLUSH_MB` in MiB. A cache override of
+`0` leaves the resident cache unlimited for a comparison run.
 Restart the game process after a change. Compare the same scene and resolution
 with frame generation disabled. Toggle one option at a time.
 `SOTC_REUSE_NATIVE_FRAME=0` uploads a CPU readback on each presentation query.

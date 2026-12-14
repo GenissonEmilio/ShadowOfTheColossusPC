@@ -3,9 +3,9 @@
 #include "runtime/native_renderer.h"
 #include "runtime/ps2_stats.h"
 #include "runtime/gs/gs_parallel.h"
-#if defined(__ANDROID__) && defined(PS2X_HAVE_VULKAN)
-#include "Stubs/MPEG.h"
+#if defined(__ANDROID__)
 #include "runtime/ps2_android_runtime.h"
+namespace ps2_stubs { bool mpegPlaybackActive(); }
 #endif
 #include <climits>
 
@@ -3422,11 +3422,18 @@ PresentationFrame GSCpuBackend::Present(const GSPresentationRequest &request)
         // VBlank capture is only needed for the GS and diagnostic paths.
         if (reuseNativeCapture && native_renderer::sharedFrameReady())
             return {};
-#elif defined(__ANDROID__) && defined(PS2X_HAVE_VULKAN)
-        // Until Vulkan accepts a game frame and during PSS movies, the host
-        // still needs the queued GS display. Explicit captures also bypass this.
-        if (reuseNativeCapture && ps2x::android::directVulkanFrameVisible() && !ps2_stubs::mpegPlaybackActive())
-            return {};
+#elif defined(__ANDROID__)
+        if (reuseNativeCapture && !ps2_stubs::mpegPlaybackActive())
+        {
+            // Keep GS captures until the window starts showing the shared
+            // texture. A publication alone can precede the host handoff.
+            if (ps2x::android::sharedGlesFrameVisible() && native_renderer::sharedFrameReady())
+                return {};
+#if defined(PS2X_HAVE_VULKAN)
+            if (ps2x::android::directVulkanFrameVisible())
+                return {};
+#endif
+        }
 #endif
         const GSPmodeState pmode = decodePmode(request.pmode);
         const bool first = pmode.enableCrt1;

@@ -55,6 +55,8 @@ public final class ControlsInstrumentation extends Instrumentation {
             tests++;
             GameOptionsInstrumentation.verify(getTargetContext());
             tests++;
+            DiscImageImportInstrumentation.verify(getTargetContext());
+            tests++;
             if (Boolean.parseBoolean(arguments.getString("launcherSettings"))) {
                 LauncherSettingsInstrumentation.verify(this, launched);
                 tests++;

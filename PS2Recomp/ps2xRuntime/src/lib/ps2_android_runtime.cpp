@@ -33,6 +33,7 @@ namespace
     ps2x::android::LaunchPaths paths;
     ps2x::android::detail::PadInputLatch input;
     std::atomic<bool> isPaused{false};
+    std::atomic<bool> sharedGlesVisible{false};
     std::atomic<float> requestedAspect{0.0f};
     std::atomic<float> activeAspect{0.0f};
     std::atomic<float> refreshRate{60.0f};
@@ -478,6 +479,16 @@ namespace ps2x::android
         return true;
     }
 
+    void setSharedGlesFrameVisible(bool visible)
+    {
+        sharedGlesVisible.store(visible, std::memory_order_relaxed);
+    }
+
+    bool sharedGlesFrameVisible()
+    {
+        return sharedGlesVisible.load(std::memory_order_relaxed) && !paused();
+    }
+
 #if defined(PS2X_HAVE_VULKAN)
     bool directVulkanPresentation()
     {
@@ -513,6 +524,7 @@ namespace ps2x::android
 
     void shutdownRenderer()
     {
+        setSharedGlesFrameVisible(false);
         activeRenderer.store(RendererAuto, std::memory_order_relaxed);
 #if defined(PS2X_HAVE_VULKAN)
         sotcAndroidSetPresentationCallback(nullptr);

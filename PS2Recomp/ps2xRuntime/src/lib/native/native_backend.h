@@ -31,7 +31,7 @@ namespace native_renderer::detail
     {
         uint64_t submitted = 0, handoffUs = 0;
         uint64_t rendered = 0, renderUs = 0;
-        uint64_t published = 0, readbackUs = 0;
+        uint64_t published = 0, readbacks = 0, readbackUs = 0;
     };
     bool androidFrameStatsEnabled();
     AndroidFrameStats androidFrameStats();

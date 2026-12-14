@@ -48,8 +48,10 @@ the launcher builds intermediate runners and captures the modules with the
 game's loader. The process marks the linked library read-only and checks that
 it loads before recording its SHA-256 and publishing it.
 
-Preparation uses one, two or four compiler workers based on available CPU
-and memory. Retrying can reuse completed objects, and subsequent launches
+Preparation checks free memory before starting another compiler in parallel.
+The limit is one, two or four workers depending on CPU and available memory.
+A batch can always run alone, and unusually large batches run in isolation.
+Retrying can reuse completed objects, and subsequent launches
 reuse the verified runner for the installed kit. Keep the launcher on screen
 during initial preparation. Debug diagnostics are in
 `files/on-device/<kit-id>/work/static-o1/` and `work/o1/` under the kit directory.

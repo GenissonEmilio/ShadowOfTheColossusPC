@@ -35,6 +35,10 @@ jobs:
       FFMPEG_JOBS: '2'
     steps:
       - uses: actions/checkout@v4
+      - name: Verify the GLES memory policy
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Werror tests/android/gl_memory_policy.cpp -o "$RUNNER_TEMP/gl_memory_policy"
+          "$RUNNER_TEMP/gl_memory_policy"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -132,8 +136,9 @@ jobs:
             flags=("--target=$abi-linux-android28" -std=c++20 -O1 -static-libstdc++ -Wl,-z,max-page-size=16384)
             "$clang" "${flags[@]}" -I"$runtime" tests/android/presentation_gles.cpp \
               -o "$out/presentation_gles" -lEGL -lGLESv3
-            "$clang" "${flags[@]}" -I"$headers" tests/android/shared_renderer_gles.cpp \
+            "$clang" "${flags[@]}" -I"$headers" -I"$runtime" tests/android/shared_renderer_gles.cpp \
               "$runtime/native/native_renderer.cpp" "$runtime/native/native_renderer_gl.cpp" \
+              "$runtime/gs/gs_cpu_backend.cpp" "$runtime/gs/gs_metal_raster_stub.cpp" "$runtime/gs/ps2_gs_memory.cpp" \
               -o "$out/shared_renderer_gles" -Wl,--wrap=glDrawArrays -lEGL -lGLESv3
             "$clang" "${flags[@]}" -I"$headers" -I"$runtime/Kernel/Stubs" tests/android/libc_rng.cpp \
               -o "$out/libc_rng"
@@ -170,7 +175,7 @@ jobs:
             diff -u "$RUNNER_TEMP/alpha-batched.hash" "$RUNNER_TEMP/alpha-reference.hash"
             adb shell 'SOTC_GL_ALPHA_PHASE_PAIR=0 /data/local/tmp/sotc-native-fixtures/shared_renderer_gles'
             adb shell 'SOTC_GL_ALPHA_PHASE_PAIR=0 /data/local/tmp/sotc-native-fixtures/shared_renderer_gles cpu'
-            adb shell /data/local/tmp/sotc-native-fixtures/shared_renderer_gles cpu
+            adb shell 'SOTC_GL_UPLOAD_FLUSH_MB=0 /data/local/tmp/sotc-native-fixtures/shared_renderer_gles cpu'
             adb shell /data/local/tmp/sotc-native-fixtures/libc_rng
             adb shell /data/local/tmp/sotc-native-fixtures/pad_input_latch
       - name: Upload the verified standalone Android debug APK
