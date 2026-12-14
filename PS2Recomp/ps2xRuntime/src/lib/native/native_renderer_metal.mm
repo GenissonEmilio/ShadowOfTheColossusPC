@@ -1054,7 +1054,9 @@ fragment float4 bloomComposite(Quad in [[stage_in]], texture2d<float> src [[text
                 static const bool hardShadows = std::getenv("SOTC_SHADOW_HARD") != nullptr; // debugging
                 uint32_t softOrder = 0;
                 float softAmount = 0.0f;
-                if (!hardShadows && shadowMaskPipeline && shadowReducePipeline && shadowSoftPipeline && blurPipeline)
+                static const char *legacyShadowBlur = std::getenv("SOTC_SHADOW_BLUR");
+                const bool canFilterShadow = legacyShadowBlur ? shadowReducePipeline && blurPipeline : copySmall != nil;
+                if (!hardShadows && shadowMaskPipeline && shadowSoftPipeline && canFilterShadow)
                     for (const Draw &d : draws)
                         if (d.state.shadowVolume)
                         {
@@ -1562,28 +1564,44 @@ fragment float4 bloomComposite(Quad in [[stage_in]], texture2d<float> src [[text
                         [q drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                         [q endEncoding];
                     };
-                    // bloomTex[0..1] are free outside the bloom.
-                    quad(bloomTex[0], shadowReducePipeline, false, [&](id<MTLRenderCommandEncoder> q) { [q setFragmentTexture:shadowMask atIndex:0]; });
-                    static const int rounds = std::getenv("SOTC_SHADOW_BLUR") ? std::atoi(std::getenv("SOTC_SHADOW_BLUR")) : 1;
-                    const float lw = static_cast<float>(bloomTex[0].width), lh = static_cast<float>(bloomTex[0].height);
-                    for (int i = 0; i < rounds; ++i)
+                    const auto copyMask = [&](id<MTLTexture> from, id<MTLTexture> to)
                     {
-                        const float k = static_cast<float>(w) / 512.0f; // PS2 pixels
+                        quad(to, copySmall, false, [&](id<MTLRenderCommandEncoder> q) { [q setFragmentTexture:from atIndex:0]; });
+                    };
+                    id<MTLTexture> filtered = glowSmall[0];
+                    if (legacyShadowBlur)
+                    {
+                        // bloomTex[0..1] are free outside the bloom.
+                        quad(bloomTex[0], shadowReducePipeline, false, [&](id<MTLRenderCommandEncoder> q) { [q setFragmentTexture:shadowMask atIndex:0]; });
+                        const int rounds = std::atoi(legacyShadowBlur);
+                        const float lw = static_cast<float>(bloomTex[0].width), lh = static_cast<float>(bloomTex[0].height);
+                        const float k = static_cast<float>(w) / 512.0f;
                         const float stepH[2] = {k / lw, 0.0f}, stepV[2] = {0.0f, k / lh};
-                        quad(bloomTex[1], blurPipeline, false, [&](id<MTLRenderCommandEncoder> q)
+                        for (int i = 0; i < rounds; ++i)
                         {
-                            [q setFragmentTexture:bloomTex[0] atIndex:0];
-                            [q setFragmentBytes:stepH length:sizeof(stepH) atIndex:0];
-                        });
-                        quad(bloomTex[0], blurPipeline, false, [&](id<MTLRenderCommandEncoder> q)
-                        {
-                            [q setFragmentTexture:bloomTex[1] atIndex:0];
-                            [q setFragmentBytes:stepV length:sizeof(stepV) atIndex:0];
-                        });
+                            quad(bloomTex[1], blurPipeline, false, [&](id<MTLRenderCommandEncoder> q)
+                            {
+                                [q setFragmentTexture:bloomTex[0] atIndex:0];
+                                [q setFragmentBytes:stepH length:sizeof(stepH) atIndex:0];
+                            });
+                            quad(bloomTex[0], blurPipeline, false, [&](id<MTLRenderCommandEncoder> q)
+                            {
+                                [q setFragmentTexture:bloomTex[1] atIndex:0];
+                                [q setFragmentBytes:stepV length:sizeof(stepV) atIndex:0];
+                            });
+                        }
+                        filtered = bloomTex[0];
+                    }
+                    else
+                    {
+                        // These are free until the later glow pass.
+                        copyMask(shadowMask, glowSmall[0]);
+                        copyMask(glowSmall[0], glowSmall[1]);
+                        copyMask(glowSmall[1], glowSmall[0]);
                     }
                     quad(color, shadowSoftPipeline, true, [&](id<MTLRenderCommandEncoder> q)
                     {
-                        [q setFragmentTexture:bloomTex[0] atIndex:0];
+                        [q setFragmentTexture:filtered atIndex:0];
                         [q setFragmentBytes:&softAmount length:sizeof(softAmount) atIndex:0];
                     });
                 };

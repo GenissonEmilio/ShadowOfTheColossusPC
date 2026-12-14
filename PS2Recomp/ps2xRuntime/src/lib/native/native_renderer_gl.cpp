@@ -3701,7 +3701,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         };
         auto doShadow = [&]
         {
-            // The counted pixels as a mask (testing the main picture's stencil), reduced 4 x 4, blurred.
+            // Extract the nonzero count against the main picture's stencil.
             bindTarget(shadowMask);
             glClearColor(0, 0, 0, 0);
             glClear(GL_COLOR_BUFFER_BIT);
@@ -3733,12 +3733,34 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 glDrawArrays(GL_TRIANGLES, 0, 3);
             }
             glDisable(GL_STENCIL_TEST);
-            bindTexture(0, shadowMask.texture);
-            quad(bloomTex[0], 7, QuadBlend::None);
-            static const int rounds = std::getenv("SOTC_SHADOW_BLUR") ? std::atoi(std::getenv("SOTC_SHADOW_BLUR")) : 1;
-            blur(rounds);
+            static const char *legacyBlur = std::getenv("SOTC_SHADOW_BLUR");
+            const Target *filtered = &glowSmall[0];
+            if (legacyBlur)
+            {
+                bindTexture(0, shadowMask.texture);
+                quad(bloomTex[0], 7, QuadBlend::None);
+                blur(std::atoi(legacyBlur));
+                filtered = &bloomTex[0];
+            }
+            else
+            {
+                // The layer 8 glow has not used these targets yet. Keep the
+                // GS's 256 -> 128 -> 256 footprint at every render scale.
+                if (shadowMask.width >= 2u * filtered->width && shadowMask.height >= 2u * filtered->height)
+                {
+                    const float taps = std::min(shadowMask.width / filtered->width,
+                                                shadowMask.height / filtered->height) >= 4u ? 4.0f : 2.0f;
+                    const float offsets[4] = {1.0f / filtered->width, 1.0f / filtered->height, taps, 0.0f};
+                    bindTexture(0, shadowMask.texture);
+                    quad(glowSmall[0], 19, QuadBlend::None, offsets);
+                }
+                else
+                    copy(shadowMask, glowSmall[0]);
+                copy(glowSmall[0], glowSmall[1]);
+                copy(glowSmall[1], glowSmall[0]);
+            }
             const float amount[4] = {softAmount, 0, 0, 0};
-            bindTexture(0, bloomTex[0].texture);
+            bindTexture(0, filtered->texture);
             quad(color, 9, QuadBlend::Darken, amount);
         };
         auto copyWaterRefraction = [&]([[maybe_unused]] const Target &source)

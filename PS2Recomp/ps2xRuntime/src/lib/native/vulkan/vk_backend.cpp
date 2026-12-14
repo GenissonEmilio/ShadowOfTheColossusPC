@@ -1289,6 +1289,12 @@ namespace native_renderer::detail
             return prepareReflection(size) || (size != 256u && !m_deviceFailed && prepareReflection(256u));
         }
 
+        const char *legacyShadowBlur()
+        {
+            static const char *rounds = std::getenv("SOTC_SHADOW_BLUR");
+            return rounds;
+        }
+
         bool VulkanBackend::prepareShadows()
         {
             m_softShadowOrder = 0;
@@ -1311,10 +1317,13 @@ namespace native_renderer::detail
             const auto extent = target.extent;
             const VkExtent2D reduced{std::max(extent.width / 4u, 1u), std::max(extent.height / 4u, 1u)};
             std::array<std::unique_ptr<FullscreenTarget>, 2> scratch;
-            for (auto &stage : scratch)
+            for (uint32_t i = 0; i < scratch.size(); ++i)
             {
-                stage = std::make_unique<FullscreenTarget>(m_context);
-                if (!check(stage->create(m_effects, kColorFormat, reduced), "create reduced shadow image"))
+                const uint32_t size = i == 0 ? 256u : 128u;
+                scratch[i] = std::make_unique<FullscreenTarget>(m_context);
+                if (!check(scratch[i]->create(m_effects, kColorFormat,
+                                             legacyShadowBlur() ? reduced : VkExtent2D{size, size}),
+                           "create reduced shadow image"))
                     return false;
             }
 
@@ -2471,25 +2480,47 @@ namespace native_renderer::detail
             const auto &reduced = *target.shadowSmall[0];
             const auto &scratch = *target.shadowSmall[1];
             FullscreenParams params;
-            params.mode = FullscreenMode::ShadowReduce;
-            if (!check(m_effects.draw(m_cmd, reduced.framebuffer, reduced.extent, target.shadowMask->view, params),
-                       "reduce shadow mask"))
-                return false;
-
-            static const int rounds = std::getenv("SOTC_SHADOW_BLUR") ? std::atoi(std::getenv("SOTC_SHADOW_BLUR")) : 1;
-            const float radius = target.extent.width / 512.0f;
-            params.mode = FullscreenMode::BloomBlur;
-            for (int i = 0; i < rounds; ++i)
+            if (const char *legacyBlur = legacyShadowBlur())
             {
-                params.values = {radius / reduced.extent.width, 0.0f, 0.0f, 0.0f};
-                if (!check(m_effects.draw(m_cmd, scratch.framebuffer, scratch.extent, reduced.image.view, params),
-                           "blur shadow mask horizontally"))
+                params.mode = FullscreenMode::ShadowReduce;
+                if (!check(m_effects.draw(m_cmd, reduced.framebuffer, reduced.extent, target.shadowMask->view, params),
+                           "reduce shadow mask"))
                     return false;
-                params.values = {0.0f, radius / reduced.extent.height, 0.0f, 0.0f};
-                if (!check(m_effects.draw(m_cmd, reduced.framebuffer, reduced.extent, scratch.image.view, params),
-                           "blur shadow mask vertically"))
+
+                const int rounds = std::atoi(legacyBlur);
+                const float radius = target.extent.width / 512.0f;
+                params.mode = FullscreenMode::BloomBlur;
+                for (int i = 0; i < rounds; ++i)
+                {
+                    params.values = {radius / reduced.extent.width, 0.0f, 0.0f, 0.0f};
+                    if (!check(m_effects.draw(m_cmd, scratch.framebuffer, scratch.extent, reduced.image.view, params),
+                               "blur shadow mask horizontally"))
+                        return false;
+                    params.values = {0.0f, radius / reduced.extent.height, 0.0f, 0.0f};
+                    if (!check(m_effects.draw(m_cmd, reduced.framebuffer, reduced.extent, scratch.image.view, params),
+                               "blur shadow mask vertically"))
+                        return false;
+                }
+            }
+            else
+            {
+                const auto extent = target.extent;
+                if (extent.width >= 2u * reduced.extent.width && extent.height >= 2u * reduced.extent.height)
+                {
+                    params.mode = FullscreenMode::Downsample;
+                    params.values = {1.0f / reduced.extent.width, 1.0f / reduced.extent.height, 0.0f, 0.0f};
+                    params.count = std::min(extent.width / reduced.extent.width,
+                                            extent.height / reduced.extent.height) >= 4u ? 4u : 2u;
+                }
+                if (!check(m_effects.draw(m_cmd, reduced.framebuffer, reduced.extent, target.shadowMask->view, params),
+                           "sample the shadow mask") ||
+                    !check(m_effects.draw(m_cmd, scratch.framebuffer, scratch.extent, reduced.image.view, {}),
+                           "halve the shadow mask") ||
+                    !check(m_effects.draw(m_cmd, reduced.framebuffer, reduced.extent, scratch.image.view, {}),
+                           "enlarge the shadow mask"))
                     return false;
             }
+
             params.mode = FullscreenMode::ShadowComposite;
             params.values[0] = m_softShadowStrength;
             return check(m_effects.draw(m_cmd, target.effectFramebuffer, target.extent, reduced.image.view, params,
