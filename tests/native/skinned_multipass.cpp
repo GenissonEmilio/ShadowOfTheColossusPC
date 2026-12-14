@@ -292,6 +292,7 @@ namespace {
     struct ModelDetailPacket {
         uint32_t lod;
         bool hidden = false;
+        bool backdrop = false;
     };
 
     void verifyModelDetail(unsigned detail, uint32_t gameLod, std::initializer_list<ModelDetailPacket> detailPackets,
@@ -305,6 +306,8 @@ namespace {
         put(header + 0x1c, 4u);
         put(instance + 0x250, static_cast<uint64_t>(gameLod) << 40);
         put(surface + 0x120u + 0x18u, 1u << 29); // Second surface is never drawn by modelDisp.
+        put(surface + 0x240u + 0x18u, 1u << 14); // Separately drawn backdrop.
+        put(surface + 0x360u + 0x18u, (1u << 29) | (1u << 14));
         constexpr uint32_t clipTable = 0x7000u;
         put(clipTable + 0x20, 0xffffffffu);
         put(clipTable + 0x24, 0xffffffffu);
@@ -314,13 +317,13 @@ namespace {
 
         const uint32_t size = sotc_native::word(packets);
         uint32_t slot = packets;
-        for (const auto &[lod, hidden] : detailPackets) {
+        for (const auto &[lod, hidden, backdrop] : detailPackets) {
             const uint32_t vertices = data + 0x100u * (lod + 1u);
             std::memcpy(ram.data() + vertices, ram.data() + data, size);
             put(vertices + 8, 0.25f * (lod + 1u));
             put(slot, size);
             put(slot + 4, lod);
-            put(slot + 8, hidden ? 1u : 0u);
+            put(slot + 8, (hidden ? 1u : 0u) + (backdrop ? 2u : 0u));
             put(slot + 12, 0xffffffffu);
             put(slot + 16, vertices);
             slot += 32;
@@ -640,6 +643,10 @@ int main(){
     verifyModelDetail(1, 3, {{2, true}, {3}}, 0u, 3, "finer keeps the game's level if the next level's only surface is hidden");
     verifyModelDetail(2, 3, {{0, true}, {2}, {3}}, 0u, 2, "finest selects a drawable intermediate level when the highest detail is hidden");
     verifyModelDetail(2, 3, {{0, true}, {0}, {3}}, 0u, 0, "a hidden surface does not disqualify other packets at the same level");
+    verifyModelDetail(2, 3, {{0}, {3, false, true}}, 0u, 3, "maximum detail keeps backdrop coverage when the finest model omits it");
+    verifyModelDetail(2, 3, {{3, false, true}, {0}, {2, false, true}}, 0u, 2, "maximum detail chooses the finest resident backdrop");
+    verifyModelDetail(2, 3, {{0, true, true}, {0}, {3, false, true}}, 0u, 3, "a disabled fine backdrop cannot satisfy the coverage check");
+    verifyModelDetail(2, 3, {{0, false, true}, {3}}, 0u, 3, "maximum detail keeps coverage of the world pass as well");
     verifyAlphaMetadata();
     verifyBackdropNearClip();
     verifySceneryTrace();

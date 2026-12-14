@@ -802,6 +802,18 @@ int main()
     pixel(image, 56, 6, blue, "far geometry fades into the nearest layer-1 surface, even when a farther one is drawn later");
     pixel(image, 56, 38, green, "backdrop sampling preserves the native top-row-first coordinates");
 
+    auto noFog = fog;
+    noFog.enabled = false;
+    backend->beginFrame();
+    backend->setFog(noFog);
+    draw(*backend, skyTop, 1, backdrop);
+    draw(*backend, skyBottom, 1, backdrop);
+    draw(*backend, fogLate, 1, backdrop);
+    draw(*backend, fogFar, 2, opaque);
+    publish(*backend, image);
+    pixel(image, 5, 6, blue, "with fog disabled a far backdrop cannot overwrite nearer scenery");
+    pixel(image, 56, 6, red, "with fog disabled the world still receives fresh depth");
+
     fog.steps = 0;
     DrawState fogged = opaque;
     fogged.fogged = true;

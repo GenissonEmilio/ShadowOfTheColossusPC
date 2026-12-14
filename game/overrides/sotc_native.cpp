@@ -4989,29 +4989,39 @@ namespace sotc_native
                 return false;
             return g_palNativePreview || (!(flags & (1u << 25)) && (flags & 0x2200u) != 0x2200u);
         };
-        // A finer level needs a packet on a surface enabled for this draw.
-        // The part table is optional for models that skip part clipping.
         const uint32_t gameLod = lod;
         if (const int finer = static_cast<int>(native_renderer::tuning().modelDetail + 0.5f); finer > 0 && lod > 0u)
         {
             const uint32_t finest = finer >= 2 ? 0u : lod - 1u;
-            for (uint32_t k = 0; k < count && lod != finest; ++k)
+            // A streamed model can have valid fine packets in the world pass
+            // but no fine packets in the separate backdrop pass. Keep the
+            // game's layer coverage when selecting a finer resident level.
+            constexpr uint8_t world = 1u, backdrop = 2u;
+            uint8_t coverage[8]{};
+            for (uint32_t k = 0; k < count; ++k)
             {
                 const uint32_t pk = packets + k * 32u;
                 if ((g_palNativeCompare && !palComparisonSpan(pk, 32u)) || word(pk) == 0u)
                     break;
-                const uint32_t candidate = word(pk + 4u);
-                if (candidate < finest || candidate >= lod)
+                const uint32_t level = word(pk + 4u);
+                if (level < finest || level > gameLod)
                     continue;
-                if (!packetSurfaceDrawn(word(pk + 8u)))
+                if (packetSurfaceDrawn(word(pk + 8u)))
+                    coverage[level] |= backdropPacket(pk) ? backdrop : world;
+            }
+            const uint8_t required = coverage[gameLod];
+            for (uint32_t level = finest; level < gameLod; ++level)
+            {
+                if (!coverage[level] || (coverage[level] & required) != required)
                     continue;
                 if (partCulled)
                 {
-                    const uint32_t table = partTable(candidate);
+                    const uint32_t table = partTable(level);
                     if (table == 0u || (g_palNativeCompare && !palComparisonSpan(table, 0x30u)))
                         continue;
                 }
-                lod = candidate;
+                lod = level;
+                break;
             }
         }
         const uint32_t table = partTable(lod);
