@@ -4,6 +4,7 @@
 #include "sotc_texture_dds.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cstdint>
@@ -70,17 +71,67 @@ namespace sotc_texture_mods
         return folder / filename;
     }
 
+    inline uint32_t pngUint32(const uint8_t *p)
+    {
+        return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | uint32_t(p[3]);
+    }
+
     inline bool pngSize(const uint8_t *header, uint32_t &width, uint32_t &height)
     {
         constexpr uint8_t prefix[] = {137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R'};
         if (!std::equal(std::begin(prefix), std::end(prefix), header))
             return false;
-        auto be32 = [](const uint8_t *p) {
-            return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | uint32_t(p[3]);
-        };
-        width = be32(header + 16);
-        height = be32(header + 20);
+        width = pngUint32(header + 16);
+        height = pngUint32(header + 20);
         return width && height && width <= MaxDimension && height <= MaxDimension;
+    }
+
+    inline uint32_t pngCrc(const uint8_t *data, size_t size)
+    {
+        static constexpr auto table = [] {
+            std::array<uint32_t, 256> values{};
+            for (uint32_t i = 0; i < values.size(); ++i)
+            {
+                uint32_t crc = i;
+                for (unsigned bit = 0; bit < 8; ++bit)
+                    crc = (crc >> 1) ^ ((crc & 1u) ? 0xedb88320u : 0u);
+                values[i] = crc;
+            }
+            return values;
+        }();
+        uint32_t crc = 0xffffffffu;
+        for (size_t i = 0; i < size; ++i)
+            crc = (crc >> 8) ^ table[(crc ^ data[i]) & 0xffu];
+        return crc ^ 0xffffffffu;
+    }
+
+    // Raylib's PNG decoder does not verify chunk CRCs.
+    inline bool validPngChunks(const std::vector<uint8_t> &encoded)
+    {
+        constexpr size_t signatureSize = 8;
+        constexpr size_t chunkOverhead = 12;
+        if (encoded.size() < signatureSize)
+            return false;
+        bool hasImageData = false;
+        for (size_t offset = signatureSize; encoded.size() - offset >= chunkOverhead;)
+        {
+            const auto *chunk = encoded.data() + offset;
+            const size_t length = pngUint32(chunk);
+            if (length > encoded.size() - offset - chunkOverhead)
+                return false;
+            const auto *type = chunk + 4;
+            const auto *storedCrc = type + 4 + length;
+            if (pngCrc(type, 4 + length) != pngUint32(storedCrc))
+                return false;
+            const std::string_view name(reinterpret_cast<const char *>(type), 4);
+            if (name == "IHDR" && offset != signatureSize)
+                return false;
+            offset += chunkOverhead + length;
+            if (name == "IEND")
+                return hasImageData && length == 0 && offset == encoded.size();
+            hasImageData |= name == "IDAT";
+        }
+        return false;
     }
 
     inline void appendMips(Texture &texture)
@@ -152,7 +203,8 @@ namespace sotc_texture_mods
                 return false;
             std::vector<unsigned char> encoded(static_cast<size_t>(bytes));
             std::copy(std::begin(header), std::end(header), encoded.begin());
-            if (!stream.read(reinterpret_cast<char *>(encoded.data() + sizeof(header)), encoded.size() - sizeof(header)))
+            if (!stream.read(reinterpret_cast<char *>(encoded.data() + sizeof(header)), encoded.size() - sizeof(header)) ||
+                !validPngChunks(encoded))
                 return false;
             Image image = LoadImageFromMemory(".png", encoded.data(), static_cast<int>(encoded.size()));
             struct Unload
@@ -167,11 +219,9 @@ namespace sotc_texture_mods
                 return false;
             const auto *pixels = static_cast<const uint8_t *>(image.data);
             Texture decoded{width, height, 1, {pixels, pixels + size_t(width) * height * 4u}};
-            if (!gsAlpha)
+            // Truecolor without an alpha channel still gets binary transparency from tRNS.
+            if (!gsAlpha || encoded[25] == 2)
                 normalizeAlpha(decoded);
-            else if (encoded[25] == 2) // PNG truecolor without an alpha channel
-                for (size_t i = 3; i < decoded.pixels.size(); i += 4u)
-                    decoded.pixels[i] = 0x80u;
             if (mipmaps)
                 appendMips(decoded);
             result = std::move(decoded);

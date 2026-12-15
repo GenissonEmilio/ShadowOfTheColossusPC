@@ -94,6 +94,30 @@ int main(int argc, char **argv)
     write(ddsPath, bc1);
     assert(mods::loadReplacement(folder, id, 1, 1, false, texture));
     assert(texture.width == 2 && texture.levels == 1); // PNG takes precedence.
+
+    // The Raylib exporter writes IHDR, IDAT, and IEND in that order.
+    std::vector<uint8_t> validPng;
+    {
+        std::ifstream input(path, std::ios::binary);
+        validPng.assign(std::istreambuf_iterator<char>(input), {});
+        assert(validPng.size() > 45);
+    }
+    for (const size_t crcByte : {size_t{29}, validPng.size() - 13, validPng.size() - 1})
+    {
+        auto damaged = validPng;
+        damaged[crcByte] ^= 1u;
+        write(path, damaged);
+        assert(!mods::load(path, 1, 1, false, texture));
+        assert(texture.width == 2 && texture.levels == 1);
+    }
+    auto truncated = validPng;
+    truncated.resize(truncated.size() - 4); // IEND without its CRC.
+    write(path, truncated);
+    assert(!mods::load(path, 1, 1, false, texture));
+    assert(mods::loadReplacement(folder, id, 1, 1, false, texture));
+    assert(texture.width == 4 && texture.levels == 1); // DDS fallback.
+    write(path, validPng);
+
     assert(mods::loadDds(ddsPath, 2, 2, true, texture));
     assert(texture.width == 4 && texture.height == 4 && texture.levels == 3);
     assert(texture.pixels.size() == (16 + 4 + 1) * 4);
@@ -174,16 +198,36 @@ int main(int argc, char **argv)
     assert(hasColor(texture, 3, {0, 0, 0, 0}));
     assert(hasColor(texture, 16, {0, 255, 0, 255}));
 
-    std::array<uint8_t, 3> opaquePixel{16, 32, 64};
-    Image opaqueImage{opaquePixel.data(), 1, 1, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8};
+    std::array<uint8_t, 6> opaquePixels{16, 32, 64, 80, 96, 112};
+    Image opaqueImage{opaquePixels.data(), 2, 1, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8};
     int opaqueSize = 0;
     std::unique_ptr<unsigned char, decltype(&MemFree)> opaqueEncoded(
         ExportImageToMemory(opaqueImage, ".png", &opaqueSize), MemFree);
-    assert(opaqueEncoded && opaqueSize > 25 && opaqueEncoded.get()[25] == 2);
+    assert(opaqueEncoded && opaqueSize > 33 && opaqueEncoded.get()[25] == 2);
     const auto opaquePath = mappedFolder / "opaque.png";
-    write(opaquePath, std::vector<uint8_t>(opaqueEncoded.get(), opaqueEncoded.get() + opaqueSize));
-    assert(mods::load(opaquePath, 1, 1, false, texture, true));
+    auto rgbPng = std::vector<uint8_t>(opaqueEncoded.get(), opaqueEncoded.get() + opaqueSize);
+    write(opaquePath, rgbPng);
+    assert(mods::load(opaquePath, 2, 1, false, texture, true));
     assert(hasColor(texture, 0, {16, 32, 64, 128}));
+    assert(hasColor(texture, 1, {80, 96, 112, 128}));
+
+    // Make the first RGB color transparent by adding tRNS after IHDR.
+    constexpr std::array<uint8_t, 18> transparency{
+        0, 0, 0, 6, 't', 'R', 'N', 'S', 0, 16, 0, 32, 0, 64, 0x40, 0xd7, 0x97, 0x63,
+    };
+    rgbPng.insert(rgbPng.begin() + 33, transparency.begin(), transparency.end());
+    write(opaquePath, rgbPng);
+    for (bool gsAlpha : {false, true})
+    {
+        assert(mods::load(opaquePath, 2, 1, true, texture, gsAlpha));
+        assert(texture.levels == 2);
+        assert(hasColor(texture, 0, {16, 32, 64, 0}));
+        assert(hasColor(texture, 1, {80, 96, 112, 128}));
+        assert(hasColor(texture, 2, {80, 96, 112, 64}));
+    }
+    rgbPng[33 + transparency.size() - 1] ^= 1u; // Ancillary chunk CRC.
+    write(opaquePath, rgbPng);
+    assert(!mods::load(opaquePath, 2, 1, true, texture, true));
     assert(mods::mappedImage(mappedFolder, "missing.png").empty());
 
     for (const auto invalid : {u8"../outside.png", u8"nested/../outside.png", u8"nested//path.png",
