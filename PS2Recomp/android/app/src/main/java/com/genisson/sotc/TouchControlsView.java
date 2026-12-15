@@ -71,6 +71,7 @@ public final class TouchControlsView extends View {
     private float cameraSensitivity;
     private boolean invertCameraX;
     private boolean invertCameraY;
+    private boolean gameplayControlsEnabled;
     private boolean editing;
     private boolean cameraIdlePosted;
     private boolean touchSequence;
@@ -109,6 +110,7 @@ public final class TouchControlsView extends View {
                 .35f, 2.5f, DEFAULT_CAMERA_SENSITIVITY);
         invertCameraX = preferences.getBoolean("invert-camera-x", false);
         invertCameraY = preferences.getBoolean("invert-camera-y", false);
+        gameplayControlsEnabled = preferences.getBoolean("gameplay-controls-enabled", true);
         input.configureCamera(cameraSensitivity, invertCameraX, invertCameraY);
         for (Control control : controls) restoreControlPosition(control);
         restoreControlPosition(menu);
@@ -173,6 +175,18 @@ public final class TouchControlsView extends View {
         return editing;
     }
 
+    boolean areGameplayControlsEnabled() {
+        return gameplayControlsEnabled;
+    }
+
+    void setGameplayControlsEnabled(boolean enabled) {
+        if (gameplayControlsEnabled == enabled) return;
+        releaseAll();
+        gameplayControlsEnabled = enabled;
+        preferences.edit().putBoolean("gameplay-controls-enabled", enabled).apply();
+        invalidate();
+    }
+
     public float getControlScale() {
         return controlScale;
     }
@@ -232,6 +246,7 @@ public final class TouchControlsView extends View {
         cameraSensitivity = DEFAULT_CAMERA_SENSITIVITY;
         invertCameraX = false;
         invertCameraY = false;
+        gameplayControlsEnabled = true;
         applyCameraSettings();
         clearSavedLayout(preferences.edit().clear());
     }
@@ -412,6 +427,7 @@ public final class TouchControlsView extends View {
             }
             return;
         }
+        if (!editing && !gameplayControlsEnabled) return;
         Control control = controlAt(x, y);
         if (editing) {
             if (dragPointer == -1 && control != null) {
@@ -449,6 +465,7 @@ public final class TouchControlsView extends View {
             }
             return;
         }
+        if (!gameplayControlsEnabled) return;
         int cameraIndex = event.findPointerIndex(input.cameraPointerId());
         if (cameraIndex >= 0) {
             for (int sample = 0; sample < event.getHistorySize(); sample++) {
@@ -615,12 +632,14 @@ public final class TouchControlsView extends View {
         if (editing) {
             drawEditor(canvas);
         }
-        drawDpad(canvas);
-        for (Control control : controls) {
-            if (control == movement) {
-                drawMovement(canvas);
-            } else if (control != dpad) {
-                drawButton(canvas, control, (drawnButtons & control.button) != 0);
+        if (editing || gameplayControlsEnabled) {
+            drawDpad(canvas);
+            for (Control control : controls) {
+                if (control == movement) {
+                    drawMovement(canvas);
+                } else if (control != dpad) {
+                    drawButton(canvas, control, (drawnButtons & control.button) != 0);
+                }
             }
         }
         drawButton(canvas, menu, menuPointer != -1 || editing);

@@ -75,6 +75,7 @@
     <string name="game_menu_language">Menu language</string>
     <string name="game_follow_launcher">Follow the app</string>
     <string name="game_move_buttons">Move buttons</string>
+    <string name="game_touch_controls">Touch controls</string>
     <string name="game_control_scale">Control size</string>
     <string name="game_control_opacity">Control opacity</string>
     <string name="game_camera_sensitivity">Camera sensitivity</string>
