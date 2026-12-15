@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="controller_physical_title">ゲームコントローラー</string>
+    <string name="controller_choose">コントローラーを選択</string>
+    <string name="controller_waiting">コントローラーを接続</string>
+    <string name="controller_connection_help">USB ケーブルで接続するか、Bluetooth でペアリングしてください。</string>
+    <string name="controller_automatic_active">自動割り当てを使用中</string>
+    <string name="controller_custom_active">カスタム割り当てを使用中</string>
+    <string name="controller_manual_required">このコントローラーの割り当てを設定してください。</string>
+    <string name="controller_test_hint">ボタンを押したり、スティックを動かしたりして動作を確認できます。</string>
+    <string name="controller_test">入力をテスト</string>
+    <string name="controller_finish_test">テストを終了</string>
+    <string name="controller_test_exit">%1$sを長押しするか、戻る操作でテストを終了してください。</string>
+    <string name="controller_active_inputs">入力中：%1$s</string>
+    <string name="controller_left_stick">左スティック</string>
+    <string name="controller_right_stick">右スティック</string>
+    <string name="controller_map_manual">手動で割り当て</string>
+    <string name="controller_restore">自動割り当てに戻す</string>
+    <string name="controller_restore_help">このコントローラーのカスタム割り当てが削除されます。</string>
+    <string name="controller_deadzone_label">スティックのデッドゾーン</string>
+    <string name="controller_deadzone_value">スティックのデッドゾーン · %1$d%%</string>
+    <string name="controller_mapping_step">入力 %1$d / %2$d</string>
+    <string name="controller_mapping_done">割り当て完了</string>
+    <string name="controller_release">ボタンを離し、スティックを中央に戻してください。</string>
+    <string name="controller_press_input">%1$sを押してください。</string>
+    <string name="controller_move_input">%1$sに倒してください。</string>
+    <string name="controller_save_help">ゲームで使うには、割り当てを保存してください。</string>
+    <string name="controller_previous_input">前の入力</string>
+    <string name="controller_skip">入力をスキップ</string>
+    <string name="controller_save">割り当てを保存</string>
+    <string name="controller_cancel_mapping">割り当てをキャンセル</string>
+    <string name="controller_disconnected">設定中にコントローラーが切断されました。</string>
+    <string name="controller_save_failed">コントローラー設定を保存できませんでした。</string>
+    <string-array name="controller_playstation_face">
+        <item>×</item>
+        <item>○</item>
+        <item>□</item>
+        <item>△</item>
+    </string-array>
+    <string-array name="controller_controls">
+        <item>× / A</item>
+        <item>○ / B</item>
+        <item>□ / X</item>
+        <item>△ / Y</item>
+        <item>Select</item>
+        <item>Start</item>
+        <item>L1 / LB</item>
+        <item>R1 / RB</item>
+        <item>L2 / LT</item>
+        <item>R2 / RT</item>
+        <item>L3</item>
+        <item>R3</item>
+        <item>方向キー上</item>
+        <item>方向キー下</item>
+        <item>方向キー左</item>
+        <item>方向キー右</item>
+        <item>左スティックを右</item>
+        <item>左スティックを下</item>
+        <item>右スティックを右</item>
+        <item>右スティックを下</item>
+    </string-array>
+</resources>

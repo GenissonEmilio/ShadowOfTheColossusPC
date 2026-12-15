@@ -2,20 +2,19 @@ package com.genisson.sotc;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
-import android.graphics.Insets;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
-import android.os.Build;
 import android.os.SystemClock;
-import android.view.DisplayCutout;
+import android.util.TypedValue;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.WindowInsets;
 
 public final class TouchControlsView extends View {
     public interface Listener {
@@ -40,6 +39,8 @@ public final class TouchControlsView extends View {
     private final SharedPreferences preferences;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
+    private final Rect safeBounds = new Rect();
+    private final Rect textBounds = new Rect();
     private final Shader swordGlow = new RadialGradient(0, SWORD_TIP_Y, SWORD_GLOW_RADIUS,
             0xeeffbd4f, 0x00ffbd4f, Shader.TileMode.CLAMP);
     private final Typeface labelTypeface = Typeface.create("sans-serif-medium", Typeface.NORMAL);
@@ -65,6 +66,8 @@ public final class TouchControlsView extends View {
     private String menuDescription;
     private String editorDrag;
     private String editorFinish;
+    private float editorDragSize;
+    private float editorFinishSize;
     private Listener listener;
     private float controlScale;
     private float opacity;
@@ -82,10 +85,7 @@ public final class TouchControlsView extends View {
     private Control dragControl;
     private float dragOffsetX;
     private float dragOffsetY;
-    private int cutoutLeft;
-    private int cutoutTop;
-    private int cutoutRight;
-    private int cutoutBottom;
+    private boolean hasSafeBounds;
     private float safeLeft;
     private float safeTop;
     private float safeRight;
@@ -131,6 +131,7 @@ public final class TouchControlsView extends View {
         for (Control control : controls) {
             if (control.label != 0) setControlLabel(control, labels);
         }
+        updateEditorTextSizes();
         setContentDescription(editing ? editorFinish : menuDescription);
         invalidate();
     }
@@ -141,14 +142,34 @@ public final class TouchControlsView extends View {
     }
 
     private void updateLabelSize(Control control) {
-        control.labelSize = control.radius * .365f;
-        paint.setTypeface(labelTypeface);
+        float radius = control.radius;
+        float preferred = Math.max(radius * .365f, textPixels(10));
+        control.labelSize = fitText(control.localizedLabel, Math.min(preferred, radius * .49f),
+                radius * 1.54f, radius * .42f);
         paint.setTextSize(control.labelSize);
-        float width = paint.measureText(control.localizedLabel);
-        float maxWidth = control.radius * 1.54f;
-        if (width > maxWidth) {
-            control.labelSize = paint.getTextSize() * maxWidth / width;
-        }
+        paint.getTextBounds(control.localizedLabel, 0, control.localizedLabel.length(), textBounds);
+        control.labelBaseline = radius * .50f - textBounds.exactCenterY();
+    }
+
+    private float textPixels(float sp) {
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, getResources().getDisplayMetrics());
+    }
+
+    private float fitText(String text, float preferred, float maxWidth, float maxHeight) {
+        paint.setTypeface(labelTypeface);
+        paint.setTextSize(preferred);
+        paint.getTextBounds(text, 0, text.length(), textBounds);
+        float width = Math.max(paint.measureText(text), textBounds.width());
+        float widthFit = width > maxWidth ? maxWidth / width : 1;
+        float heightFit = textBounds.height() > maxHeight ? maxHeight / textBounds.height() : 1;
+        return preferred * Math.min(widthFit, heightFit);
+    }
+
+    private void updateEditorTextSizes() {
+        float maxWidth = (safeRight - safeLeft) * .92f;
+        float maxHeight = shortSide * .065f;
+        editorDragSize = fitText(editorDrag, Math.max(shortSide * .034f, textPixels(16)), maxWidth, maxHeight);
+        editorFinishSize = fitText(editorFinish, Math.max(shortSide * .029f, textPixels(14)), maxWidth, maxHeight);
     }
 
     public void setListener(Listener listener) {
@@ -278,12 +299,6 @@ public final class TouchControlsView extends View {
     }
 
     @Override
-    protected void onAttachedToWindow() {
-        super.onAttachedToWindow();
-        requestApplyInsets();
-    }
-
-    @Override
     protected void onDetachedFromWindow() {
         releaseAll();
         super.onDetachedFromWindow();
@@ -297,29 +312,23 @@ public final class TouchControlsView extends View {
         }
     }
 
+    void setSafeBounds(Rect bounds) {
+        if (hasSafeBounds && bounds.equals(safeBounds)) return;
+        releaseAll();
+        hasSafeBounds = true;
+        safeBounds.set(bounds);
+        layoutControls();
+    }
+
     @Override
-    public WindowInsets onApplyWindowInsets(WindowInsets insets) {
-        DisplayCutout cutout = insets.getDisplayCutout();
-        int left = cutout == null ? 0 : cutout.getSafeInsetLeft();
-        int top = cutout == null ? 0 : cutout.getSafeInsetTop();
-        int right = cutout == null ? 0 : cutout.getSafeInsetRight();
-        int bottom = cutout == null ? 0 : cutout.getSafeInsetBottom();
-        if (cutout != null && Build.VERSION.SDK_INT >= 30) {
-            Insets waterfall = cutout.getWaterfallInsets();
-            left = Math.max(left, waterfall.left);
-            top = Math.max(top, waterfall.top);
-            right = Math.max(right, waterfall.right);
-            bottom = Math.max(bottom, waterfall.bottom);
+    protected void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        for (Control control : controls) {
+            if (control.label != 0) updateLabelSize(control);
         }
-        if (left != cutoutLeft || top != cutoutTop || right != cutoutRight || bottom != cutoutBottom) {
-            releaseAll();
-            cutoutLeft = left;
-            cutoutTop = top;
-            cutoutRight = right;
-            cutoutBottom = bottom;
-            layoutControls();
-        }
-        return super.onApplyWindowInsets(insets);
+        updateLabelSize(menu);
+        updateEditorTextSizes();
+        invalidate();
     }
 
     @Override
@@ -330,16 +339,17 @@ public final class TouchControlsView extends View {
     }
 
     private void layoutControls() {
-        safeLeft = cutoutLeft;
-        safeTop = cutoutTop;
-        safeRight = Math.max(safeLeft, getWidth() - cutoutRight);
-        safeBottom = Math.max(safeTop, getHeight() - cutoutBottom);
+        safeLeft = hasSafeBounds ? Math.max(0, Math.min(safeBounds.left, getWidth())) : 0;
+        safeTop = hasSafeBounds ? Math.max(0, Math.min(safeBounds.top, getHeight())) : 0;
+        safeRight = hasSafeBounds ? Math.max(safeLeft, Math.min(safeBounds.right, getWidth())) : getWidth();
+        safeBottom = hasSafeBounds ? Math.max(safeTop, Math.min(safeBounds.bottom, getHeight())) : getHeight();
         shortSide = Math.min(safeRight - safeLeft, safeBottom - safeTop);
         for (Control control : controls) {
             layoutControl(control, controlScale);
         }
         layoutControl(menu, controlScale);
         input.configureGeometry(movement.x, movement.y, .67f * movement.radius, shortSide);
+        updateEditorTextSizes();
         invalidate();
     }
 
@@ -629,6 +639,8 @@ public final class TouchControlsView extends View {
         if (shortSide == 0) {
             return;
         }
+        canvas.save();
+        canvas.clipRect(safeLeft, safeTop, safeRight, safeBottom);
         if (editing) {
             drawEditor(canvas);
         }
@@ -643,6 +655,7 @@ public final class TouchControlsView extends View {
             }
         }
         drawButton(canvas, menu, menuPointer != -1 || editing);
+        canvas.restore();
     }
 
     private void drawEditor(Canvas canvas) {
@@ -650,14 +663,14 @@ public final class TouchControlsView extends View {
         canvas.drawRect(safeLeft, safeTop, safeRight, safeBottom, paint);
         paint.setTypeface(labelTypeface);
         paint.setTextAlign(Paint.Align.CENTER);
-        paint.setTextSize(shortSide * .034f);
+        paint.setTextSize(editorDragSize);
         fill(IVORY, 1);
         float x = (safeLeft + safeRight) / 2;
         float y = safeTop + (safeBottom - safeTop) * .49f;
         canvas.drawText(editorDrag, x, y, paint);
-        paint.setTextSize(shortSide * .029f);
+        paint.setTextSize(editorFinishSize);
         fill(BRONZE, 1);
-        canvas.drawText(editorFinish, x, y + shortSide * .045f, paint);
+        canvas.drawText(editorFinish, x, y + Math.max(shortSide * .045f, editorFinishSize * 1.25f), paint);
     }
 
     private void drawMovement(Canvas canvas) {
@@ -739,7 +752,7 @@ public final class TouchControlsView extends View {
                 canvas.drawText("L1", control.x, control.y - control.radius * .03f, paint);
             }
             paint.setTextSize(control.labelSize);
-            canvas.drawText(control.localizedLabel, control.x, control.y + control.radius * .60f, paint);
+            canvas.drawText(control.localizedLabel, control.x, control.y + control.labelBaseline, paint);
         }
     }
 
@@ -960,6 +973,7 @@ public final class TouchControlsView extends View {
         float y;
         float radius;
         float labelSize;
+        float labelBaseline;
 
         Control(String key, int label, int button, float anchorX, float anchorY, float baseRadius) {
             this.key = key;

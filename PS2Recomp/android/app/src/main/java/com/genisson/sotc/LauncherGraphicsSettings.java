@@ -62,13 +62,12 @@ final class LauncherGraphicsSettings {
             return insets;
         });
 
-        LinearLayout header = new LinearLayout(activity);
+        WidthLayout header = new WidthLayout();
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(20), dp(12), dp(20), dp(12));
         root.addView(header, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
         Button back = action(text(R.string.game_menu_back), false);
-        back.setText(text(R.string.launcher_settings_back_button, text(R.string.game_menu_back)));
         back.setContentDescription(text(R.string.game_menu_back));
         back.setOnClickListener(view -> goBack());
         header.addView(back, new LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
@@ -84,6 +83,12 @@ final class LauncherGraphicsSettings {
         sigil.setImageResource(R.drawable.ic_launcher_sigil);
         sigil.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         header.addView(sigil, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        header.onWidthChanged = width -> {
+            boolean compact = width < widthForText(300);
+            back.setText(text(R.string.launcher_settings_back_button,
+                    compact ? "" : text(R.string.game_menu_back)).trim());
+            sigil.setVisibility(compact ? View.GONE : View.VISIBLE);
+        };
 
         View divider = new View(activity);
         divider.setBackgroundColor(0xff554633);
@@ -113,14 +118,17 @@ final class LauncherGraphicsSettings {
         ScrollView scroll = new ScrollView(activity);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout frame = vertical();
-        frame.setGravity(Gravity.CENTER_HORIZONTAL);
-        int width = activity.getResources().getConfiguration().screenWidthDp;
-        int margin = width < 340 ? 14 : 20;
-        frame.setPadding(dp(margin), dp(16), dp(margin), dp(24));
+        FrameLayout frame = new FrameLayout(activity);
+        frame.setPadding(dp(20), dp(16), dp(20), dp(24));
         scroll.addView(frame, new ScrollView.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
-        rows = vertical();
-        frame.addView(rows, new LinearLayout.LayoutParams(width > 980 ? dp(940) : MATCH_PARENT, WRAP_CONTENT));
+        rows = new LinearLayout(activity) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int width = Math.min(MeasureSpec.getSize(widthSpec), dp(940));
+                super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightSpec);
+            }
+        };
+        rows.setOrientation(LinearLayout.VERTICAL);
+        frame.addView(rows, new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
         Page page = new Page(title, scroll, new ArrayList<>());
         pages.addLast(page);
         build.run();
@@ -156,13 +164,12 @@ final class LauncherGraphicsSettings {
             note(R.string.game_renderer_gles_status, false);
         }
 
-        boolean wide = activity.getResources().getConfiguration().screenWidthDp >= 700;
-        LinearLayout groups = new LinearLayout(activity);
-        groups.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        WidthLayout groups = new WidthLayout();
         add(page, groups, 14);
 
         rows = panel();
-        addGroup(groups, rows, wide, false);
+        LinearLayout quality = rows;
+        groups.addView(quality);
         note(R.string.game_quality, true);
         String[] profiles = strings(R.array.game_profiles);
         optionChoice(R.string.game_preset, PRESET, Arrays.copyOf(profiles, profiles.length - 1));
@@ -175,7 +182,14 @@ final class LauncherGraphicsSettings {
         effects.setOnClickListener(view -> pushPage(R.string.game_effects, this::buildEffects));
 
         rows = panel();
-        addGroup(groups, rows, wide, true);
+        LinearLayout audioVideo = rows;
+        groups.addView(audioVideo);
+        groups.onWidthChanged = width -> {
+            boolean wide = width >= widthForText(660);
+            groups.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+            quality.setLayoutParams(groupLayout(wide, false));
+            audioVideo.setLayoutParams(groupLayout(wide, true));
+        };
         note(R.string.game_av, true);
         optionToggle(R.string.game_vsync, VSYNC);
         optionToggle(R.string.game_cap30, CAP_30);
@@ -192,10 +206,7 @@ final class LauncherGraphicsSettings {
 
     private void rendererChoices() {
         note(R.string.game_renderer, false);
-        boolean compact = activity.getResources().getConfiguration().screenWidthDp < 360
-                || activity.getResources().getConfiguration().fontScale >= 1.3f;
-        LinearLayout options = new LinearLayout(activity);
-        options.setOrientation(compact ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        WidthLayout options = new WidthLayout();
         add(rows, options, 8);
         String[] names = strings(R.array.game_renderers);
         for (int i = 0; i < names.length; ++i) {
@@ -204,13 +215,7 @@ final class LauncherGraphicsSettings {
             button.setGravity(Gravity.CENTER);
             button.setTextSize(14);
             button.setLetterSpacing(0f);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(compact ? MATCH_PARENT : 0,
-                    compact ? WRAP_CONTENT : MATCH_PARENT, compact ? 0 : 1);
-            if (i > 0) {
-                if (compact) params.topMargin = dp(8);
-                else params.setMarginStart(dp(8));
-            }
-            options.addView(button, params);
+            options.addView(button);
             refresh(() -> {
                 select(button, renderer == GraphicsRenderer.requested(activity));
                 button.setPaddingRelative(dp(6), dp(9), dp(6), dp(9));
@@ -220,6 +225,19 @@ final class LauncherGraphicsSettings {
                 refreshVisiblePages();
             });
         }
+        options.onWidthChanged = width -> {
+            boolean wide = width >= widthForText(288);
+            options.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+            for (int i = 0; i < options.getChildCount(); i++) {
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                        wide ? 0 : MATCH_PARENT, wide ? MATCH_PARENT : WRAP_CONTENT, wide ? 1 : 0);
+                if (i > 0) {
+                    if (wide) params.setMarginStart(dp(8));
+                    else params.topMargin = dp(8);
+                }
+                options.getChildAt(i).setLayoutParams(params);
+            }
+        };
     }
 
     private void buildEffects() {
@@ -371,14 +389,14 @@ final class LauncherGraphicsSettings {
         LauncherScreen.styleAction(button, highlighted);
     }
 
-    private void addGroup(LinearLayout groups, LinearLayout group, boolean wide, boolean second) {
+    private LinearLayout.LayoutParams groupLayout(boolean wide, boolean second) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 wide ? 0 : MATCH_PARENT, WRAP_CONTENT, wide ? 1 : 0);
         if (second) {
             if (wide) params.setMarginStart(dp(14));
             else params.topMargin = dp(14);
         }
-        groups.addView(group, params);
+        return params;
     }
 
     private LinearLayout panel() {
@@ -416,6 +434,29 @@ final class LauncherGraphicsSettings {
         }
         add(rows, view, heading ? 0 : 8);
         return view;
+    }
+
+    private final class WidthLayout extends LinearLayout {
+        private IntConsumer onWidthChanged;
+        private int contentWidth = -1;
+
+        WidthLayout() {
+            super(activity);
+        }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            int width = MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
+            if (width != contentWidth) {
+                contentWidth = width;
+                onWidthChanged.accept(width);
+            }
+            super.onMeasure(widthSpec, heightSpec);
+        }
+    }
+
+    private int widthForText(int widthDp) {
+        float fontScale = activity.getResources().getConfiguration().fontScale;
+        return Math.round(dp(widthDp) * Math.max(1f, fontScale));
     }
 
     private int dp(int value) { return LauncherScreen.dp(activity, value); }

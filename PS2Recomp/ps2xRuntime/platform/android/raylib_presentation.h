@@ -22,8 +22,10 @@ typedef void (*SotcAndroidPresentationCallback)(enum SotcAndroidPresentationEven
 // the raylib EGL context and Android native app glue callbacks are owned.
 ANativeWindow *sotcAndroidNativeWindow(void);
 bool sotcAndroidActivityResumed(void);
+bool sotcAndroidEglWindowDetached(void);
 bool sotcAndroidDetachEglWindow(void);
 bool sotcAndroidRestoreEglWindow(void);
+void sotcAndroidWaitForInputEvents(void);
 void sotcAndroidSetPresentationCallback(SotcAndroidPresentationCallback callback);
 void sotcAndroidRequestClose(void);
 

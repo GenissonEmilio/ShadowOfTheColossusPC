@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="controller_physical_title">Physical controller</string>
+    <string name="controller_choose">Choose controller</string>
+    <string name="controller_waiting">Connect a controller</string>
+    <string name="controller_connection_help">Use a USB cable or pair over Bluetooth.</string>
+    <string name="controller_automatic_active">Automatic mapping active</string>
+    <string name="controller_custom_active">Custom mapping active</string>
+    <string name="controller_manual_required">Set up the mapping for this controller.</string>
+    <string name="controller_test_hint">Press buttons or move the sticks to test them.</string>
+    <string name="controller_test">Test inputs</string>
+    <string name="controller_finish_test">Exit input test</string>
+    <string name="controller_test_exit">Hold %1$s or use Back to exit the test.</string>
+    <string name="controller_active_inputs">Active: %1$s</string>
+    <string name="controller_left_stick">Left stick</string>
+    <string name="controller_right_stick">Right stick</string>
+    <string name="controller_map_manual">Map manually</string>
+    <string name="controller_restore">Restore automatic mapping</string>
+    <string name="controller_restore_help">This controller’s custom bindings will be removed.</string>
+    <string name="controller_deadzone_label">Stick deadzone</string>
+    <string name="controller_deadzone_value">Stick deadzone · %1$d%%</string>
+    <string name="controller_mapping_step">Input %1$d of %2$d</string>
+    <string name="controller_mapping_done">Mapping complete</string>
+    <string name="controller_release">Release the buttons and center the sticks.</string>
+    <string name="controller_press_input">Press %1$s.</string>
+    <string name="controller_move_input">Move %1$s.</string>
+    <string name="controller_save_help">Save the bindings to use them in the game.</string>
+    <string name="controller_previous_input">Previous input</string>
+    <string name="controller_skip">Skip input</string>
+    <string name="controller_save">Save mapping</string>
+    <string name="controller_cancel_mapping">Cancel mapping</string>
+    <string name="controller_disconnected">The controller disconnected during setup.</string>
+    <string name="controller_save_failed">Could not save controller settings.</string>
+    <string-array name="controller_playstation_face">
+        <item>Cross</item>
+        <item>Circle</item>
+        <item>Square</item>
+        <item>Triangle</item>
+    </string-array>
+    <string-array name="controller_controls">
+        <item>Cross / A</item>
+        <item>Circle / B</item>
+        <item>Square / X</item>
+        <item>Triangle / Y</item>
+        <item>Select</item>
+        <item>Start</item>
+        <item>L1 / LB</item>
+        <item>R1 / RB</item>
+        <item>L2 / LT</item>
+        <item>R2 / RT</item>
+        <item>L3</item>
+        <item>R3</item>
+        <item>D-pad up</item>
+        <item>D-pad down</item>
+        <item>D-pad left</item>
+        <item>D-pad right</item>
+        <item>the left stick right</item>
+        <item>the left stick down</item>
+        <item>the right stick right</item>
+        <item>the right stick down</item>
+    </string-array>
+</resources>

@@ -13,6 +13,11 @@
 #include "shaders/native_shadow_spv.h"
 #include "runtime/ps2_stats.h"
 
+#if defined(__ANDROID__)
+#include "vk_android_texture_cache.h"
+#include <unistd.h>
+#endif
+
 #if defined(PS2X_HAVE_VULKAN)
 #include "runtime/native_tuning.h"
 #endif
@@ -55,7 +60,16 @@ namespace native_renderer::detail
         using namespace vulkan_shaders;
 
         constexpr VkFormat kColorFormat = VK_FORMAT_R8G8B8A8_UNORM;
+        constexpr VkImageUsageFlags kShadowMaskUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
         constexpr uint64_t kUnusedFrames = 1800;
+#if defined(__ANDROID__)
+        uint64_t androidTextureBudget()
+        {
+            const long pages = sysconf(_SC_PHYS_PAGES), pageBytes = sysconf(_SC_PAGESIZE);
+            const uint64_t physicalBytes = pages > 0 && pageBytes > 0 ? static_cast<uint64_t>(pages) * pageBytes : 0;
+            return androidTextureCacheBudget(physicalBytes);
+        }
+#endif
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
         constexpr bool kDesktopSkinning = true;
 #else
@@ -512,7 +526,9 @@ namespace native_renderer::detail
             void deviceFailed();
             void diagnose(Diagnostic category, const char *message);
             bool createCommands();
-            bool createRenderPass(VkAttachmentLoadOp colorLoad, VkAttachmentLoadOp depthLoad, VkRenderPass &pass);
+            bool createRenderPasses();
+            bool createRenderPass(VkAttachmentLoadOp colorLoad, VkAttachmentLoadOp depthLoad, VkRenderPass &pass,
+                                  VkFormat colorFormat = kColorFormat);
             bool createLayouts();
             bool createSamplers();
             bool createPipelines();
@@ -520,7 +536,7 @@ namespace native_renderer::detail
                                 bool color, VkPipeline &pipeline, GeometryInput input = GeometryInput::Rigid);
             bool createTarget(VkExtent2D extent);
             bool createGeometryFramebuffer(VkImageView color, VkImageView depth, VkExtent2D extent,
-                                           VkFramebuffer &framebuffer);
+                                           VkFramebuffer &framebuffer, VkRenderPass pass = VK_NULL_HANDLE);
             bool prepareEffects();
             bool prepareScreenEffects();
             bool prepareShadows();
@@ -564,6 +580,10 @@ namespace native_renderer::detail
             void publishReadback();
             void clearRecording();
             void evictUnused();
+            void releaseCachedTexture(std::shared_ptr<Texture> &texture);
+#if defined(__ANDROID__)
+            void trimTextureCache();
+#endif
             void deferTextureRelease(std::shared_ptr<Texture> &texture);
             void releaseDeferredTextures(size_t limit);
 
@@ -575,6 +595,7 @@ namespace native_renderer::detail
             TemporalHistory m_history{m_context};
             std::unique_ptr<FrameSink> m_sink;
             VkFormat m_depthFormat = VK_FORMAT_UNDEFINED;
+            VkFormat m_shadowMaskFormat = kColorFormat;
             bool m_hasStencil = false;
             VkCommandPool m_commandPool = VK_NULL_HANDLE;
             VkCommandBuffer m_cmd = VK_NULL_HANDLE;
@@ -584,6 +605,7 @@ namespace native_renderer::detail
             bool m_geometryInFlight = false;
             bool m_commitHistory = false, m_commitBloom = false, m_commitGsBloom = false;
             VkRenderPass m_renderPass = VK_NULL_HANDLE, m_resumePass = VK_NULL_HANDLE, m_glowPass = VK_NULL_HANDLE;
+            VkRenderPass m_shadowMaskPass = VK_NULL_HANDLE;
             std::array<VkDescriptorSetLayout, 2> m_setLayouts{};
             VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
             using GeometryPipelines = std::array<std::array<VkPipeline, static_cast<size_t>(Depth::Count)>, 4>;
@@ -615,6 +637,9 @@ namespace native_renderer::detail
             VkDeviceSize m_deferredTextureBytes = 0;
             bool m_deferTextureRelease = false;
             std::unordered_map<uint64_t, std::shared_ptr<Texture>> m_textures;
+#if defined(__ANDROID__)
+            AndroidTextureCache m_androidTextureCache{androidTextureBudget()};
+#endif
             std::shared_ptr<Texture> m_white;
             std::vector<TextureUpload> m_uploads;
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
@@ -701,6 +726,8 @@ namespace native_renderer::detail
             for (auto layout : m_setLayouts)
                 if (layout)
                     vkDestroyDescriptorSetLayout(device, layout, nullptr);
+            if (m_shadowMaskPass && m_shadowMaskPass != m_glowPass)
+                vkDestroyRenderPass(device, m_shadowMaskPass, nullptr);
             if (m_glowPass)
                 vkDestroyRenderPass(device, m_glowPass, nullptr);
             if (m_resumePass)
@@ -764,7 +791,27 @@ namespace native_renderer::detail
                     }
                 return false;
             };
-#if !defined(__ANDROID__)
+#if defined(__ANDROID__)
+            // The volume shader relies on depth clamp to keep the stencil
+            // volume closed when its geometry crosses a depth plane.
+            if (m_context.features.depthClamp)
+            {
+                constexpr VkImageUsageFlags usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+                for (const VkFormat format : {VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT})
+                {
+                    if (!m_context.supportsFormat(format, VK_IMAGE_TILING_OPTIMAL, depthFeatures))
+                        continue;
+                    VkImageFormatProperties image{};
+                    if (vkGetPhysicalDeviceImageFormatProperties(m_context.physicalDevice, format, VK_IMAGE_TYPE_2D,
+                            VK_IMAGE_TILING_OPTIMAL, usage, 0, &image) != VK_SUCCESS ||
+                        !(image.sampleCounts & VK_SAMPLE_COUNT_1_BIT))
+                        continue;
+                    m_depthFormat = format;
+                    m_hasStencil = true;
+                    break;
+                }
+            }
+#else
             m_hasStencil = chooseDepth({VK_FORMAT_D32_SFLOAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT});
 #endif
             if (!m_hasStencil)
@@ -779,12 +826,9 @@ namespace native_renderer::detail
             m_uniformStride = (sizeof(GeometryUniforms) + alignment - 1) & ~(alignment - 1);
             const uint8_t white[] = {255, 255, 255, 128};
             m_white = std::make_shared<Texture>(m_context);
-            if (!createCommands() ||
-                !createRenderPass(VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, m_renderPass) ||
-                !createRenderPass(VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, m_resumePass) ||
-                !createRenderPass(VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_LOAD, m_glowPass) ||
-                !createLayouts() || !createSamplers() || !createPipelines() ||
-                !check(m_effects.initialize(kColorFormat, m_hasStencil ? m_renderPass : VK_NULL_HANDLE), "create fullscreen effects") ||
+            if (!createCommands() || !createRenderPasses() || !createLayouts() || !createSamplers() || !createPipelines() ||
+                !check(m_effects.initialize(kColorFormat, m_shadowMaskPass, m_hasStencil ? m_renderPass : VK_NULL_HANDLE),
+                       "create fullscreen effects") ||
                 !queueTexture(m_white, {1, 1}, white, 1))
             {
                 error = m_error;
@@ -915,11 +959,45 @@ namespace native_renderer::detail
                 check(vkCreateFence(m_context.device, &fence, nullptr, &m_finished), "create geometry fence");
         }
 
-        bool VulkanBackend::createRenderPass(VkAttachmentLoadOp colorLoad, VkAttachmentLoadOp depthLoad, VkRenderPass &pass)
+        bool VulkanBackend::createRenderPasses()
+        {
+            if (!createRenderPass(VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR, m_renderPass) ||
+                !createRenderPass(VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_LOAD_OP_LOAD, m_resumePass) ||
+                !createRenderPass(VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_LOAD, m_glowPass))
+                return false;
+            if (!m_hasStencil)
+                return true;
+
+#if defined(__ANDROID__)
+            // Shadow reduction samples the resolved stencil from the red channel.
+            constexpr auto format = VK_FORMAT_R8_UNORM;
+            constexpr auto features = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+                VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+            VkImageFormatProperties image{};
+            const auto &limits = m_context.properties.limits;
+            if (m_context.supportsFormat(format, VK_IMAGE_TILING_OPTIMAL, features) &&
+                vkGetPhysicalDeviceImageFormatProperties(m_context.physicalDevice, format, VK_IMAGE_TYPE_2D,
+                    VK_IMAGE_TILING_OPTIMAL, kShadowMaskUsage, 0, &image) == VK_SUCCESS &&
+                (image.sampleCounts & VK_SAMPLE_COUNT_1_BIT) &&
+                image.maxExtent.width >= std::min({limits.maxImageDimension2D, limits.maxFramebufferWidth,
+                                                   limits.maxViewportDimensions[0]}) &&
+                image.maxExtent.height >= std::min({limits.maxImageDimension2D, limits.maxFramebufferHeight,
+                                                    limits.maxViewportDimensions[1]}))
+            {
+                m_shadowMaskFormat = format;
+                return createRenderPass(VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_LOAD, m_shadowMaskPass, format);
+            }
+#endif
+            m_shadowMaskPass = m_glowPass;
+            return true;
+        }
+
+        bool VulkanBackend::createRenderPass(VkAttachmentLoadOp colorLoad, VkAttachmentLoadOp depthLoad,
+                                             VkRenderPass &pass, VkFormat colorFormat)
         {
             std::array<VkAttachmentDescription, 2> attachments{};
             auto &color = attachments[0];
-            color.format = kColorFormat;
+            color.format = colorFormat;
             color.samples = VK_SAMPLE_COUNT_1_BIT;
             color.loadOp = colorLoad;
             color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -1239,12 +1317,12 @@ namespace native_renderer::detail
         }
 
         bool VulkanBackend::createGeometryFramebuffer(VkImageView color, VkImageView depth, VkExtent2D extent,
-                                                       VkFramebuffer &framebuffer)
+                                                       VkFramebuffer &framebuffer, VkRenderPass pass)
         {
             const VkImageView attachments[] = {color, depth};
             VkFramebufferCreateInfo info{};
             info.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-            info.renderPass = m_renderPass;
+            info.renderPass = pass ? pass : m_renderPass;
             info.attachmentCount = static_cast<uint32_t>(std::size(attachments));
             info.pAttachments = attachments;
             info.width = extent.width;
@@ -1329,10 +1407,14 @@ namespace native_renderer::detail
             }
 
             auto mask = std::make_unique<Image>(m_context);
-            constexpr auto usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-            if (!check(mask->create(extent, kColorFormat, 1, usage, VK_IMAGE_ASPECT_COLOR_BIT), "create shadow mask") ||
-                !createGeometryFramebuffer(mask->view, target.depth.view, extent, target.shadowFramebuffer))
+            if (!check(mask->create(extent, m_shadowMaskFormat, 1, kShadowMaskUsage, VK_IMAGE_ASPECT_COLOR_BIT), "create shadow mask") ||
+                !createGeometryFramebuffer(mask->view, target.depth.view, extent, target.shadowFramebuffer, m_shadowMaskPass))
                 return false;
+#if defined(__ANDROID__)
+            if (m_shadowMaskFormat == VK_FORMAT_R8_UNORM)
+                std::fprintf(stderr, "[vulkan] Android R8 shadow mask %ux%u (%llu bytes)\n", extent.width, extent.height,
+                             static_cast<unsigned long long>(mask->allocationBytes()));
+#endif
             target.shadowMask = std::move(mask);
             target.shadowSmall = std::move(scratch);
             return true;
@@ -1781,14 +1863,28 @@ namespace native_renderer::detail
         {
             if (!id || m_deviceFailed)
                 return;
-            if (m_geometryInFlight)
-                if (const auto old = m_textures.find(id); old != m_textures.end())
-                    m_replacedTextures.push_back(old->second);
+            const auto old = m_textures.find(id);
+            if (m_geometryInFlight && old != m_textures.end())
+                m_replacedTextures.push_back(old->second);
+#if defined(__ANDROID__)
+            const auto previousBytes = old != m_textures.end() ? old->second->allocationBytes() : 0;
+#endif
             auto texture = std::make_shared<Texture>(m_context);
             if (queueTexture(texture, {width, height}, pixels, std::max(1u, levels)))
-                m_textures.insert_or_assign(id, std::move(texture));
-            else
-                m_textures.erase(id);
+            {
+                [[maybe_unused]] const auto cached = m_textures.insert_or_assign(id, std::move(texture)).first;
+#if defined(__ANDROID__)
+                // The allocation accounts for every mip, including driver padding.
+                m_androidTextureCache.replace(previousBytes, cached->second->allocationBytes());
+#endif
+            }
+            else if (old != m_textures.end())
+            {
+#if defined(__ANDROID__)
+                m_androidTextureCache.replace(previousBytes, 0);
+#endif
+                m_textures.erase(old);
+            }
         }
 
         void VulkanBackend::recordUploads()
@@ -2473,7 +2569,7 @@ namespace native_renderer::detail
         bool VulkanBackend::recordSoftShadows()
         {
             auto &target = *m_target;
-            beginGeometry(m_glowPass, target.shadowFramebuffer, target.extent, 0.0f);
+            beginGeometry(m_shadowMaskPass, target.shadowFramebuffer, target.extent, 0.0f);
             const auto extracted = m_effects.resolveShadowStencil(m_cmd, m_white->view, true, 0.0f);
             vkCmdEndRenderPass(m_cmd);
             if (!check(extracted, "extract shadow stencil"))
@@ -3013,6 +3109,11 @@ namespace native_renderer::detail
                 if (drawReady)
                     profile->prepareDrawsUs = prepareEnd - prepareDrawsStart;
             }
+#if defined(__ANDROID__)
+            // Held frames and preparation failures cannot mark their full working set.
+            if (render)
+                trimTextureCache();
+#endif
             if (m_sink)
                 evictUnused();
             const uint64_t flushStart = profile ? ps2_stats::nowUs() : 0;
@@ -3147,12 +3248,44 @@ namespace native_renderer::detail
                     ++m_alphaProfile->evictedMeshes;
             });
             sweep(m_textures, [](const auto &texture) { return texture->used; }, [this](auto &texture) {
-                if (m_deferTextureRelease)
-                    deferTextureRelease(texture);
-                if (m_alphaProfile)
-                    ++m_alphaProfile->evictedTextures;
+                releaseCachedTexture(texture);
             });
         }
+
+        void VulkanBackend::releaseCachedTexture(std::shared_ptr<Texture> &texture)
+        {
+#if defined(__ANDROID__)
+            m_androidTextureCache.replace(texture->allocationBytes(), 0);
+#endif
+            if (m_deferTextureRelease)
+                deferTextureRelease(texture);
+            if (m_alphaProfile)
+                ++m_alphaProfile->evictedTextures;
+        }
+
+#if defined(__ANDROID__)
+        void VulkanBackend::trimTextureCache()
+        {
+            if (!m_androidTextureCache.shouldTrim(m_frame))
+                return;
+            // The preceding submission has retired and prepared draws and
+            // uploads have already marked their textures with the current frame.
+            AndroidTextureEvictions candidates(m_frame);
+            for (const auto &[id, texture] : m_textures)
+                candidates.consider(id, texture->used);
+            size_t released = 0;
+            for (const auto &candidate : candidates.oldestFirst())
+            {
+                if (m_androidTextureCache.atTarget())
+                    break;
+                const auto texture = m_textures.find(candidate.id);
+                releaseCachedTexture(texture->second);
+                m_textures.erase(texture);
+                ++released;
+            }
+            m_androidTextureCache.finishTrim(m_frame, released);
+        }
+#endif
 
         void VulkanBackend::deferTextureRelease(std::shared_ptr<Texture> &texture)
         {
@@ -3199,6 +3332,9 @@ namespace native_renderer::detail
             clearRecording();
             m_meshes.clear();
             m_textures.clear();
+#if defined(__ANDROID__)
+            m_androidTextureCache.reset();
+#endif
             releaseDeferredTextures(m_deferredTextures.size());
             m_staticArena.reset();
             m_uploads.erase(std::remove_if(m_uploads.begin(), m_uploads.end(), [this](const auto &upload) {

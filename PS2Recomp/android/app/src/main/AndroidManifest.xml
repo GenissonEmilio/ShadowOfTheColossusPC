@@ -20,7 +20,8 @@
             android:process=":game"
             android:launchMode="singleTask"
             android:screenOrientation="sensorLandscape"
-            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density"
             android:windowSoftInputMode="stateAlwaysHidden">
             <meta-data android:name="android.app.lib_name" android:value="${sotcNativeLib}" />
         </activity>

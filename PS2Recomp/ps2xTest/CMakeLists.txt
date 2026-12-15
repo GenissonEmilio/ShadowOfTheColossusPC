@@ -48,6 +48,13 @@ target_include_directories(ps2_test_lib PRIVATE
     ${CMAKE_SOURCE_DIR}/ps2xRuntime/src/lib
 )
 
+set(android_guest_kit "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/android/kit")
+if(EXISTS "${android_guest_kit}/android_guest_memory.cpp")
+    target_sources(ps2_test_lib PRIVATE "${android_guest_kit}/android_guest_memory.cpp")
+    target_include_directories(ps2_test_lib PRIVATE "${android_guest_kit}")
+    target_compile_definitions(ps2_test_lib PRIVATE PS2X_TEST_ANDROID_GUEST_MEMORY=1)
+endif()
+
 target_link_libraries(ps2_test_lib PRIVATE
     ps2_recomp_lib
     ps2_analyzer_lib

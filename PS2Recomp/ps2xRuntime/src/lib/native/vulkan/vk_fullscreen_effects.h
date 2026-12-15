@@ -37,7 +37,7 @@ namespace native_renderer::vulkan
         explicit FullscreenEffects(const Context &context) : m_context(context) {}
         ~FullscreenEffects();
 
-        VkResult initialize(VkFormat colorFormat, VkRenderPass stencilPass = VK_NULL_HANDLE);
+        VkResult initialize(VkFormat colorFormat, VkRenderPass shadowMaskPass, VkRenderPass shadowDarkenPass);
         VkResult beginFrame();
         VkResult createFramebuffer(VkImageView output, VkExtent2D extent, VkFramebuffer &framebuffer) const;
 
@@ -56,7 +56,7 @@ namespace native_renderer::vulkan
 
     private:
         VkResult createRenderPass(VkFormat format, bool load, VkRenderPass &pass);
-        VkResult createPipelines(VkRenderPass stencilPass);
+        VkResult createPipelines(VkRenderPass shadowMaskPass, VkRenderPass shadowDarkenPass);
         VkResult descriptor(VkImageView color, VkImageView depth, VkImageView source2, VkDescriptorSet &set);
         void beginDraw(VkCommandBuffer cmd, VkFramebuffer output, VkExtent2D extent, VkDescriptorSet set,
                        bool load, FullscreenBlend blend);

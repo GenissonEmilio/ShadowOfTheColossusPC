@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="launcher_textures">Textures</string>
+    <string name="launcher_textures_original">Original textures selected.</string>
+    <string name="launcher_textures_active">Pack selected (%1$d files). Textures will take effect when you launch the game.</string>
+    <string name="launcher_textures_format">Choose a folder with PNG or DDS images named by their 16-digit native ID, or a version 1 texture-map.json for the USA edition.</string>
+    <string name="launcher_textures_choose">Choose folder</string>
+    <string name="launcher_textures_remove">Remove pack</string>
+    <string name="launcher_textures_importing">Importing textures…</string>
+    <string name="launcher_textures_removing">Removing texture pack…</string>
+    <string name="launcher_textures_picker_unavailable">The folder picker is unavailable.</string>
+    <string name="launcher_textures_size_failed">The texture pack exceeds the limits or free storage is too low.</string>
+    <string name="launcher_textures_invalid">The folder has no valid images or the texture map is invalid.</string>
+    <string name="launcher_textures_import_failed">Could not load the texture pack.</string>
+    <string name="launcher_textures_remove_failed">Could not remove the texture pack.</string>
+    <string name="launcher_textures_old_runner">Update your prepared game to use the pack. This session uses original textures.</string>
+</resources>

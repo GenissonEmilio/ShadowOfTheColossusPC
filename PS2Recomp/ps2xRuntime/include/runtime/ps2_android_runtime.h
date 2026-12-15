@@ -38,6 +38,7 @@ namespace ps2x::android
     bool paused();
     std::chrono::steady_clock::duration waitWhilePaused(const std::atomic<bool> &stopRequested);
     void wakeGuest();
+    void wakeHost();
     void initializeOptions();
     void setPresentationOptions(bool fxaa, bool frameGeneration, bool fsr);
     void setMaxAnisotropy(float amount);
@@ -45,6 +46,9 @@ namespace ps2x::android
     const std::vector<uint8_t> &runnerBuildId();
     bool initializeRenderer();
     void shutdownRenderer();
+    // Published by the window thread after drawing a leased GLES frame.
+    void setSharedGlesFrameVisible(bool visible);
+    bool sharedGlesFrameVisible();
 #if defined(PS2X_HAVE_VULKAN)
     bool directVulkanPresentation();
     bool directVulkanFrameVisible();

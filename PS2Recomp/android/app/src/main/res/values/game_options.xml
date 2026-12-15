@@ -17,7 +17,7 @@
     <string name="game_quality">Qualidade gráfica</string>
     <string name="game_effects">Efeitos gráficos</string>
     <string name="game_av">Tela e som</string>
-    <string name="game_controls">Controles de toque</string>
+    <string name="game_controls">Controles</string>
     <string name="game_states">Estados salvos</string>
     <string name="game_resume">Continuar</string>
     <string name="game_menu_back">Voltar</string>
@@ -63,7 +63,7 @@
     <string name="launcher_graphics_off">Desligado</string>
     <string name="launcher_graphics_on">Ligado</string>
     <string name="launcher_renderer_next_start">A escolha do renderizador vale na próxima vez que você iniciar o jogo.</string>
-    <string name="launcher_renderer_vulkan_experimental">Vulkan é experimental. Esta compilação usa OpenGL ES durante o jogo.</string>
+    <string name="launcher_renderer_vulkan_experimental">O jogo tentará usar o Vulkan experimental na próxima partida. Se a inicialização falhar, usará OpenGL ES.</string>
     <string name="launcher_renderer_vulkan_unavailable">Este aparelho não anuncia suporte a Vulkan. O jogo usará OpenGL ES na próxima partida.</string>
     <string name="game_renderer">Renderizador</string>
     <string name="game_renderer_auto">Automático</string>

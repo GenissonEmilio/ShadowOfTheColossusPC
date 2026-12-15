@@ -24,6 +24,31 @@
 #include <string>
 #include <vector>
 
+namespace ps2_fast_memory
+{
+    template <typename Value>
+    Value readWrapped(const uint8_t *rdram, uint32_t offset) noexcept
+    {
+        return readWrappedBytes<Value>(rdram, offset);
+    }
+
+    template <typename Value>
+    void writeWrapped(uint8_t *rdram, uint32_t offset, Value value) noexcept
+    {
+        writeWrappedBytes(rdram, offset, value);
+    }
+
+    template uint16_t readWrapped<uint16_t>(const uint8_t *, uint32_t) noexcept;
+    template uint32_t readWrapped<uint32_t>(const uint8_t *, uint32_t) noexcept;
+    template uint64_t readWrapped<uint64_t>(const uint8_t *, uint32_t) noexcept;
+    template __m128i readWrapped<__m128i>(const uint8_t *, uint32_t) noexcept;
+
+    template void writeWrapped<uint16_t>(uint8_t *, uint32_t, uint16_t) noexcept;
+    template void writeWrapped<uint32_t>(uint8_t *, uint32_t, uint32_t) noexcept;
+    template void writeWrapped<uint64_t>(uint8_t *, uint32_t, uint64_t) noexcept;
+    template void writeWrapped<__m128i>(uint8_t *, uint32_t, __m128i) noexcept;
+}
+
 namespace
 {
     inline void inRange(uint32_t offset, size_t bytes, size_t regionSize, const char *op, uint32_t address)

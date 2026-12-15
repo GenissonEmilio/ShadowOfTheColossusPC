@@ -51,6 +51,7 @@ final class LauncherScreen extends ScrollView {
     final Button controlsButton;
     final Button languageButton;
     final Button settingsButton;
+    final Button texturesButton;
     final Button achievementsButton;
     final TextView status;
     final ProgressBar progress;
@@ -62,9 +63,13 @@ final class LauncherScreen extends ScrollView {
     private final LinearLayout menuColumn;
     private final LinearLayout menu;
     private final LinearLayout card;
+    private final LinearLayout quickActions;
     private final TextView heading;
     private final TextView footer;
     private Button primaryAction;
+    private int measuredWidthDp = -1;
+    private int measuredHeightDp = -1;
+    private float fontScale;
 
     LauncherScreen(Context context) {
         super(context);
@@ -147,17 +152,18 @@ final class LauncherScreen extends ScrollView {
         add(card, cancelButton, 8);
         controlsButton = action(R.string.launcher_controls, R.drawable.ic_launcher_controls);
         styleAction(controlsButton, false);
-        LinearLayout settings = new LinearLayout(context);
-        add(menu, settings, 8);
-        settings.addView(controlsButton, new LinearLayout.LayoutParams(0, MATCH, 1));
+        quickActions = new LinearLayout(context);
+        add(menu, quickActions, 8);
+        quickActions.addView(controlsButton);
         languageButton = action(R.string.launcher_language, 0);
         styleAction(languageButton, false);
-        LinearLayout.LayoutParams languageParams = new LinearLayout.LayoutParams(0, MATCH, 1);
-        languageParams.setMarginStart(dp(8));
-        settings.addView(languageButton, languageParams);
+        quickActions.addView(languageButton);
         settingsButton = action(R.string.launcher_settings, 0);
         styleAction(settingsButton, false);
         add(menu, settingsButton, 8);
+        texturesButton = action(R.string.launcher_textures, 0);
+        styleAction(texturesButton, false);
+        add(menu, texturesButton, 8);
         achievementsButton = action(R.string.achievement_title, R.drawable.ic_launcher_sigil);
         styleAction(achievementsButton, false);
         add(menu, achievementsButton, 8);
@@ -190,34 +196,69 @@ final class LauncherScreen extends ScrollView {
         controlsButton.setText(localized.getText(R.string.launcher_controls));
         languageButton.setText(localized.getText(R.string.launcher_language));
         settingsButton.setText(localized.getText(R.string.launcher_settings));
+        texturesButton.setText(localized.getText(R.string.launcher_textures));
         achievementsButton.setText(localized.getText(R.string.achievement_title));
         footer.setText(localized.getString(R.string.launcher_disc_edition) + "\n"
                 + localized.getString(R.string.launcher_saves));
     }
 
     void updateLayout(Configuration config) {
-        boolean landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
-                && config.screenWidthDp >= 640;
-        page.setOrientation(landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        page.setGravity(landscape ? Gravity.CENTER_VERTICAL : Gravity.TOP);
-        if (landscape) {
+        fontScale = config.fontScale;
+        measuredWidthDp = -1;
+        requestLayout();
+    }
+
+    @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        float density = getResources().getDisplayMetrics().density;
+        int widthDp = Math.round((MeasureSpec.getSize(widthMeasureSpec) - getPaddingLeft() - getPaddingRight()) / density);
+        int heightDp = Math.round((MeasureSpec.getSize(heightMeasureSpec) - getPaddingTop() - getPaddingBottom()) / density);
+        if (widthDp != measuredWidthDp || heightDp != measuredHeightDp) {
+            measuredWidthDp = widthDp;
+            measuredHeightDp = heightDp;
+            layoutContent(widthDp, heightDp);
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+    }
+
+    private void layoutContent(int widthDp, int heightDp) {
+        boolean sideBySide = widthDp > heightDp && widthDp >= 640;
+        page.setOrientation(sideBySide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        page.setGravity(sideBySide ? Gravity.CENTER_VERTICAL : Gravity.TOP);
+        int menuWidth = widthDp;
+        if (sideBySide) {
             hero.setMinimumHeight(dp(268));
             hero.setLayoutParams(new LinearLayout.LayoutParams(0, MATCH, 1f));
-            menuColumn.setLayoutParams(new LinearLayout.LayoutParams(
-                    dp(Math.min(467, Math.round(config.screenWidthDp * .46f))), WRAP));
+            menuWidth = Math.min(467, Math.round(widthDp * .46f));
+            menuColumn.setLayoutParams(new LinearLayout.LayoutParams(dp(menuWidth), WRAP));
         } else {
-            int height = Math.max(260, Math.min(450, Math.round(config.screenHeightDp * .46f)));
+            int height = Math.max(260, Math.min(450, Math.round(heightDp * .46f)));
             hero.setMinimumHeight(dp(height));
             hero.setLayoutParams(new LinearLayout.LayoutParams(MATCH, WRAP, 1f));
             menuColumn.setLayoutParams(new LinearLayout.LayoutParams(MATCH, WRAP));
         }
-        int margin = config.screenWidthDp < 340 ? 14 : 22;
-        menuColumn.setPadding(dp(margin), dp(landscape ? 12 : 0), dp(margin), dp(landscape ? 12 : 20));
-        boolean widePortrait = !landscape && config.screenWidthDp - margin * 2 > 460;
-        menu.setLayoutParams(new LinearLayout.LayoutParams(widePortrait ? dp(460) : MATCH, WRAP));
-        card.setPadding(dp(16), dp(landscape ? 12 : 16), dp(16), dp(landscape ? 12 : 16));
-        titleBlock.setPadding(dp(12), dp(landscape ? 22 : 26), dp(12), dp(16));
-        title.setTextSize(config.screenWidthDp < 340 ? 38 : landscape ? 45 : 50);
+        int margin = widthDp < 340 ? 14 : 22;
+        int contentWidth = menuWidth - margin * 2;
+        boolean capMenuWidth = !sideBySide && contentWidth > 460;
+        menuColumn.setPadding(dp(margin), dp(sideBySide ? 12 : 0), dp(margin), dp(sideBySide ? 12 : 20));
+        menu.setLayoutParams(new LinearLayout.LayoutParams(
+                capMenuWidth ? dp(460) : MATCH, WRAP));
+        card.setPadding(dp(16), dp(sideBySide ? 12 : 16), dp(16), dp(sideBySide ? 12 : 16));
+        titleBlock.setPadding(dp(12), dp(sideBySide ? 22 : 26), dp(12), dp(16));
+        title.setTextSize(widthDp < 340 ? 38 : sideBySide ? 45 : 50);
+
+        int actionWidth = capMenuWidth ? 460 : contentWidth;
+        boolean stackActions = actionWidth < 272 * Math.max(1f, fontScale);
+        quickActions.setOrientation(stackActions ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        controlsButton.setLayoutParams(quickActionLayout(stackActions));
+        LinearLayout.LayoutParams languageParams = quickActionLayout(stackActions);
+        if (stackActions) languageParams.topMargin = dp(8);
+        else languageParams.setMarginStart(dp(8));
+        languageButton.setLayoutParams(languageParams);
+    }
+
+    private static LinearLayout.LayoutParams quickActionLayout(boolean stacked) {
+        return stacked ? new LinearLayout.LayoutParams(MATCH, WRAP)
+                : new LinearLayout.LayoutParams(0, MATCH, 1f);
     }
 
     void setPrimaryAction(Button action) {
@@ -237,6 +278,7 @@ final class LauncherScreen extends ScrollView {
         Button button = new Button(context);
         button.setText(label);
         button.setAllCaps(false);
+        button.setSingleLine(false);
         button.setTextSize(15);
         button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         button.setLetterSpacing(.025f);

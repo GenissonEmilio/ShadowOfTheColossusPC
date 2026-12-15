@@ -1,6 +1,7 @@
-// ROM-free exercise of the installed guest hooks and the desktop fitter.
+// ROM-free exercise of shared guest hooks and desktop/mobile presentation.
 #include "../../game/overrides/sotc_widescreen.cpp"
-#include "runtime/desktop_video.h"
+#include "../../PS2Recomp/ps2xRuntime/src/lib/android_screen_presentation.h"
+#include "../../PS2Recomp/ps2xRuntime/src/lib/desktop_widescreen.h"
 
 #include <cassert>
 #include <cmath>
@@ -15,6 +16,18 @@ namespace hostmenu
     }
 }
 
+#if defined(__ANDROID__)
+namespace ps2x::android
+{
+    static float fixtureRequestedAspect = 0.0f;
+    static float fixtureAppliedAspect = 0.0f;
+
+    float requestedWidescreenAspect() { return fixtureRequestedAspect; }
+    float activeWidescreenAspect() { return fixtureAppliedAspect; }
+    void setActiveWidescreenAspect(float aspect) { fixtureAppliedAspect = aspect; }
+}
+#endif
+
 int main()
 {
     using namespace sotc_widescreen;
@@ -24,48 +37,73 @@ int main()
         std::memcpy(&bits, rdram.data() + kWideRatio, sizeof(bits));
         return bits;
     };
-    auto &settings = hostmenu::settings();
+    const auto selectAspect = [](float aspect) {
+#if defined(__ANDROID__)
+        ps2x::android::fixtureRequestedAspect = aspect;
+#else
+        hostmenu::settings().screenMode = aspect > 0.0f ? hostmenu::kScreenWidescreen : hostmenu::kScreenFit;
+        if (aspect > 0.0f)
+            desktop_video::widescreenTargetAspect = aspect;
+#endif
+    };
+    const auto uiScale = [] {
+        const float aspect = appliedAspect();
+        return aspect > 0.0f ? hostmenu::kOriginalAspect / aspect : 1.0f;
+    };
     R5900Context ctx{};
     original<kReleaseFrame> = [](uint8_t *, R5900Context *context, PS2Runtime *) {
         SET_GPR_U32(context, 2, 1u);
     };
-    settings.screenMode = hostmenu::kScreenWidescreen;
+    selectAspect(hostmenu::kWidescreenAspect);
     releaseFrame(rdram.data(), &ctx, nullptr);
-    assert(!active() && ratio() == 0u && GPR_U32(&ctx, 2) == 1u); // Game camera is not initialized.
-    refreshProjection(rdram.data());
-    assert(active() && ratio() == 0x3FAAAAAAu);
-    assert(desktop_video::widescreenAppliedAspect == hostmenu::kWidescreenAspect);
+    assert(appliedAspect() == 0.0f && ratio() == 0u && GPR_U32(&ctx, 2) == 1u); // Game camera is not initialized.
+    refreshProjection(rdram.data(), requestedAspect());
+    assert(appliedAspect() == hostmenu::kWidescreenAspect && ratio() == 0x3FAAAAAAu);
     assert(uiX(-4096, uiScale()) == -3072 && uiX(0, uiScale()) == 0 && uiX(4096, uiScale()) == 3072);
     rdram[kProgressiveOption] = 1;
-    refreshProjection(rdram.data());
-    assert(active() && ratio() == 0x3F800000u);
+    refreshProjection(rdram.data(), requestedAspect());
+    assert(appliedAspect() == hostmenu::kWidescreenAspect && ratio() == 0x3F800000u);
+#if defined(__ANDROID__)
+    // An original interlaced state also has ratio 1.0. Its restored progressive
+    // setting still requires recalculating the widescreen interlaced ratio.
+    rdram[kProgressiveOption] = 0;
+    releaseFrame(rdram.data(), &ctx, nullptr);
+    assert(appliedAspect() == hostmenu::kWidescreenAspect && ratio() == 0x3FAAAAAAu);
+    rdram[kProgressiveOption] = 1;
+#endif
 
     constexpr float ultrawide = 8.0f / 3.0f;
-    desktop_video::widescreenTargetAspect = ultrawide;
+    selectAspect(ultrawide);
     assert(uiScale() == 0.75f); // A pending resize has not reached the guest camera.
     releaseFrame(rdram.data(), &ctx, nullptr); // The static menu may not call the camera.
     assert(std::bit_cast<float>(ratio()) == 1.5f);
-    assert(desktop_video::widescreenAppliedAspect == ultrawide && uiX(4096, uiScale()) == 2048);
+    assert(appliedAspect() == ultrawide && uiX(4096, uiScale()) == 2048);
+#if defined(__ANDROID__)
+    const float restoredRatio = 0.75f; // A state saved using 4:3 progressive mode.
+    std::memcpy(rdram.data() + kWideRatio, &restoredRatio, sizeof(restoredRatio));
+    releaseFrame(rdram.data(), &ctx, nullptr);
+    assert(appliedAspect() == ultrawide && std::bit_cast<float>(ratio()) == 1.5f);
+#endif
     rdram[kProgressiveOption] = 0;
-    refreshProjection(rdram.data());
+    refreshProjection(rdram.data(), requestedAspect());
     assert(std::bit_cast<float>(ratio()) == 2.0f);
 
     original<kSetScreenWide> = [](uint8_t *, R5900Context *context, PS2Runtime *) {
         assert(GPR_U32(context, 4) == 1u);
     };
-    desktop_video::widescreenTargetAspect = hostmenu::kOriginalAspect;
+    selectAspect(hostmenu::kOriginalAspect);
     SET_GPR_U32(&ctx, 5, 1u);
     setScreenWide(rdram.data(), &ctx, nullptr);
-    assert(active() && ratio() == 0x3F400000u && uiScale() == 1.0f);
+    assert(appliedAspect() > 0.0f && ratio() == 0x3F400000u && uiScale() == 1.0f);
 
-    settings.screenMode = hostmenu::kScreenFit;
+    selectAspect(0.0f);
     rdram[kProgressiveOption] = 1;
-    refreshProjection(rdram.data());
-    assert(!active() && ratio() == 0x3F400000u);
-    assert(desktop_video::widescreenAppliedAspect == hostmenu::kOriginalAspect && uiScale() == 1.0f);
+    refreshProjection(rdram.data(), requestedAspect());
+    assert(appliedAspect() == 0.0f && ratio() == 0x3F400000u);
+    assert(uiScale() == 1.0f);
     rdram[kProgressiveOption] = 0;
-    refreshProjection(rdram.data());
-    assert(!active() && ratio() == 0x3F800000u);
+    refreshProjection(rdram.data(), requestedAspect());
+    assert(appliedAspect() == 0.0f && ratio() == 0x3F800000u);
 
     assert(isUiCoordinate(0x013F6B24u)); // HUD
     assert(isUiCoordinate(0x0134B494u)); // subtitle
@@ -86,9 +124,8 @@ int main()
     std::memcpy(rdram.data() + texture + 0x40u + 0x400u, background, sizeof(background));
     assert(isWidescreenBackdrop(rdram.data(), resource));
     assert(!isWidescreenBackdrop(rdram.data(), 0u));
-    settings.screenMode = hostmenu::kScreenWidescreen;
-    desktop_video::widescreenTargetAspect = hostmenu::kWidescreenAspect;
-    refreshProjection(rdram.data());
+    selectAspect(hostmenu::kWidescreenAspect);
+    refreshProjection(rdram.data(), requestedAspect());
     original<kTexTransRequest> = [](uint8_t *, R5900Context *, PS2Runtime *) {};
     original<kGsReg> = [](uint8_t *, R5900Context *ctx, PS2Runtime *) { SET_GPR_U64(ctx, 2, GPR_U64(ctx, 5)); };
     ctx.pc = kTexTransRequest;
@@ -112,22 +149,30 @@ int main()
     texTransRequest(rdram.data(), &ctx, nullptr);
     assert(leftEdge() == 0x7400u);
 
-    // The Game Over portrait has its own 16-entry NTO2 palette and an
-    // overscan quad 4.8 times as wide as its 128-pixel texture.
-    word(texture + 0x1Cu, 0x14u);
-    for (const char *name : {"game_over_bg_snake.nto", "game_over_bg_eel.nto",
-                             "game_over_bg_default.nto", "game_over_text.nto"})
+    // Game Over portraits keep their overscan while the text remains centered.
+    word(texture + 0x1Cu, 0x14u); // Name follows a 16-entry NTO2 palette.
+    for (const float aspect : {hostmenu::kWidescreenAspect, ultrawide})
     {
-        std::memcpy(rdram.data() + texture + 0x40u + 0x40u, name, std::strlen(name) + 1u);
-        SET_GPR_U32(&ctx, 31, 0x010A33C4u);
-        SET_GPR_U32(&ctx, 4, resource);
-        texTransRequest(rdram.data(), &ctx, nullptr);
-        SET_GPR_U32(&ctx, 31, 0x010A34E8u);
-        SET_GPR_U32(&ctx, 4, 5u);
-        SET_GPR_U32(&ctx, 5, 0x8000u - 4915u);
-        gsReg(rdram.data(), &ctx, nullptr);
-        assert(GPR_U32(&ctx, 2) == 0x8000u - (std::strstr(name, "_bg_") ? 4915u : 3686u));
+        selectAspect(aspect);
+        refreshProjection(rdram.data(), requestedAspect());
+        for (const char *name : {"game_over_bg_snake.nto", "game_over_bg_eel.nto",
+                                 "game_over_bg_default.nto", "game_over_text.nto"})
+        {
+            std::memcpy(rdram.data() + texture + 0x40u + 0x40u, name, std::strlen(name) + 1u);
+            SET_GPR_U32(&ctx, 31, 0x010A33C4u);
+            SET_GPR_U32(&ctx, 4, resource);
+            texTransRequest(rdram.data(), &ctx, nullptr);
+            SET_GPR_U32(&ctx, 31, 0x010A34E8u);
+            SET_GPR_U32(&ctx, 4, 5u);
+            SET_GPR_U32(&ctx, 5, 0x8000u - 4915u);
+            gsReg(rdram.data(), &ctx, nullptr);
+            const uint32_t textOffset = aspect == ultrawide ? 2458u : 3686u;
+            const uint32_t offset = std::strstr(name, "_bg_") ? 4915u : textOffset;
+            assert(GPR_U32(&ctx, 2) == 0x8000u - offset);
+        }
     }
+    selectAspect(hostmenu::kWidescreenAspect);
+    refreshProjection(rdram.data(), requestedAspect());
 
     const auto xyz = [&](uint32_t caller, uint32_t reg, uint32_t x) {
         constexpr uint64_t yz = 0x00C0FFEE84560000ull;
@@ -149,13 +194,51 @@ int main()
     assert(xyz(loadingVertex, 1u, 0x8C00u) == 0x8C00u); // RGBAQ
     assert(xyz(0x001C30D0u, 5u, 0x8C00u) == 0x8C00u); // Adjacent function
     assert(xyz(0x013F6B24u, 5u, 0x8C00u) == 0x8900u); // HUD uses the center.
-    desktop_video::widescreenTargetAspect = ultrawide;
-    refreshProjection(rdram.data());
+    selectAspect(ultrawide);
+    refreshProjection(rdram.data(), requestedAspect());
     assert(xyz(loadingVertex, 5u, 0x8C00u) == 0x8E00u);
     assert(xyz(0x013F6B24u, 5u, 0x8C00u) == 0x8600u);
-    settings.screenMode = hostmenu::kScreenFit;
-    refreshProjection(rdram.data());
+    constexpr uint32_t glyphAddress = 0x1000u;
+    original<kFtoi4> = [](uint8_t *memory, R5900Context *, PS2Runtime *) {
+        constexpr int32_t bounds[] = {-4096, 200, 2048, 400};
+        std::memcpy(memory + glyphAddress, bounds, sizeof(bounds));
+    };
+    SET_GPR_U32(&ctx, 4, glyphAddress);
+    SET_GPR_U32(&ctx, 31, 0x0108FF64u);
+    fontCoordinates(rdram.data(), &ctx, nullptr);
+    int32_t bounds[4];
+    std::memcpy(bounds, rdram.data() + glyphAddress, sizeof(bounds));
+    assert(bounds[0] == -2048 && bounds[1] == 200 && bounds[2] == 1024 && bounds[3] == 400);
+    selectAspect(0.0f);
+    refreshProjection(rdram.data(), requestedAspect());
     assert(xyz(loadingVertex, 5u, 0x8C00u) == 0x8C00u);
+
+    original<kGlVertex2f> = [](uint8_t *, R5900Context *ctx, PS2Runtime *) {
+        ctx->f[0] = ctx->f[12];
+        assert(ctx->f[13] == 17.25f);
+    };
+    const auto trailX = [&](uint32_t caller, int32_t x, uint32_t pc = kGlVertex2f) {
+        ctx.pc = pc;
+        SET_GPR_U32(&ctx, 31, caller);
+        const float inputX = static_cast<float>(x) / 16.0f;
+        ctx.f[12] = inputX;
+        ctx.f[13] = 17.25f;
+        mapTrailVertex(rdram.data(), &ctx, nullptr);
+        assert(ctx.f[12] == inputX && ctx.f[13] == 17.25f);
+        return static_cast<uint32_t>(0x8000 + static_cast<int32_t>(ctx.f[0] * 16.0f));
+    };
+    constexpr uint32_t cursorVertex = 0x010A3F3Cu;
+    constexpr uint32_t trailVertices[] = {0x01407850u, 0x01407A30u, 0x01407C40u, 0x01407C6Cu};
+    for (const float aspect : {hostmenu::kWidescreenAspect, ultrawide, hostmenu::kOriginalAspect, 0.0f})
+    {
+        selectAspect(aspect);
+        refreshProjection(rdram.data(), requestedAspect());
+        for (const uint32_t caller : trailVertices)
+            for (const int32_t x : {-3072, -336, 0, 1248, 3520}) // Pan and zoom change the input position.
+                assert(trailX(caller, x) == xyz(cursorVertex, 4u, static_cast<uint32_t>(0x8000 + x)));
+        assert(trailX(0x01085910u, 1248) == 0x84E0u); // A different immediate-mode draw.
+        assert(trailX(trailVertices[0], 1248, kGlVertex2f + 0x20u) == 0x84E0u); // A continuation.
+    }
 
     const auto view = [](int width, int height, hostmenu::ScreenMode mode) {
         return desktop_video::destination(width, height, 512, 448, mode);
@@ -182,36 +265,26 @@ int main()
     expect(desktop_video::destination(800, 900, 512, 448, hostmenu::kScreenWidescreen,
                                      desktop_video::widescreenTargetAspect),
            {0, 150, 800, 600});
-
-    original<kGlVertex2f> = [](uint8_t *, R5900Context *ctx, PS2Runtime *) {
-        ctx->f[0] = ctx->f[12];
-        assert(ctx->f[13] == 17.25f);
+    const auto androidView = [](int width, int height, int sourceWidth, int sourceHeight,
+                                int mode, float guestAspect, bool movie) {
+        const int presentation = ps2x::android::presentationScreenMode(mode, movie, guestAspect);
+        return desktop_video::destination(width, height, sourceWidth, sourceHeight, presentation, guestAspect);
     };
-    const auto trailX = [&](uint32_t caller, int32_t x, uint32_t pc = kGlVertex2f) {
-        ctx.pc = pc;
-        SET_GPR_U32(&ctx, 31, caller);
-        const float inputX = static_cast<float>(x) / 16.0f;
-        ctx.f[12] = inputX;
-        ctx.f[13] = 17.25f;
-        mapTrailVertex(rdram.data(), &ctx, nullptr);
-        assert(ctx.f[12] == inputX && ctx.f[13] == 17.25f);
-        return static_cast<uint32_t>(0x8000 + static_cast<int32_t>(ctx.f[0] * 16.0f));
-    };
-    constexpr uint32_t cursorVertex = 0x010A3F3Cu;
-    constexpr uint32_t trailVertices[] = {0x01407850u, 0x01407A30u, 0x01407C40u, 0x01407C6Cu};
-    settings.screenMode = hostmenu::kScreenWidescreen;
-    for (const float aspect : {hostmenu::kWidescreenAspect, ultrawide})
-    {
-        desktop_video::widescreenTargetAspect = aspect;
-        refreshProjection(rdram.data());
-        for (const uint32_t caller : trailVertices)
-            for (const int32_t x : {-3072, -336, 0, 1248, 3520}) // Pan and zoom change the input position.
-                assert(trailX(caller, x) == xyz(cursorVertex, 4u, 0x8000 + x));
-        assert(trailX(0x01085910u, 1248) == 0x84E0u); // A different immediate-mode draw.
-        assert(trailX(trailVertices[0], 1248, kGlVertex2f + 0x20u) == 0x84E0u); // A continuation.
-    }
-    settings.screenMode = hostmenu::kScreenFit;
-    refreshProjection(rdram.data());
-    assert(trailX(trailVertices[0], 1248) == 0x84E0u);
-    std::puts("PASS: guest aspect, UI proportions, full-frame effects and desktop presentation");
+    constexpr float phoneAspect = 2400.0f / 1080.0f;
+    constexpr float tabletAspect = 2304.0f / 1440.0f;
+    expect(androidView(2400, 1080, 512, 448, hostmenu::kScreenFit, phoneAspect, false), {0, 0, 2400, 1080});
+    expect(androidView(2400, 1080, 1024, 896, hostmenu::kScreenFit, phoneAspect, false), {0, 0, 2400, 1080});
+    expect(androidView(2304, 1440, 512, 448, hostmenu::kScreenFit, tabletAspect, false), {0, 0, 2304, 1440});
+    expect(androidView(1600, 1200, 512, 448, hostmenu::kScreenFit, 0.0f, false), {0, 0, 1600, 1200});
+    expect(androidView(2400, 1080, 512, 448, hostmenu::kScreenFit, 0.0f, false), {480, 0, 1440, 1080});
+    expect(androidView(2400, 1080, 512, 448, hostmenu::kScreenFit, hostmenu::kWidescreenAspect, false),
+           {240, 0, 1920, 1080}); // Phone resize awaits the guest's new projection.
+    expect(androidView(2400, 1080, 512, 448, hostmenu::kScreenStretch, 0.0f, false), {0, 0, 2400, 1080});
+    expect(androidView(2400, 1080, 512, 448, hostmenu::kScreenInteger, 0.0f, false), {688, 92, 1024, 896});
+    for (const int mode : {hostmenu::kScreenFit, hostmenu::kScreenWidescreen,
+                           hostmenu::kScreenStretch, hostmenu::kScreenInteger})
+        expect(androidView(2400, 1080, 512, 448, mode, phoneAspect, true), {480, 0, 1440, 1080});
+    assert(desktop_video::clampWidescreenAspect(5.0f) == 32.0f / 9.0f);
+    assert(desktop_video::clampWidescreenAspect(1.0f) == hostmenu::kOriginalAspect);
+    std::puts("PASS: guest aspect, UI proportions, full-frame effects and desktop/Android presentation");
 }

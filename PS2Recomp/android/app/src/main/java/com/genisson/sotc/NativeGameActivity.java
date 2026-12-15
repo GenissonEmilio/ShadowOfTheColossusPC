@@ -5,21 +5,31 @@ import android.app.NativeActivity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.util.Log;
-import android.view.Gravity;
 import android.view.Display;
-import android.view.DisplayCutout;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.SurfaceHolder;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 
 public final class NativeGameActivity extends NativeActivity {
     static final String ADAPTIVE_WIDESCREEN = "adaptive_widescreen";
@@ -30,7 +40,9 @@ public final class NativeGameActivity extends NativeActivity {
     private static native String nativeAchievementToast();
     public static native boolean nativeHasGame();
     public static native void nativeConfigure(String disc, String bootElf, String saves, String log, int resolutionPercent);
+    private static native boolean nativeConfigureTexturePack(String directory, String map);
     public static native void nativeSetInput(int buttons, float moveX, float moveY, float cameraX, float cameraY);
+    private static native void nativeSetPromptStyle(int style);
     public static native void nativeReleaseInput();
     public static native void nativePause(boolean paused);
     private static native void nativeSetWidescreen(boolean enabled, float aspect);
@@ -43,8 +55,15 @@ public final class NativeGameActivity extends NativeActivity {
     static native String[] nativeStateSlots();
     static native boolean nativeRequestState(int action, int slot);
     private TouchControlsView controls;
+    private AndroidController controller;
+    private AndroidController.Snapshot touchInput = AndroidController.NEUTRAL;
+    private int lastController = -1;
+    private int promptStyle = -1;
+    private boolean promptStyleBridge = true;
     private View gameOverlay;
+    private WindowInsets overlayInsets;
     private AchievementToastView achievementToast;
+    private FrameLayout achievementHost;
     private boolean editing;
     private boolean gameAttached;
     private GameMenu menu;
@@ -54,6 +73,7 @@ public final class NativeGameActivity extends NativeActivity {
     private boolean rendererBridge;
     private boolean rendererReported;
     private SharedPreferences displayPreferences;
+    private float surfaceAspect = 16f / 9f;
     private DisplayManager displays;
     private boolean refreshRateSupported;
     private final DisplayManager.DisplayListener refreshListener = new DisplayManager.DisplayListener() {
@@ -84,8 +104,7 @@ public final class NativeGameActivity extends NativeActivity {
             return;
         }
         displayPreferences = getSharedPreferences("sotc-display", MODE_PRIVATE);
-        android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
-        updateDisplayMode(metrics.widthPixels, metrics.heightPixels);
+        refreshDisplayMode();
         String disc = intent.getStringExtra("disc");
         if (disc != null) {
             File saves = new File(getFilesDir(), "memcards");
@@ -93,10 +112,13 @@ public final class NativeGameActivity extends NativeActivity {
             nativeConfigure(disc, new File(disc, DiscImageImporter.BOOT_FILE).getAbsolutePath(),
                     saves.getAbsolutePath(), new File(getFilesDir(), "last-game.log").getAbsolutePath(), 100);
         }
+        configureTexturePack(intent.getStringExtra(TexturePack.EXTRA_PACK_ID), labels);
         requestedRenderer = GraphicsRenderer.validated(intent.getIntExtra(
                 GraphicsRenderer.EXTRA_RENDERER, GraphicsRenderer.AUTOMATIC));
         try {
-            nativeSetRendererPreference(requestedRenderer);
+            int renderer = requestedRenderer == GraphicsRenderer.VULKAN && !GraphicsRenderer.deviceAdvertisesVulkan(this)
+                    ? GraphicsRenderer.OPENGL_ES : requestedRenderer;
+            nativeSetRendererPreference(renderer);
             rendererBridge = true;
         } catch (UnsatisfiedLinkError legacyRunner) {
             // The previously prepared runner uses the default OpenGL ES path.
@@ -131,70 +153,103 @@ public final class NativeGameActivity extends NativeActivity {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
         }
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        immersive();
-        View gameWindow = getWindow().getDecorView();
-        gameWindow.addOnLayoutChangeListener((view, left, top, right, bottom,
-                oldLeft, oldTop, oldRight, oldBottom) -> {
-            int width = right - left;
-            int height = bottom - top;
-            if (width != oldRight - oldLeft || height != oldBottom - oldTop) {
-                updateDisplayMode(width, height);
-            }
-        });
+        configureGameWindow();
         controls = new TouchControlsView(labels);
+        setPromptStyle(ControllerMapping.PROMPT_PLAYSTATION);
+        controller = new AndroidController(this, this::controllerInputChanged, this::setPromptStyle);
         gameOverlay = achievementToast == null ? controls : buildAchievementOverlay();
         menu = new GameMenu(this, controls, options, displayPreferences, launchLanguage,
                 this::refreshDisplayMode, this::editControls, () -> {
-                    nativeReleaseInput();
+                    releaseInputs();
+                    controller.reloadProfiles();
                     updatePauseState();
-                    immersive();
+                    updateSystemBars();
                 });
         controls.setListener(new TouchControlsView.Listener() {
             @Override public void onInput(int buttons, float mx, float my, float cx, float cy) {
-                nativeSetInput(buttons, mx, my, cx, cy);
+                AndroidController.Snapshot next = new AndroidController.Snapshot(buttons, mx, my, cx, cy, 0, 0);
+                if (gameplayInputEnabled() && next.promptActivitySince(touchInput)) {
+                    setPromptStyle(ControllerMapping.PROMPT_PLAYSTATION);
+                }
+                touchInput = next;
+                sendInputs();
             }
             @Override public void onMenu() {
                 menuAction();
             }
         });
-        // NativeActivity owns its surface and input queue. A separate application
-        // panel gives the HUD its own drawable surface and Java touch dispatch.
-        getWindow().getDecorView().post(() -> {
-            if (isFinishing() || isDestroyed()) return;
-            WindowManager.LayoutParams params = new WindowManager.LayoutParams(-1, -1,
-                    WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                    PixelFormat.TRANSLUCENT);
-            params.token = getWindow().getDecorView().getWindowToken();
-            params.gravity = Gravity.TOP | Gravity.START;
-            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-            if (android.os.Build.VERSION.SDK_INT >= 30) params.setFitInsetsTypes(0);
-            getWindowManager().addView(gameOverlay, params);
-            overlayAttached = true;
+        gameOverlay.setOnApplyWindowInsetsListener((view, insets) -> {
+            overlayInsets = insets;
+            updateOverlayBounds();
+            return insets;
         });
+        gameOverlay.addOnLayoutChangeListener((view, left, top, right, bottom,
+                oldLeft, oldTop, oldRight, oldBottom) -> updateOverlayBounds());
+        // NativeActivity owns its surface and input queue. The attached panel
+        // gives the HUD its own drawable surface and Java touch dispatch.
+        getWindow().getDecorView().post(this::attachOverlay);
+    }
+
+    private void configureTexturePack(String id, Context labels) {
+        if (id == null) return;
+        var folder = TexturePack.directory(TexturePack.root(getFilesDir()), id);
+        if (folder != null) {
+            var map = folder.resolve(TexturePack.MAP);
+            try {
+                if (nativeConfigureTexturePack(folder.toString(),
+                        Files.isRegularFile(map, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                                ? map.toString() : "")) return;
+            } catch (UnsatisfiedLinkError oldRunner) {
+                // A previously prepared runner can keep using original textures.
+                Toast.makeText(this, labels.getText(R.string.launcher_textures_old_runner), Toast.LENGTH_LONG).show();
+                return;
+            }
+        }
+        Toast.makeText(this, labels.getText(R.string.launcher_textures_import_failed), Toast.LENGTH_LONG).show();
+    }
+
+    private void attachOverlay() {
+        if (isFinishing() || isDestroyed()) return;
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                PixelFormat.TRANSLUCENT);
+        params.token = getWindow().getDecorView().getWindowToken();
+        params.gravity = Gravity.TOP | Gravity.START;
+        params.layoutInDisplayCutoutMode = cutoutMode();
+        if (Build.VERSION.SDK_INT >= 30) params.setFitInsetsTypes(0);
+        getWindowManager().addView(gameOverlay, params);
+        overlayAttached = true;
     }
 
     private View buildAchievementOverlay() {
         FrameLayout overlay = new FrameLayout(this);
-        overlay.addView(controls, new FrameLayout.LayoutParams(-1, -1));
-        FrameLayout.LayoutParams toastLayout = new FrameLayout.LayoutParams(-2, -2,
-                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        int margin = LauncherScreen.dp(this, 14);
-        toastLayout.topMargin = margin;
-        overlay.addView(achievementToast, toastLayout);
-        achievementToast.setOnApplyWindowInsetsListener((view, insets) -> {
-            DisplayCutout cutout = insets.getDisplayCutout();
-            int top = margin + (cutout == null ? 0 : cutout.getSafeInsetTop());
-            if (toastLayout.topMargin != top) {
-                toastLayout.topMargin = top;
-                view.setLayoutParams(toastLayout);
-            }
-            return insets;
-        });
+        overlay.addView(controls, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        achievementHost = new FrameLayout(this);
+        achievementHost.addView(achievementToast, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        overlay.addView(achievementHost, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
         return overlay;
+    }
+
+    private void updateOverlayBounds() {
+        int width = gameOverlay.getWidth();
+        int height = gameOverlay.getHeight();
+        if (width <= 0 || height <= 0) return;
+        Rect safe = GameWindowInsets.safeBounds(width, height, overlayInsets);
+        controls.setSafeBounds(safe);
+        if (achievementHost != null) {
+            int margin = LauncherScreen.dp(this, 14);
+            int sideMargin = Math.min(margin, safe.width() / 2);
+            achievementHost.setPadding(safe.left + sideMargin, safe.top + margin,
+                    width - safe.right + sideMargin, 0);
+        }
+        menu.onViewportChanged();
     }
 
     private void refreshAchievementToast() {
@@ -252,23 +307,81 @@ public final class NativeGameActivity extends NativeActivity {
         }
     }
 
-    private void immersive() {
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+    private static int cutoutMode() {
+        return Build.VERSION.SDK_INT >= 30
+                ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
     }
 
-    private void updateDisplayMode(int width, int height) {
+    private void configureGameWindow() {
+        Window window = getWindow();
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        WindowManager.LayoutParams params = window.getAttributes();
+        params.layoutInDisplayCutoutMode = cutoutMode();
+        window.setAttributes(params);
+        if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false);
+        if (Build.VERSION.SDK_INT < 35) {
+            window.setStatusBarColor(Color.TRANSPARENT);
+            window.setNavigationBarColor(Color.TRANSPARENT);
+        }
+        updateSystemBars();
+    }
+
+    @Override public void onWindowAttributesChanged(WindowManager.LayoutParams params) {
+        // Older prepared runners still request a fullscreen flag in raylib. This
+        // window's inset controller (or the legacy UI flags) controls visibility.
+        if (gameAttached) params.flags &= ~WindowManager.LayoutParams.FLAG_FULLSCREEN;
+        super.onWindowAttributesChanged(params);
+    }
+
+    private void updateSystemBars() {
+        Window window = getWindow();
+        boolean immersive = !isInMultiWindowMode();
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller == null) return;
+            int bars = WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars();
+            if (immersive) {
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                controller.hide(bars);
+            } else {
+                controller.show(bars);
+            }
+        } else {
+            int flags = View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE;
+            if (immersive) {
+                flags |= View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+            }
+            window.getDecorView().setSystemUiVisibility(flags);
+        }
+    }
+
+    private void updateSurfaceAspect(int width, int height) {
+        if (displayPreferences == null) return;
         if (width > 0 && height > 0) {
-            nativeSetWidescreen(displayPreferences.getBoolean(ADAPTIVE_WIDESCREEN, true),
-                    (float) width / height);
+            float aspect = (float) width / height;
+            if (surfaceAspect != aspect) {
+                surfaceAspect = aspect;
+                refreshDisplayMode();
+            }
         }
     }
 
     private void refreshDisplayMode() {
-        View gameWindow = getWindow().getDecorView();
-        updateDisplayMode(gameWindow.getWidth(), gameWindow.getHeight());
+        nativeSetWidescreen(displayPreferences.getBoolean(ADAPTIVE_WIDESCREEN, true), surfaceAspect);
+    }
+
+    @Override public void surfaceCreated(SurfaceHolder holder) {
+        Rect frame = holder.getSurfaceFrame();
+        updateSurfaceAspect(frame.width(), frame.height());
+        super.surfaceCreated(holder);
+    }
+
+    @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        updateSurfaceAspect(width, height);
+        super.surfaceChanged(holder, format, width, height);
     }
 
     private void updateRefreshRate() {
@@ -294,13 +407,14 @@ public final class NativeGameActivity extends NativeActivity {
 
     private void editControls() {
         editing = true;
+        releaseInputs();
         controls.setEditing(true);
         updatePauseState();
     }
 
     private void showMenu() {
         if (controls == null || isFinishing() || isDestroyed() || (menu != null && menu.isShowing())) return;
-        controls.releaseAll();
+        releaseInputs();
         nativePause(true);
         updateAchievementToast(true);
         menu.show();
@@ -311,18 +425,89 @@ public final class NativeGameActivity extends NativeActivity {
         nativePause(paused);
         updateAchievementToast(paused);
     }
+
+    private boolean gameplayInputEnabled() {
+        return gameAttached && resumed && hasWindowFocus() && !editing && (menu == null || !menu.isShowing());
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (gameplayInputEnabled() && controller != null) {
+            if (event.getKeyCode() == KeyEvent.KEYCODE_BUTTON_MODE && AndroidController.isController(event.getDevice())) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) menuAction();
+                return true;
+            }
+            if (controller.onKey(event)) return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (gameplayInputEnabled() && controller != null && controller.onMotion(event)) return true;
+        return super.dispatchGenericMotionEvent(event);
+    }
+
+    private void controllerInputChanged() {
+        if (controller == null) return;
+        if (lastController >= 0 && !controller.hasDevice(lastController)) nativeReleaseInput();
+        lastController = controller.activeDeviceId();
+        sendInputs();
+    }
+
+    private void setPromptStyle(int style) {
+        if (!promptStyleBridge || promptStyle == style) return;
+        try {
+            nativeSetPromptStyle(style);
+            promptStyle = style;
+        } catch (UnsatisfiedLinkError legacyRunner) {
+            promptStyleBridge = false;
+        }
+    }
+
+    private void sendInputs() {
+        if (!gameplayInputEnabled() || controller == null) return;
+        AndroidController.Snapshot physical = controller.activeSnapshot();
+        boolean movingByTouch = touchInput.lx != 0 || touchInput.ly != 0;
+        boolean cameraByTouch = touchInput.rx != 0 || touchInput.ry != 0;
+        nativeSetInput(touchInput.buttons | physical.buttons,
+                movingByTouch ? touchInput.lx : physical.lx, movingByTouch ? touchInput.ly : physical.ly,
+                cameraByTouch ? touchInput.rx : -physical.rx, cameraByTouch ? touchInput.ry : physical.ry);
+    }
+
+    private void releaseInputs() {
+        if (controls != null) controls.releaseAll();
+        touchInput = AndroidController.NEUTRAL;
+        lastController = -1;
+        if (controller != null) controller.clearInput();
+        if (gameAttached) nativeReleaseInput();
+    }
+
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (!gameAttached) return;
-        if (!focused) { if (controls != null) controls.releaseAll(); nativeReleaseInput(); }
-        else immersive();
+        if (!focused) releaseInputs();
+        else if (resumed) {
+            if (controller != null) controller.reloadProfiles();
+            updateSystemBars();
+        }
+    }
+
+    @Override public void onMultiWindowModeChanged(boolean inMultiWindowMode, Configuration newConfig) {
+        super.onMultiWindowModeChanged(inMultiWindowMode, newConfig);
+        if (gameAttached) updateSystemBars();
+    }
+
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (overlayAttached) {
+            gameOverlay.requestApplyInsets();
+            updateOverlayBounds();
+        }
     }
     @Override protected void onPause() {
         resumed = false;
         getWindow().getDecorView().removeCallbacks(reportRenderer);
-        if (controls != null) controls.releaseAll();
+        releaseInputs();
         if (gameAttached) {
-            nativeReleaseInput();
             updatePauseState();
         }
         super.onPause();
@@ -331,6 +516,7 @@ public final class NativeGameActivity extends NativeActivity {
         super.onResume();
         resumed = true;
         if (gameAttached) {
+            updateSystemBars();
             updatePauseState();
             reportRendererFallback();
         }
@@ -344,8 +530,8 @@ public final class NativeGameActivity extends NativeActivity {
         if (achievementToast != null) achievementToast.removeCallbacks(refreshAchievement);
         if (displays != null) displays.unregisterDisplayListener(refreshListener);
         if (menu != null) menu.dispose();
-        if (controls != null) controls.releaseAll();
-        if (gameAttached) nativeReleaseInput();
+        releaseInputs();
+        if (controller != null) controller.close();
         if (overlayAttached) {
             getWindowManager().removeViewImmediate(gameOverlay);
             overlayAttached = false;

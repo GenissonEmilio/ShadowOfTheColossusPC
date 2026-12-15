@@ -2,12 +2,16 @@ package com.genisson.sotc;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
+import java.util.regex.Pattern;
 
 public final class StageObjectCacheTest {
     private static final String FN_HEADER = """
@@ -32,6 +36,8 @@ public final class StageObjectCacheTest {
         Path root = Files.createTempDirectory("sotc-stage-cache-");
         try {
             tests(root);
+            checkReferenceProjection(root);
+            checkObjectPlan(root);
         } finally {
             try (var files = Files.walk(root)) {
                 var entries = files.sorted(Comparator.reverseOrder()).iterator();
@@ -126,7 +132,11 @@ public final class StageObjectCacheTest {
                 "/* comment */ #include <ps2_recompiled_stubs.h>",
                 "#include \\   \n<ps2_recompiled_functions.h>",
                 "%:define sub_b_0x200 runtimeAlias",
-                "??=define sub_b_0x200 runtimeAlias")) {
+                "??=define sub_b_0x200 runtimeAlias",
+                "// continued \\ \n\n",
+                "// universal character \\u0061",
+                "// __has_include_next",
+                "// PS2_GAME_OVERRIDE_example")) {
             write(one, sourceA + "\n" + directive + "\n");
             changed = StageObjectCache.plan(sources, output, "compiler-A", prior, 2, 1024, 1);
             check(changed.stream().noneMatch(batch -> batch.reusable() && batch.sources().contains(one)),
@@ -200,6 +210,125 @@ public final class StageObjectCacheTest {
 
     private static String declaration(String name) {
         return "void " + name + "(uint8_t* rdram, R5900Context* ctx, PS2Runtime *runtime);\n";
+    }
+
+    private static void checkReferenceProjection(Path root) throws Exception {
+        Path output = Files.createDirectory(root.resolve("references"));
+        Path source = output.resolve(A + ".cpp");
+        Path registration = output.resolve("register_functions.cpp");
+        List<String> functions = List.of("left_0x1_right_0x2", "left_0x1", "end_0x2", "digit_0x3", "_x_0xAB");
+        List<String> stubs = List.of("_0xgap_0x0", "stub_0x4", "x_0xAB");
+        write(output.resolve(StageObjectCache.FUNCTION_HEADER), FN_HEADER
+                + String.join("", functions.stream().map(StageObjectCacheTest::declaration).toList()) + FN_END);
+        write(output.resolve(StageObjectCache.STUB_HEADER), STUB_HEADER
+                + String.join("", stubs.stream().map(StageObjectCacheTest::declaration).toList()));
+        write(registration, "// registration\n");
+
+        String ascii = "// right_0x1 left_0x1_right_0x2 left_0x1_bad end_0x2z 1digit_0x3 _x_0xAB\n"
+                + "// _0xgap_0x0 stub_0x4.size stub_0x4 x_0XAB foo__name ??: \\q notPS2_GAME_OVERRIDE\n";
+        String unicode = "// éleft_0x1 left_0x1\u0301 𐐀end_0x2 /stub_0x4æ /_x_0xAB\n";
+        Pattern originalName = Pattern.compile("\\b[A-Za-z_][A-Za-z0-9_]*_0x[0-9a-fA-F]+\\b");
+        for (String code : List.of(ascii, unicode)) {
+            write(source, code);
+            var batch = StageObjectCache.plan(List.of(source, registration), output, "compiler-A",
+                    List.of(), 64, 512 * 1024, 0).get(0);
+            List<String> references = originalName.matcher(code).results().map(match -> match.group()).toList();
+            check(batch.reusable(), "word-boundary source used the full header");
+            check(batch.functions().equals(FN_HEADER + projectedDeclarations(functions, references) + FN_END),
+                    "projected function declarations differ from the original scanner");
+            check(batch.stubs().equals(STUB_HEADER + projectedDeclarations(stubs, references)),
+                    "projected stub declarations differ from the original scanner");
+        }
+    }
+
+    private static String projectedDeclarations(List<String> names, List<String> references) {
+        return String.join("", names.stream().filter(references::contains).sorted()
+                .map(StageObjectCacheTest::declaration).toList());
+    }
+
+    private static void checkObjectPlan(Path root) throws Exception {
+        Path generated = Files.createDirectory(root.resolve("object-plan-inputs"));
+        Path registration = generated.resolve("register_functions.cpp");
+        Path source = generated.resolve(A + ".cpp");
+        Path functions = generated.resolve(StageObjectCache.FUNCTION_HEADER);
+        write(registration, "// registration\n");
+        write(source, "// source version A\n");
+        write(functions, FN_HEADER + declaration(A) + FN_END);
+        write(generated.resolve(StageObjectCache.STUB_HEADER), STUB_HEADER);
+        var batches = StageObjectCache.plan(List.of(source, registration), generated, "compiler-A", List.of(), 64, 512, 3);
+
+        Path kit = root.resolve("kit");
+        Path compiler = root.resolve("clang");
+        write(kit.resolve(".complete"), "");
+        String abi = StageObjectCache.compilerRevision(compiler, kit, StageObjectCacheTest::fileRevision);
+        String revision = objectPlanRevision(generated, abi, "recipe-A");
+        Path index = root.resolve("objects.plan");
+        StageObjectCache.writeObjectPlan(index, revision, batches);
+        var cached = StageObjectCache.readObjectPlan(index, revision);
+        check(cached.equals(List.of(new StageObjectCache.ObjectBatch(batches.get(0).key(), true),
+                new StageObjectCache.ObjectBatch(batches.get(1).key(), false))), "object plan lost link order or scope");
+        check(revision.equals(objectPlanRevision(generated, abi, "recipe-A")), "input check changed the revision");
+        check(StageObjectCache.readObjectPlan(index, objectPlanRevision(generated, abi, "recipe-B")).isEmpty(),
+                "different compiler recipe accepted the object plan");
+        check(StageObjectCache.readObjectPlan(index, StageObjectCache.objectPlanRevision(
+                generated, abi, "recipe-A", 2, 64, 512, StageObjectCacheTest::fileRevision)).isEmpty(),
+                "another stage accepted the object plan");
+        check(StageObjectCache.readObjectPlan(index, StageObjectCache.objectPlanRevision(
+                generated, abi, "recipe-A", 3, 1, 512, StageObjectCacheTest::fileRevision)).isEmpty(),
+                "different grouping limits accepted the object plan");
+        Path marker = index.resolveSibling("objects.plan.sha256");
+        Files.delete(marker);
+        check(StageObjectCache.readObjectPlan(index, revision).isEmpty(), "interrupted object plan was reused");
+        StageObjectCache.writeObjectPlan(index, revision, batches);
+        write(index, Files.readString(index).replace("L\t", "S\t"));
+        check(StageObjectCache.readObjectPlan(index, revision).isEmpty(), "modified object plan bypassed its digest");
+        Path legacy = root.resolve("legacy.plan");
+        StageObjectCache.writePlan(legacy, batches);
+        check(StageObjectCache.readObjectPlan(legacy, revision).isEmpty(), "grouping-only legacy plan was reused");
+        Path malformed = root.resolve("malformed.plan");
+        write(malformed, revision + "\n" + batches.get(0).key() + "\n");
+        StageObjectCache.publishArtifact(malformed, index);
+        check(StageObjectCache.readObjectPlan(index, revision).isEmpty(), "malformed object plan was reused");
+
+        FileTime modified = Files.getLastModifiedTime(source);
+        write(source, "// source version B\n");
+        boolean unix = source.getFileSystem().supportedFileAttributeViews().contains("unix");
+        Files.setLastModifiedTime(source, unix ? modified : FileTime.fromMillis(modified.toMillis() + 2000));
+        check(!revision.equals(objectPlanRevision(generated, abi, "recipe-A")),
+                "same-size generated source edit accepted the old plan");
+        String updated = objectPlanRevision(generated, abi, "recipe-A");
+        write(generated.resolve("extra_0x300.cpp"), "// extra translation unit\n");
+        check(!updated.equals(objectPlanRevision(generated, abi, "recipe-A")),
+                "an added generated source accepted the old plan");
+        updated = objectPlanRevision(generated, abi, "recipe-A");
+        Files.delete(registration);
+        check(!updated.equals(objectPlanRevision(generated, abi, "recipe-A")),
+                "a missing registration accepted the old plan");
+        updated = objectPlanRevision(generated, abi, "recipe-A");
+        write(functions, FN_HEADER + declaration(B) + FN_END);
+        check(!updated.equals(objectPlanRevision(generated, abi, "recipe-A")),
+                "changed generated header accepted the old plan");
+
+        write(kit.resolve("include/ps2_runtime.h"), "// changed runtime header\n");
+        String changedHeader = StageObjectCache.compilerRevision(compiler, kit, StageObjectCacheTest::fileRevision);
+        check(!abi.equals(changedHeader), "changed kit header accepted the old plan");
+        write(compiler, "// changed compiler\n");
+        check(!changedHeader.equals(StageObjectCache.compilerRevision(compiler, kit, StageObjectCacheTest::fileRevision)),
+                "changed compiler executable accepted the old plan");
+    }
+
+    private static String objectPlanRevision(Path generated, String abi, String recipe) throws Exception {
+        return StageObjectCache.objectPlanRevision(generated, abi, recipe, 3, 64, 512,
+                StageObjectCacheTest::fileRevision);
+    }
+
+    private static StageObjectCache.FileRevision fileRevision(Path path) throws java.io.IOException {
+        var attrs = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        var modified = attrs.lastModifiedTime().toInstant();
+        var changed = path.getFileSystem().supportedFileAttributeViews().contains("unix")
+                ? ((FileTime) Files.getAttribute(path, "unix:ctime", LinkOption.NOFOLLOW_LINKS)).toInstant() : modified;
+        return new StageObjectCache.FileRevision(attrs.isDirectory(), 0, Objects.hashCode(attrs.fileKey()), attrs.size(),
+                modified.getEpochSecond(), modified.getNano(), changed.getEpochSecond(), changed.getNano());
     }
 
     private static void checkCompileRecipes(Path output, Path index, Path functionHeader, Path stubHeader,

@@ -5,7 +5,7 @@
 #include "runtime/achievements.h"
 #include "Kernel/Syscalls/HostState.h"
 #if defined(__ANDROID__)
-#include "runtime/android_state_identity.h"
+#include "android_state_archive.h"
 #endif
 #include <array>
 #include <bit>
@@ -23,7 +23,7 @@ namespace {
     // Keep the existing reader (or a migration) when introducing a new schema.
     constexpr uint32_t kMachineStateSchema=0x31504353; // SCP1
 
-#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+#if defined(_WIN32) || defined(__linux__)
     // SCP1 includes the raw EE context in both the runtime and scheduler chunks.
     // A layout change needs a new codec, even when it preserves the total size.
     static_assert(std::endian::native==std::endian::little && sizeof(int)==4);
@@ -33,6 +33,9 @@ namespace {
                   offsetof(R5900Context,branch_pc)==1376 && offsetof(R5900Context,fcr31)==1640,
                   "The SCP1 save-state reader requires the original EE context layout.");
     static_assert(sizeof(PS2Runtime::EeExitHandlerRegistration)==8);
+#endif
+#if defined(__ANDROID__) && defined(__aarch64__)
+    static_assert(sizeof(void *) == 8 && sizeof(long) == 8 && sizeof(bool) == 1);
 #endif
 }
 
@@ -227,18 +230,20 @@ bool PS2Runtime::applyMachineChunks(const MachineStateChunks &chunks,std::string
 
 namespace {
     constexpr uint64_t kStateFileMagic=0x31545343544f5355ull;
-    constexpr uint32_t kStateFileVersion=2;
     constexpr uint32_t kStateFileEndian=0x12345678;
 #if defined(__ANDROID__)
-    // Android v2 carries a variable-length runner build ID.
-    constexpr size_t kStateFileFixedBytes=44;
-    constexpr size_t kStateFileHeaderBytes=kStateFileFixedBytes+ps2state::android::MinBuildIdBytes;
-    constexpr size_t kStateFileLimit=ps2state::DefaultLimit+kStateFileFixedBytes+ps2state::android::MaxBuildIdBytes;
+    constexpr uint32_t kStateFileVersion=ps2state::android::FileVersion;
+    constexpr uint32_t kLegacyStateFileVersion=ps2state::android::LegacyFileVersion;
+    constexpr size_t kLegacyStateFileFixedBytes=44;
+    constexpr size_t kMinHeaderBytes=kLegacyStateFileFixedBytes+ps2state::android::MinBuildIdBytes;
+    constexpr size_t kMaxHeaderBytes=kLegacyStateFileFixedBytes+ps2state::android::MaxBuildIdBytes;
 #else
+    constexpr uint32_t kStateFileVersion=2;
     constexpr uint32_t kLegacyStateFileVersion=1;
-    constexpr size_t kStateFileHeaderBytes=52;
-    constexpr size_t kStateFileLimit=ps2state::DefaultLimit+kStateFileHeaderBytes;
+    constexpr size_t kMinHeaderBytes=52;
+    constexpr size_t kMaxHeaderBytes=kMinHeaderBytes;
 #endif
+    constexpr size_t kStateFileLimit=ps2state::DefaultLimit+kMaxHeaderBytes;
 
     bool stateGameIdentity(const std::filesystem::path &elfPath,uint32_t &elfCrc,uint64_t &elfBytes,std::string &error) {
         // The boot ELF comes from the game disc. Its bytes are independent of
@@ -248,6 +253,23 @@ namespace {
         if (ec || !computeFileCrc32(elfPath,elfCrc)) { error="Não foi possível identificar a edição do jogo."; return false; }
         return true;
     }
+#if defined(__ANDROID__)
+    bool stateDiscIdentity(const PS2Runtime::IoPaths &paths, ps2state::android::DiscIdentity &disc,
+                           std::string &error) {
+        if (!stateGameIdentity(paths.elfPath,disc.boot.crc,disc.boot.size,error)) return false;
+        for (size_t i = 0; i < disc.modules.size(); ++i) {
+            auto &module = disc.modules[i];
+            if (!stateGameIdentity(paths.cdRoot / ps2state::android::ModuleFiles[i],module.crc,module.size,error))
+                return false;
+        }
+        // The asset archive is several GB. Its length is part of the
+        // preparation contract, so saving does not have to re-read its contents.
+        std::error_code ec;
+        disc.nicoSize = std::filesystem::file_size(paths.cdRoot / "NICO.DAT",ec);
+        if (ec) { error="Não foi possível identificar a edição do jogo."; return false; }
+        return true;
+    }
+#endif
     bool atomicStateFile(const std::filesystem::path &path,const std::vector<uint8_t> &bytes,std::string &error) {
 #if defined(__linux__)
         std::error_code ec; std::filesystem::create_directories(path.parent_path(),ec);
@@ -280,11 +302,11 @@ namespace {
         error="Save states are unavailable on this platform."; return false;
 #endif
     }
-    bool readStateFile(const std::filesystem::path &path,const std::filesystem::path &elfPath,
+    bool readStateFile(const std::filesystem::path &path,const PS2Runtime::IoPaths &ioPaths,
                        std::vector<uint8_t> &payload,std::string &error) {
         std::error_code ec; const uint64_t size=std::filesystem::file_size(path,ec);
         if (ec) { error="Este slot ainda está vazio."; return false; }
-        if (size<kStateFileHeaderBytes || size>kStateFileLimit) { error="Invalid save-state file size."; return false; }
+        if (size<kMinHeaderBytes || size>kStateFileLimit) { error="Invalid save-state file size."; return false; }
         std::ifstream input(path,std::ios::binary); std::vector<uint8_t> data(static_cast<size_t>(size));
         if (!input.read(reinterpret_cast<char *>(data.data()),data.size())) { error="Cannot read the save state."; return false; }
         ps2state::Reader r(data,error,kStateFileLimit);
@@ -293,16 +315,14 @@ namespace {
         if (!r.pod(magic) || !r.pod(version) || !r.pod(endian) || !r.pod(context) ||
             magic!=kStateFileMagic || endian!=kStateFileEndian || context!=sizeof(R5900Context) ||
             std::endian::native!=std::endian::little ||
-#if defined(__ANDROID__)
-            version!=kStateFileVersion) {
-#else
             (version!=kLegacyStateFileVersion && version!=kStateFileVersion)) {
-#endif
             error="Formato de estado incompatível ou danificado.";
             return false;
         }
 #if defined(__ANDROID__)
-        if (!ps2state::android::verifyBuildId(r,ps2x::android::runnerBuildId())) return false;
+        ps2state::android::DiscIdentity disc;
+        if (!stateDiscIdentity(ioPaths,disc,error) ||
+            !ps2state::android::verifyIdentity(r,version,kMachineStateSchema,disc)) return false;
 #else
         uint64_t elfBytes=0;
         if (version==kLegacyStateFileVersion) {
@@ -318,21 +338,21 @@ namespace {
             }
             if (!r.pod(elfBytes)) return false;
         }
+        uint32_t elfCrc=0;
+        if (!r.pod(elfCrc)) return false;
 #endif
-        uint32_t elfCrc=0,crc=0;
-        if (!r.pod(elfCrc) || !r.skip(sizeof(uint64_t)) || !r.pod(crc) || !r.vector(payload) || !r.finish()) return false;
+        uint32_t crc=0;
+        if (!r.skip(sizeof(uint64_t)) || !r.pod(crc) || !r.vector(payload) || !r.finish()) return false;
         if (savestates::checksum(payload)!=crc) { error="Save-state checksum failed. No game data was changed."; return false; }
+#if !defined(__ANDROID__)
         uint32_t currentElfCrc=0;
         uint64_t currentElfBytes=0;
-        if (!stateGameIdentity(elfPath,currentElfCrc,currentElfBytes,error)) return false;
-        if (elfCrc!=currentElfCrc
-#if !defined(__ANDROID__)
-            || (version==kStateFileVersion && elfBytes!=currentElfBytes)
-#endif
-        ) {
+        if (!stateGameIdentity(ioPaths.elfPath,currentElfCrc,currentElfBytes,error)) return false;
+        if (elfCrc!=currentElfCrc || (version==kStateFileVersion && elfBytes!=currentElfBytes)) {
             error="Este estado pertence a outra edição do jogo.";
             return false;
         }
+#endif
         return true;
     }
 }
@@ -340,6 +360,12 @@ void PS2Runtime::processStateRequest()
 {
     savestates::Action action; int slot=0;
     if (!savestates::take(action,slot)) return;
+#if defined(__ANDROID__)
+    if (!ps2state::android::RuntimeSupportsArchive) {
+        savestates::complete("Os estados do Android requerem o runtime ARM64.");
+        return;
+    }
+#endif
     struct TimingGuard { EeScheduler &scheduler; ~TimingGuard() { scheduler.rebaseHostClockAfterStateOperation(); } } timing{*m_eeScheduler};
     const auto path=savestates::directory()/(slot==0?"quick.sotcstate":"slot-"+std::to_string(slot)+".sotcstate");
     std::string error;
@@ -366,18 +392,23 @@ void PS2Runtime::processStateRequest()
                 return;
             }
             const auto validated = Clock::now();
-            const auto elfPath = getIoPaths().elfPath;
+            const auto ioPaths = getIoPaths();
             const auto timestamp = static_cast<uint64_t>(std::time(nullptr));
             // Only the validated snapshot crosses to the writer. The worker
             // assembles the archive without accessing live subsystem state.
-            savestates::startSaveWrite([path, slot, elfPath, timestamp, chunks = std::move(chunks),
+            savestates::startSaveWrite([path, slot, ioPaths, timestamp, chunks = std::move(chunks),
                                        captureStarted, captured, validated]() mutable {
                 const auto writeStarted = Clock::now();
                 try {
                     std::string error;
+#if defined(__ANDROID__)
+                    ps2state::android::DiscIdentity disc;
+                    if (!stateDiscIdentity(ioPaths,disc,error)) {
+#else
                     uint32_t elfCrc=0;
                     uint64_t elfBytes=0;
-                    if (!stateGameIdentity(elfPath,elfCrc,elfBytes,error)) {
+                    if (!stateGameIdentity(ioPaths.elfPath,elfCrc,elfBytes,error)) {
+#endif
                         savestates::complete(error);
                         return;
                     }
@@ -391,21 +422,17 @@ void PS2Runtime::processStateRequest()
                     }
 
                     // Write the machine snapshot straight into the final
-                    // buffer. The on-disk header and payload stay v2/SCP1.
+                    // buffer without assembling another copy of the payload.
                     std::vector<uint8_t> file;
-#if defined(__ANDROID__)
-                    file.reserve(payloadBytes + kStateFileFixedBytes + ps2state::android::MaxBuildIdBytes);
-#else
-                    file.reserve(payloadBytes + kStateFileHeaderBytes);
-#endif
+                    file.reserve(payloadBytes + kMaxHeaderBytes);
                     ps2state::Writer w(file,error,kStateFileLimit);
                     w.pod(kStateFileMagic); w.pod(kStateFileVersion); w.pod(kStateFileEndian); w.pod(uint32_t(sizeof(R5900Context)));
 #if defined(__ANDROID__)
-                    ps2state::android::writeBuildId(w,ps2x::android::runnerBuildId());
+                    ps2state::android::writeIdentity(w,kMachineStateSchema,disc);
 #else
-                    w.pod(kMachineStateSchema); w.pod(elfBytes);
+                    w.pod(kMachineStateSchema); w.pod(elfBytes); w.pod(elfCrc);
 #endif
-                    w.pod(elfCrc); w.pod(timestamp);
+                    w.pod(timestamp);
                     const auto checksumOffset = file.size();
                     w.pod(uint32_t{0}); w.pod(static_cast<uint32_t>(payloadBytes));
                     const auto payloadOffset = file.size();
@@ -439,7 +466,7 @@ void PS2Runtime::processStateRequest()
             {
                 // File I/O, checksum and archive parsing don't access live machine state.
                 std::vector<uint8_t> payload;
-                if (!readStateFile(path,getIoPaths().elfPath,payload,error) || !decodeMachineState(payload,chunks,error)) {
+                if (!readStateFile(path,getIoPaths(),payload,error) || !decodeMachineState(payload,chunks,error)) {
                     savestates::complete("Não foi possível carregar: "+error);
                     return;
                 }

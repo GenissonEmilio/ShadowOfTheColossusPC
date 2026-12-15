@@ -5,10 +5,15 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.app.UiAutomation;
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Rect;
 import android.os.SystemClock;
 import android.text.TextUtils;
+import android.view.InputDevice;
+import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
+import java.util.Arrays;
 import java.util.function.Predicate;
 
 final class LauncherSettingsInstrumentation {
@@ -24,6 +29,7 @@ final class LauncherSettingsInstrumentation {
         String effects = labels.getString(R.string.game_effects);
         String[] renderers = labels.getResources().getStringArray(R.array.game_renderers);
         int saved = GraphicsRenderer.requested(launcher);
+        verifyController(test, launcher, labels);
         try {
             click(ui, settings);
             reveal(ui, settings, AccessibilityNodeInfo::isHeading);
@@ -56,6 +62,66 @@ final class LauncherSettingsInstrumentation {
                 test.runOnMainSync(() -> GraphicsRenderer.request(launcher, saved));
             }
         }
+    }
+
+    private static void verifyController(Instrumentation test, Activity launcher, Context labels) {
+        test.runOnMainSync(() -> verifyControllerPreview(launcher));
+        UiAutomation ui = test.getUiAutomation();
+        String controls = labels.getString(R.string.launcher_controls);
+        String touch = labels.getString(R.string.launcher_touch_title);
+        boolean connected = Arrays.stream(InputDevice.getDeviceIds()).mapToObj(InputDevice::getDevice)
+                .anyMatch(AndroidController::isController);
+        click(ui, controls);
+        reveal(ui, controls, AccessibilityNodeInfo::isHeading);
+        if (connected) {
+            String testInputs = labels.getString(R.string.controller_test);
+            click(ui, testInputs);
+            reveal(ui, labels.getString(R.string.controller_finish_test), AccessibilityNodeInfo::isClickable);
+            check(ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK),
+                    "system Back did not leave input testing");
+            reveal(ui, testInputs, AccessibilityNodeInfo::isClickable);
+        } else {
+            reveal(ui, labels.getString(R.string.controller_waiting), AccessibilityNodeInfo::isHeading);
+        }
+        click(ui, touch);
+        reveal(ui, labels.getString(R.string.launcher_touch_help), node -> true);
+        click(ui, labels.getString(R.string.game_close));
+        reveal(ui, controls, AccessibilityNodeInfo::isHeading);
+        check(ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK),
+                "system Back did not dismiss controller settings");
+        reveal(ui, controls, AccessibilityNodeInfo::isClickable);
+    }
+
+    private static void verifyControllerPreview(Activity launcher) {
+        ControllerPreviewView preview = new ControllerPreviewView(launcher);
+        preview.measure(View.MeasureSpec.makeMeasureSpec(448, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        preview.layout(0, 0, preview.getMeasuredWidth(), preview.getMeasuredHeight());
+        Bitmap frame = Bitmap.createBitmap(preview.getWidth(), preview.getHeight(), Bitmap.Config.ARGB_8888);
+        try {
+            int gold = LauncherScreen.GOLD;
+            int buttons = AndroidController.Control.CROSS.mask | AndroidController.Control.UP.mask;
+            preview.update(null, new AndroidController.Snapshot(buttons, 1, 0, 0, 0, .6f, 0), null);
+            preview.draw(new Canvas(frame));
+            check(previewPixel(frame, 149, 13) == gold, "pressed face button did not light up");
+            check(previewPixel(frame, -66, 14) == gold, "pressed directional pad did not light up");
+            check(previewPixel(frame, -129, -18) == gold, "left stick preview did not follow motion");
+            check(previewPixel(frame, -160, -96) == gold, "trigger travel did not fill the preview");
+            check(previewPixel(frame, -100, -96) != gold, "partial trigger travel filled the whole preview");
+
+            preview.update(null, null, null);
+            preview.draw(new Canvas(frame));
+            check(previewPixel(frame, 149, 13) != gold && previewPixel(frame, -129, -18) != gold
+                    && previewPixel(frame, -160, -96) != gold, "controller preview stayed active after release");
+        } finally {
+            frame.recycle();
+        }
+    }
+
+    private static int previewPixel(Bitmap frame, int x, int y) {
+        float scale = Math.min(frame.getWidth() / 448f, frame.getHeight() / 218f);
+        return frame.getPixel(Math.round(frame.getWidth() / 2f + x * scale),
+                Math.round(frame.getHeight() / 2f + (y + 8) * scale));
     }
 
     private static void click(UiAutomation ui, String label) {

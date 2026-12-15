@@ -12,7 +12,9 @@ the game. The desktop launcher remains available separately.
    launcher and select **Import ISO** (**Importar ISO**).
 3. Wait while the app extracts the disc and prepares the ARM64 game runner.
    Preparation can continue when switching apps. Leave enough free storage
-   for the temporary ISO copy, extracted game files and build cache.
+   for the extracted game files and build cache. The launcher extracts
+   directly from a seekable file and stages a temporary ISO when the
+   provider supplies a stream.
 4. Select **Play** (**Jogar**) when the launcher says the game is ready.
 
 The kit compiles locally from the imported disc. Once the APK and ISO are on
@@ -26,9 +28,9 @@ for the current disc and kit. [Preparation kit details](../../tools/android/kit/
 
 The portable APK uses the application ID `com.genisson.sotc.mobile`. The
 memory card stays in app-private `files/memcards` across disc imports, retries
-and updates signed with the same key. Save in-game before updating because
-quick states are tied to their runner. A new preparation kit can require an
-initial build. Later launches use its cache. For development, the GitHub
+and updates signed with the same key. Quick states can carry across updates
+with a compatible state format and matching disc. A new preparation kit can
+require an initial build. Later launches use its cache. For development, the GitHub
 Actions APK uses the CI runner's debug key, and APKs under
 `com.genisson.sotc` have separate storage.
 
@@ -46,6 +48,19 @@ from the SCUS-97472 disc.
 
 ## Controls
 
+Connect a USB or Bluetooth controller, then open **Controls** in the launcher
+or **Menu → Controls → Physical controller** in the game. The preview lights
+up buttons and shows stick and trigger travel for the selected controller.
+Choose **Test inputs** to check buttons without activating the settings.
+Android's built-in mapping applies automatically when the system recognizes
+the device. Use the guided setup for a custom layout and adjust the dead zone
+for each device. **Automatic mapping** restores the system mapping.
+
+The game and launcher use the same local profiles. Use **Menu → Controls →
+Virtual controls** to hide the touch gameplay buttons and swipe camera while
+keeping the on-screen **Menu** shortcut. Runners prepared with an earlier kit
+keep their original physical controller handling until rebuilt.
+
 - Use the left stick to move Wander or Agro.
 - Start a drag in an empty area on the right to move the camera. The same finger
   can cross buttons without activating them.
@@ -54,9 +69,16 @@ from the SCUS-97472 disc.
   four-way directional pad to navigate the in-game pause options.
 - The diamond **Menu** button opens the port options, the Android equivalent of
   the desktop F1 menu.
-- Select **Menu → Touch controls → Move buttons** to edit positions. Tap **Menu**
+- Select **Menu → Controls → Move buttons** to edit positions. Tap **Menu**
   again to finish. The positions, size, opacity, camera sensitivity and axis
   inversion persist locally. **Reset controls** restores the defaults.
+
+The game's button prompts follow the last deliberate input. Touch and recognized
+PlayStation controllers use the original PlayStation symbols. Xbox and other
+unidentified controllers use the Xbox prompts, as on desktop. Recognized
+Nintendo controllers keep the PlayStation symbols because the game has no
+Nintendo prompt set. This changes the displayed icons only. Controller mappings
+are set independently.
 
 | PlayStation button | Touch icon | Action |
 | --- | --- | --- |
@@ -89,7 +111,7 @@ notification in-game.
 | **Graphics quality** | Quality preset, render scale, anti-aliasing (FXAA), texture filtering, model detail and water detail. |
 | **Graphics effects** | Bloom, fog, glow, depth of field, shadows, particles, screen blur, motion trails, reflections and water refraction. |
 | **Display and sound** | Screen mode, VSync, FSR, frame generation, 30 FPS limit, FPS display, volume and menu language. |
-| **Touch controls** | Button positions, size, opacity, camera sensitivity, axis inversion and reset. |
+| **Controls** | Physical controller setup and preview, virtual controls toggle, button positions, size, opacity, camera sensitivity, axis inversion and reset. |
 | **Save states** | Save, load or delete the quick slot and five manual slots. |
 
 The menu reports capabilities from the active runner and renderer. FXAA, FSR,
@@ -98,10 +120,27 @@ texture filtering is limited to the levels the GPU supports. Older
 `.sotcplay` runners may offer fewer settings.
 
 **Adaptive widescreen** is the default for landscape displays wider than 4:3.
-It expands the horizontal view while preserving the proportions of the menus,
-subtitles and HUD. Prerecorded movies use their original framing. Use
-**Display and sound → Screen mode** to switch to centered 4:3, stretch or
-integer scaling.
+It expands the horizontal view to fit the game surface while preserving the
+proportions of menus, subtitles and the HUD. Prerecorded movies keep their
+original framing. In fullscreen, the system bars return temporarily with an
+edge swipe. Touch controls and pause menus adapt to the available space around
+display cutouts and system gestures. Use **Display and sound → Screen mode**
+to switch to centered 4:3, stretch or integer scaling.
+
+### Texture packs
+
+With the game stopped, select **Textures → Choose folder** in the launcher.
+Choose an extracted folder with PNG or DDS filenames based on the port's
+16-digit native IDs, or with a [version 1 texture map](../../README.md#texture-mods)
+for SCUS-97472. For PCSX2 packs, match the textures to native IDs on the
+desktop first.
+
+The launcher copies the selected images into app-private storage and applies
+them the next time the game starts. The limits are 16,384 images, 64 MiB per
+image, and 4 GiB total. The import leaves 512 MiB of free space for the app.
+A failed import preserves the previously selected pack. **Remove pack**
+removes the app-private copy and restores original textures on the next
+launch. Update a previously prepared runner to enable texture packs.
 
 ### Android save states
 
@@ -110,10 +149,12 @@ shows timestamps and sizes for existing states. The game processes a request
 when it can safely run the operation.
 
 Android writes `.sotcstate` files atomically in app-private
-`files/savestates`. The Android v2 format records the runner’s GNU build ID
-and the disc executable’s CRC32. Loading requires the same runner build and
-a matching disc and memory card. Use in-game shrine saves on the memory card
-to carry progress between builds.
+`files/savestates`. The Android v3 format uses a stable ARM64 state schema
+and fingerprints of the game executable and modules. A compatible runner
+can also load existing Android v2 states from the supported USA disc after an
+update. Loading checks the state contents and the matching memory card before
+restoring play. To carry progress across incompatible state versions, use an
+in-game shrine save on the memory card.
 
 ## Optional legacy play bundle
 
@@ -198,6 +239,12 @@ For a signed release, configure its release keystore and run from
 
 Run the same release command with the kit property omitted to build the
 portable variant that uses private `.sotcplay` packages.
+
+For an experimental Vulkan build, configure the Android kit with
+`-DPS2X_ENABLE_VULKAN=ON` and add `-PsotcExperimentalVulkan=true` to the Gradle
+command. Select **Vulkan (experimental)** in the launcher graphics settings
+before starting the game. The renderer falls back to OpenGL ES when Vulkan
+initialization fails. Automatic mode uses OpenGL ES.
 
 ### Private development builds
 
@@ -317,6 +364,10 @@ them afterwards. It does not exercise the game's Save/Load menu.
 For frame timing comparisons, `files/renderer.env` in the app's private storage
 accepts `SOTC_RENDER_THREAD`, `SOTC_REUSE_NATIVE_FRAME`,
 `SOTC_ANDROID_FRAME_STATS`, and `SOTC_GL_ALPHA_PHASE_PAIR` as `0` or `1`.
+For GLES memory comparisons, set `SOTC_GL_MEM_LOG=1` to record cache
+residency, evictions and upload staging. The private file also accepts
+`SOTC_GL_CACHE_MB` and `SOTC_GL_UPLOAD_FLUSH_MB` in MiB. A cache override of
+`0` leaves the resident cache unlimited for a comparison run.
 Restart the game process after a change. Compare the same scene and resolution
 with frame generation disabled. Toggle one option at a time.
 `SOTC_REUSE_NATIVE_FRAME=0` uploads a CPU readback on each presentation query.

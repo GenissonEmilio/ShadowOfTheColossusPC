@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="controller_physical_title">Controle físico</string>
+    <string name="controller_choose">Escolher controle</string>
+    <string name="controller_waiting">Conecte um controle</string>
+    <string name="controller_connection_help">Use um cabo USB ou emparelhe por Bluetooth.</string>
+    <string name="controller_automatic_active">Mapeamento automático ativo</string>
+    <string name="controller_custom_active">Mapeamento personalizado ativo</string>
+    <string name="controller_manual_required">Configure o mapeamento deste controle.</string>
+    <string name="controller_test_hint">Pressione os botões ou mova os analógicos para testá-los.</string>
+    <string name="controller_test">Testar entradas</string>
+    <string name="controller_finish_test">Encerrar teste</string>
+    <string name="controller_test_exit">Segure %1$s ou use Voltar para encerrar o teste.</string>
+    <string name="controller_active_inputs">Agora: %1$s</string>
+    <string name="controller_left_stick">Analógico esquerdo</string>
+    <string name="controller_right_stick">Analógico direito</string>
+    <string name="controller_map_manual">Configurar manualmente</string>
+    <string name="controller_restore">Restaurar mapeamento automático</string>
+    <string name="controller_restore_help">As atribuições personalizadas deste controle serão removidas.</string>
+    <string name="controller_deadzone_label">Zona morta dos analógicos</string>
+    <string name="controller_deadzone_value">Zona morta dos analógicos · %1$d%%</string>
+    <string name="controller_mapping_step">Entrada %1$d de %2$d</string>
+    <string name="controller_mapping_done">Configuração concluída</string>
+    <string name="controller_release">Solte os botões e centralize os analógicos.</string>
+    <string name="controller_press_input">Pressione %1$s.</string>
+    <string name="controller_move_input">Mova %1$s.</string>
+    <string name="controller_save_help">Salve as atribuições para usá-las no jogo.</string>
+    <string name="controller_previous_input">Entrada anterior</string>
+    <string name="controller_skip">Pular entrada</string>
+    <string name="controller_save">Salvar mapeamento</string>
+    <string name="controller_cancel_mapping">Cancelar configuração</string>
+    <string name="controller_disconnected">O controle foi desconectado durante a configuração.</string>
+    <string name="controller_save_failed">Não foi possível salvar as configurações do controle.</string>
+    <string-array name="controller_playstation_face">
+        <item>X</item>
+        <item>Círculo</item>
+        <item>Quadrado</item>
+        <item>Triângulo</item>
+    </string-array>
+    <string-array name="controller_controls">
+        <item>X / A</item>
+        <item>Círculo / B</item>
+        <item>Quadrado / X</item>
+        <item>Triângulo / Y</item>
+        <item>Select</item>
+        <item>Start</item>
+        <item>L1 / LB</item>
+        <item>R1 / RB</item>
+        <item>L2 / LT</item>
+        <item>R2 / RT</item>
+        <item>L3</item>
+        <item>R3</item>
+        <item>Direcional para cima</item>
+        <item>Direcional para baixo</item>
+        <item>Direcional para a esquerda</item>
+        <item>Direcional para a direita</item>
+        <item>o analógico esquerdo para a direita</item>
+        <item>o analógico esquerdo para baixo</item>
+        <item>o analógico direito para a direita</item>
+        <item>o analógico direito para baixo</item>
+    </string-array>
+</resources>

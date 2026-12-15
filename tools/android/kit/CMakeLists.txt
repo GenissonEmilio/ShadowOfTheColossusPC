@@ -7,6 +7,8 @@ if(PS2X_ENABLE_LTO OR NOT PS2X_ENABLE_FFMPEG)
     message(FATAL_ERROR "The Android kit requires FFmpeg and non-LTO archives")
 endif()
 
+target_sources(ps2_runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/android_guest_memory.cpp")
+
 add_library(sotc_android_base STATIC "${runtime}/src/main.cpp" ${overrides})
 target_compile_features(sotc_android_base PRIVATE cxx_std_20)
 target_compile_definitions(sotc_android_base PRIVATE SOTC_HAS_GAME=1 PS2X_VU1_TRUST_FPU=1)
@@ -27,6 +29,7 @@ add_custom_target(sotc_android_kit
     COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:raylib>" "${kit}/lib/libraylib.a"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${runtime}/include" "${kit}/include"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${repository}/PS2Recomp/ps2xIOP/include" "${kit}/include"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_SOURCE_DIR}/android_guest_memory.h" "${kit}/include/android_guest_memory.h"
     COMMAND "${CMAKE_COMMAND}" -E copy "${sse2neon_SOURCE_DIR}/sse2neon.h" "${kit}/include/sse2neon.h"
     COMMAND "${CMAKE_COMMAND}" -E copy "${raylib_SOURCE_DIR}/src/raylib.h" "${kit}/include/raylib.h"
     COMMAND "${CMAKE_COMMAND}" -E copy "${raylib_SOURCE_DIR}/src/rlgl.h" "${kit}/include/rlgl.h"
