@@ -1376,8 +1376,10 @@ bool PS2Runtime::initialize(const char *title)
 #if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
             if (g_desktopVulkanOutput && fullscreen)
                 g_desktopVulkanOutput->setFullscreen(true);
-#endif
+            desktop_video::setFullscreen(fullscreen, g_desktopVulkanOutput != nullptr);
+#else
             desktop_video::setFullscreen(fullscreen);
+#endif
         }
 #if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
         desktop_video::updateWidescreenTarget(GetRenderWidth(), GetRenderHeight());
@@ -3652,11 +3654,11 @@ void PS2Runtime::run()
             // Capture the visible window's geometry before either enters borderless.
             if (directVulkan && fullscreen)
                 g_desktopVulkanOutput->setFullscreen(true);
-#endif
-            desktop_video::setFullscreen(fullscreen);
-#if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+            desktop_video::setFullscreen(fullscreen, directVulkan);
             if (directVulkan && !fullscreen)
                 g_desktopVulkanOutput->setFullscreen(false);
+#else
+            desktop_video::setFullscreen(fullscreen);
 #endif
         }
 #if !defined(__ANDROID__)

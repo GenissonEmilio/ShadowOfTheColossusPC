@@ -14,5 +14,6 @@ xvfb-run -a timeout --kill-after=2s 30s "$out/check"
 xvfb-run -a timeout --kill-after=2s 30s "$out/check" legacy-bloom
 xvfb-run -a timeout --kill-after=2s 30s "$out/check" shared
 SOTC_NATIVE_SHARED_WAIT=0 xvfb-run -a timeout --kill-after=2s 30s "$out/check" shared expect-no-wait
-SOTC_NATIVE_SHARED_WAIT=1 xvfb-run -a timeout --kill-after=2s 30s "$out/check" shared legacy-bloom expect-wait
+SOTC_NATIVE_SHARED_WAIT=1 SOTC_NATIVE_SHARED_BUFFER=cap30 \
+  xvfb-run -a timeout --kill-after=2s 30s "$out/check" shared legacy-bloom expect-wait cap30-buffer
 xvfb-run -a timeout --kill-after=2s 30s "$out/check" failed-shared

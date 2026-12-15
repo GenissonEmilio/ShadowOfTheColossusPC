@@ -11,6 +11,8 @@ namespace desktop_video
     inline std::atomic<float> widescreenAppliedAspect{hostmenu::kWidescreenAspect};
 
     void updateWidescreenTarget(int drawableWidth, int drawableHeight);
+    // Keep the X11 OpenGL window hideable when Vulkan uses a second window.
+    void setFullscreen(bool enabled, bool hasVulkanCompanion);
     Rectangle destination(int width, int height, int sourceWidth, int sourceHeight, int mode,
                           float widescreenAspect);
 }
