@@ -112,6 +112,23 @@ int main()
     texTransRequest(rdram.data(), &ctx, nullptr);
     assert(leftEdge() == 0x7400u);
 
+    // The Game Over portrait has its own 16-entry NTO2 palette and an
+    // overscan quad 4.8 times as wide as its 128-pixel texture.
+    word(texture + 0x1Cu, 0x14u);
+    for (const char *name : {"game_over_bg_snake.nto", "game_over_bg_eel.nto",
+                             "game_over_bg_default.nto", "game_over_text.nto"})
+    {
+        std::memcpy(rdram.data() + texture + 0x40u + 0x40u, name, std::strlen(name) + 1u);
+        SET_GPR_U32(&ctx, 31, 0x010A33C4u);
+        SET_GPR_U32(&ctx, 4, resource);
+        texTransRequest(rdram.data(), &ctx, nullptr);
+        SET_GPR_U32(&ctx, 31, 0x010A34E8u);
+        SET_GPR_U32(&ctx, 4, 5u);
+        SET_GPR_U32(&ctx, 5, 0x8000u - 4915u);
+        gsReg(rdram.data(), &ctx, nullptr);
+        assert(GPR_U32(&ctx, 2) == 0x8000u - (std::strstr(name, "_bg_") ? 4915u : 3686u));
+    }
+
     const auto xyz = [&](uint32_t caller, uint32_t reg, uint32_t x) {
         constexpr uint64_t yz = 0x00C0FFEE84560000ull;
         const uint64_t originalValue = yz | x;
@@ -165,5 +182,36 @@ int main()
     expect(desktop_video::destination(800, 900, 512, 448, hostmenu::kScreenWidescreen,
                                      desktop_video::widescreenTargetAspect),
            {0, 150, 800, 600});
+
+    original<kGlVertex2f> = [](uint8_t *, R5900Context *ctx, PS2Runtime *) {
+        ctx->f[0] = ctx->f[12];
+        assert(ctx->f[13] == 17.25f);
+    };
+    const auto trailX = [&](uint32_t caller, int32_t x, uint32_t pc = kGlVertex2f) {
+        ctx.pc = pc;
+        SET_GPR_U32(&ctx, 31, caller);
+        const float inputX = static_cast<float>(x) / 16.0f;
+        ctx.f[12] = inputX;
+        ctx.f[13] = 17.25f;
+        mapTrailVertex(rdram.data(), &ctx, nullptr);
+        assert(ctx.f[12] == inputX && ctx.f[13] == 17.25f);
+        return static_cast<uint32_t>(0x8000 + static_cast<int32_t>(ctx.f[0] * 16.0f));
+    };
+    constexpr uint32_t cursorVertex = 0x010A3F3Cu;
+    constexpr uint32_t trailVertices[] = {0x01407850u, 0x01407A30u, 0x01407C40u, 0x01407C6Cu};
+    settings.screenMode = hostmenu::kScreenWidescreen;
+    for (const float aspect : {hostmenu::kWidescreenAspect, ultrawide})
+    {
+        desktop_video::widescreenTargetAspect = aspect;
+        refreshProjection(rdram.data());
+        for (const uint32_t caller : trailVertices)
+            for (const int32_t x : {-3072, -336, 0, 1248, 3520}) // Pan and zoom change the input position.
+                assert(trailX(caller, x) == xyz(cursorVertex, 4u, 0x8000 + x));
+        assert(trailX(0x01085910u, 1248) == 0x84E0u); // A different immediate-mode draw.
+        assert(trailX(trailVertices[0], 1248, kGlVertex2f + 0x20u) == 0x84E0u); // A continuation.
+    }
+    settings.screenMode = hostmenu::kScreenFit;
+    refreshProjection(rdram.data());
+    assert(trailX(trailVertices[0], 1248) == 0x84E0u);
     std::puts("PASS: guest aspect, UI proportions, full-frame effects and desktop presentation");
 }

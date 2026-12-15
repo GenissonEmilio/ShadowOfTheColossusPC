@@ -275,6 +275,8 @@ final class GameMenu {
     }
 
     private void buildControls() {
+        toggle(R.string.game_touch_controls, controls.areGameplayControlsEnabled(), true,
+                controls::setGameplayControlsEnabled);
         button(R.string.game_move_buttons, () -> {
             editControls.run();
             dialog.dismiss();

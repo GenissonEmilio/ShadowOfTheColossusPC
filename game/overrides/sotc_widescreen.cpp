@@ -1,7 +1,21 @@
-#if defined(__ANDROID__)
-
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
+
+namespace sotc_widescreen
+{
+namespace
+{
+    constexpr uint32_t kGlVertex2f = 0x0108EA20u;
+
+    template <uint32_t Address>
+    PS2Runtime::RecompiledFunction original = nullptr;
+
+    void mapTrailVertex(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
+}
+}
+
+#if defined(__ANDROID__)
+
 #include "runtime/ps2_android_runtime.h"
 
 #include <cmath>
@@ -20,9 +34,6 @@ namespace
     constexpr uint32_t kFtoi4 = 0x001BE700u; // iosFTOI4Vector
     constexpr uint32_t kReleaseFrame = 0x001C8078u;
     bool projectionReady = false;
-
-    template <uint32_t Address>
-    PS2Runtime::RecompiledFunction original = nullptr;
 
     void refreshProjection(uint8_t *rdram, float aspect)
     {
@@ -151,13 +162,12 @@ namespace
         // Installed after the native renderer so both renderers see the corrected GS coordinates.
         hook<kGsReg>(runtime, gsReg);
         hook<kFtoi4>(runtime, fontCoordinates);
+        hook<kGlVertex2f>(runtime, mapTrailVertex);
     }
 }
 
 #else
 
-#include "ps2_runtime.h"
-#include "ps2_runtime_macros.h"
 #include "../../PS2Recomp/ps2xRuntime/src/lib/desktop_widescreen.h"
 
 #include <bit>
@@ -180,9 +190,6 @@ namespace
     bool projectionReady = false;
     bool widescreenBackdropTexture = false;
     bool texturedSprite = false;
-
-    template <uint32_t Address>
-    PS2Runtime::RecompiledFunction original = nullptr;
 
     bool selected()
     {
@@ -294,8 +301,9 @@ namespace
     bool isWidescreenBackdrop(const uint8_t *rdram, uint32_t resource)
     {
         // texSearchMopByName uses the NTO2 palette offset to find the name
-        // after the CLUT. The options menu uses this animated full-screen
-        // sprite to obscure the underlying map.
+        // after the CLUT. The options animation and the Game Over portrait
+        // both cover the screen. The game selects a different portrait from
+        // the boss definition or uses game_over_bg_default.
         const auto word = [&](uint32_t address) {
             uint32_t result;
             std::memcpy(&result, rdram + (address & PS2_RAM_MASK & ~3u), sizeof(result));
@@ -311,8 +319,11 @@ namespace
                                       (psm == 0x14u || psm == 0x24u || psm == 0x2Cu) ? 0x40u : 0u;
         const uint32_t name = (header + word(header + 0x18u) + paletteBytes) & PS2_RAM_MASK;
         constexpr char settingsName[] = "menu_sandstorm";
-        return name <= PS2_RAM_SIZE - sizeof(settingsName) &&
-               std::memcmp(rdram + name, settingsName, sizeof(settingsName)) == 0;
+        constexpr char gameOverPrefix[] = "game_over_bg_";
+        return (name <= PS2_RAM_SIZE - sizeof(settingsName) &&
+                std::memcmp(rdram + name, settingsName, sizeof(settingsName)) == 0) ||
+               (name <= PS2_RAM_SIZE - sizeof(gameOverPrefix) &&
+                std::memcmp(rdram + name, gameOverPrefix, sizeof(gameOverPrefix) - 1u) == 0);
     }
 
     void texTransRequest(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -401,6 +412,7 @@ namespace
         hook<kTexTransRequest>(runtime, texTransRequest);
         hook<kGsReg>(runtime, gsReg);
         hook<kFtoi4>(runtime, fontCoordinates);
+        hook<kGlVertex2f>(runtime, mapTrailVertex);
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
         hostmenu::enableWidescreen();
 #endif
@@ -408,3 +420,35 @@ namespace
 }
 
 #endif
+
+namespace sotc_widescreen
+{
+namespace
+{
+    void mapTrailVertex(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        // SCUS pause-map trail vertices use centered screen coordinates. Apply
+        // the same horizontal scale as the map and cursor's GS sprites before
+        // glVertex2f packs the points for both the native and guest renderers.
+        const uint32_t caller = GPR_U32(ctx, 31);
+        if (ctx->pc != kGlVertex2f ||
+            (caller != 0x01407850u && caller != 0x01407A30u &&
+             caller != 0x01407C40u && caller != 0x01407C6Cu))
+            return original<kGlVertex2f>(rdram, ctx, runtime);
+
+#if defined(__ANDROID__)
+        const float aspect = ps2x::android::activeWidescreenAspect();
+        const float scale = aspect > 0.0f ? ps2x::android::kOriginalAspect / aspect : 1.0f;
+#else
+        const float scale = active() ? uiScale() : 1.0f;
+#endif
+        if (scale == 1.0f)
+            return original<kGlVertex2f>(rdram, ctx, runtime);
+
+        const float x = ctx->f[12];
+        ctx->f[12] = x * scale;
+        original<kGlVertex2f>(rdram, ctx, runtime);
+        ctx->f[12] = x;
+    }
+}
+}

@@ -69,6 +69,8 @@ public final class ControlsInstrumentation extends Instrumentation {
             tests++;
             verifyActionLayout(view, probe);
             tests++;
+            verifyGameplayControlsToggle(view, preferences, probe);
+            tests++;
             verifySimultaneousControlsAndIdle(view, probe);
             tests++;
             verifyBatchedCameraGesture(view, probe);
@@ -246,6 +248,66 @@ public final class ControlsInstrumentation extends Instrumentation {
             } finally {
                 image.recycle();
             }
+        });
+    }
+
+    private void verifyGameplayControlsToggle(TouchControlsView view, SharedPreferences preferences,
+            Probe probe) throws Exception {
+        onMain(() -> {
+            TouchSequence touch = new TouchSequence(view);
+            Contact grip = Contact.at(3, view.controlBounds(TouchInputState.R1));
+            Contact menu = Contact.at(9, view.menuBounds());
+            Contact camera = new Contact(27, view.getWidth() * .69f, view.getHeight() * .40f);
+            check(view.areGameplayControlsEnabled(), "touch controls did not default to enabled");
+            touch.send(MotionEvent.ACTION_DOWN, grip);
+            check(probe.buttons == TouchInputState.R1, "expected grip before disabling controls");
+            view.setGameplayControlsEnabled(false);
+            check(probe.isNeutral(), "disabling controls left grip pressed");
+            touch.send(MotionEvent.ACTION_UP, grip);
+
+            touch.send(MotionEvent.ACTION_DOWN, grip);
+            check(probe.isNeutral(), "hidden grip still sent a button press");
+            touch.send(MotionEvent.ACTION_UP, grip);
+            touch.send(MotionEvent.ACTION_DOWN, camera);
+            touch.send(MotionEvent.ACTION_MOVE, camera.offset(view.getHeight() * .035f, 0));
+            check(probe.isNeutral(), "hidden controls still sent a camera gesture");
+            touch.send(MotionEvent.ACTION_UP, camera);
+
+            Bitmap image = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
+            try {
+                android.graphics.Canvas canvas = new android.graphics.Canvas(image);
+                view.draw(canvas);
+                check(image.getPixel((int) grip.x, (int) grip.y) == 0xff293b37,
+                        "hidden grip still drew on the HUD");
+                check(image.getPixel((int) menu.x, (int) menu.y) != 0xff293b37,
+                        "hiding gameplay controls also hid Menu");
+            } finally {
+                image.recycle();
+            }
+            view.setEditing(true);
+            Contact movedGrip = grip.offset(-view.controlBounds(TouchInputState.R1).width() * .35f, 0);
+            touch.send(MotionEvent.ACTION_DOWN, grip);
+            touch.send(MotionEvent.ACTION_MOVE, movedGrip);
+            touch.send(MotionEvent.ACTION_UP, movedGrip);
+            check(near(view.controlBounds(TouchInputState.R1).centerX(), movedGrip.x) && probe.isNeutral(),
+                    "layout editor could not move a hidden gameplay control");
+            view.setEditing(false);
+            view.resetLayout();
+            int menus = probe.menus;
+            touch.send(MotionEvent.ACTION_DOWN, menu);
+            touch.send(MotionEvent.ACTION_UP, menu);
+            check(probe.menus == menus + 1, "touch Menu stopped opening with gameplay controls hidden");
+            check(view.performClick() && probe.menus == menus + 2, "accessible Menu action stopped opening");
+
+            TouchControlsView reloaded = new TouchControlsView(view.getContext(), preferences);
+            check(!reloaded.areGameplayControlsEnabled(), "hidden controls setting was not restored");
+            reloaded.resetSettings();
+            check(reloaded.areGameplayControlsEnabled(), "reset did not restore touch controls");
+            view.setGameplayControlsEnabled(true);
+            touch.send(MotionEvent.ACTION_DOWN, grip);
+            check(probe.buttons == TouchInputState.R1, "enabling controls did not restore touch input");
+            touch.send(MotionEvent.ACTION_UP, grip);
+            check(probe.isNeutral(), "restored controls left grip pressed");
         });
     }
 

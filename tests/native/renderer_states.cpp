@@ -133,7 +133,7 @@ int main(int argc, char **argv) {
 #ifdef SOTC_TEST_HOST_FLUSH
     hostThread = std::this_thread::get_id();
 #endif
-    bool oldBloom = false, tryShared = false, failedShared = false;
+    bool oldBloom = false, tryShared = false, failedShared = false, testCap30Buffer = false;
 #if defined(_WIN32)
     bool expectSharedWait = false;
 #else
@@ -144,6 +144,7 @@ int main(int argc, char **argv) {
         oldBloom |= option == "legacy-bloom";
         tryShared |= option == "shared";
         failedShared |= option == "failed-shared";
+        testCap30Buffer |= option == "cap30-buffer";
         if (option == "expect-wait")
             expectSharedWait = true;
         else if (option == "expect-no-wait")
@@ -151,6 +152,7 @@ int main(int argc, char **argv) {
     }
     tryShared |= failedShared;
     const bool shared = tryShared && !failedShared;
+    check(!testCap30Buffer || shared, "the cap30 buffer case requires shared OpenGL contexts");
 #if defined(_WIN32)
     check(_putenv_s("SOTC_NATIVE_GL", "1") == 0, "set native OpenGL");
     check(_putenv_s("SOTC_BLOOM_OLD", oldBloom ? "1" : "") == 0, "set bloom path");
@@ -495,6 +497,51 @@ int main(int argc, char **argv) {
         check(observedHostFlush, "exercise the presenter's sampling fence flush");
 #endif
         native_renderer::releasePresentationFrame(current.texture);
+    }
+    if (testCap30Buffer) {
+        using native_renderer::FrameRead;
+        native_renderer::tuning().renderThread = false;
+        const auto publish = [] {
+            native_renderer::beginFrame();
+            native_renderer::endFrame(64, 64);
+        };
+        unsigned texture = 0;
+        uint64_t revision = 0;
+        const auto poll = [&](bool waitForFreshFrame) {
+            native_renderer::PresentationFrame picture;
+            std::vector<uint8_t> pixels;
+            const auto result = native_renderer::readPresentationFrame(picture, pixels, revision, waitForFreshFrame);
+            check(picture.texture && pixels.empty(), "the burst case uses shared textures");
+            if (result == FrameRead::Updated) {
+                native_renderer::releasePresentationFrame(texture);
+                texture = picture.texture;
+            }
+            return result;
+        };
+        publish();
+        check(poll(false) == FrameRead::Updated, "latch the frame before the first burst");
+        for (bool capped : {false, true}) {
+            native_renderer::tuning().frameCap30 = capped;
+            uint64_t burstUs = 0;
+            // The history frame must be younger than 25 ms. Retry if the test
+            // process was descheduled while preparing the two publications.
+            for (int attempt = 0; attempt < 4; ++attempt) {
+                const auto start = native_renderer::nowUs();
+                publish();
+                publish();
+                burstUs = native_renderer::nowUs() - start;
+                if (burstUs < 20000u)
+                    break;
+                check(poll(false) == FrameRead::Updated, "refresh the baseline after a slow fixture burst");
+            }
+            check(burstUs < 20000u, "publish both frames inside the buffer's freshness window");
+            const uint64_t beforeBurst = revision;
+            check(poll(true) == FrameRead::Updated && revision == beforeBurst + (capped ? 1u : 2u),
+                  "the cap selects the recent predecessor, while uncapped selects the latest frame");
+            check(poll(true) == (capped ? FrameRead::Updated : FrameRead::Unchanged) && revision == beforeBurst + 2u,
+                  "without another publication, the cap uses the remaining fresh frame on the next poll");
+        }
+        native_renderer::releasePresentationFrame(texture);
     }
     check(sharedAttempts == unsigned(tryShared), "attempt the shared worker once when requested");
     check(fallbackAttempts == unsigned(failedShared), "retry with the unshared worker only after a shared bind failure");

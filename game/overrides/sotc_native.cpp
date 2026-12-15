@@ -40,6 +40,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <map>
 #include <memory>
 #include <cmath>
@@ -533,12 +534,12 @@ namespace sotc_native
             return *oldest;
         }
     };
-    uint64_t decodedTexture(uint32_t header);
+    uint64_t decodedTexture(uint32_t header, uint32_t repeatWidth);
     // texture() asked again for a header in the same frame: the key it gave
     // (the contents sampled once a frame; was every draw).
     struct TextureMemo
     {
-        uint32_t header = 0;
+        uint32_t header = 0, repeatWidth = 0;
         uint64_t frame = ~0ull, key = 0;
     };
     TextureMemo g_textureMemo[256];
@@ -550,15 +551,15 @@ namespace sotc_native
         g_buttonPromptVariant = g_buttonPrompts.variant();
     }
 
-    uint64_t texture(uint32_t header)
+    uint64_t texture(uint32_t header, uint32_t repeatWidth = 0)
     {
         if (!native_renderer::tuning().fastHooks)
-            return decodedTexture(header);
-        TextureMemo &memo = g_textureMemo[(header ^ (header >> 9)) & 255u];
-        if (memo.header == header && memo.frame == g_frame)
+            return decodedTexture(header, repeatWidth);
+        TextureMemo &memo = g_textureMemo[(header ^ (header >> 9) ^ repeatWidth) & 255u];
+        if (memo.header == header && memo.repeatWidth == repeatWidth && memo.frame == g_frame)
             return memo.key;
-        const uint64_t key = decodedTexture(header);
-        memo = {header, g_frame, key};
+        const uint64_t key = decodedTexture(header, repeatWidth);
+        memo = {header, repeatWidth, g_frame, key};
         return key;
     }
 
@@ -842,7 +843,30 @@ namespace sotc_native
 
     bool decodeTextureReference(uint32_t header, std::vector<uint8_t> &rgba, uint32_t &decodedOut);
 
-    uint64_t decodedTexture(uint32_t header)
+    void cropTextureRepeatWidth(sotc_texture_mods::Texture &texture, uint32_t width)
+    {
+        // Keep the full texture's scale for replacements, which may be larger
+        // than the guest atlas. The renderer can then repeat the cropped region.
+        const uint32_t levels = std::bit_width(std::max(width, texture.height));
+        texture.levels = std::min(texture.levels, levels);
+        size_t src = 0, dst = 0;
+        for (uint32_t level = 0; level < texture.levels; ++level)
+        {
+            const size_t srcPitch = static_cast<size_t>(std::max(1u, texture.width >> level)) * 4u;
+            const size_t dstPitch = static_cast<size_t>(std::max(1u, width >> level)) * 4u;
+            const uint32_t rows = std::max(1u, texture.height >> level);
+            for (uint32_t y = 0; y < rows; ++y)
+            {
+                std::memmove(texture.pixels.data() + dst, texture.pixels.data() + src, dstPitch);
+                src += srcPitch;
+                dst += dstPitch;
+            }
+        }
+        texture.pixels.resize(dst);
+        texture.width = width;
+    }
+
+    uint64_t decodedTexture(uint32_t header, uint32_t repeatWidth)
     {
         if (!header || word(header) != 0x324F544Eu) // "NTO2"
             return 0;
@@ -936,8 +960,14 @@ namespace sotc_native
         if (buttonAtlas) key = sotc_button_prompts::textureKey(key, g_buttonPromptVariant);
         if (key == kIntroCreditAtlas && native_renderer::hasTexture(kPaddedIntroCreditAtlas))
             return kPaddedIntroCreditAtlas;
-        if (native_renderer::hasTexture(key))
-            return key;
+        // Like the native font pages, repeat crops are derived textures.
+        // Keep their renderer handles distinct from the pack's base key.
+        const uint64_t drawKey = repeatWidth ? (key & 0x000FFFFFFFFFFFFFull) |
+                                             (static_cast<uint64_t>(std::countr_zero(repeatWidth)) << 52u) |
+                                             0x0210000000000000ull
+                                           : key;
+        if (native_renderer::hasTexture(drawKey))
+            return drawKey;
         const uint64_t decodeStart = native_renderer::tuning().frameLog ? native_renderer::nowUs() : 0u;
         auto src = std::make_shared<TexSource>();
         if (!texSource(header, *src))
@@ -961,7 +991,7 @@ namespace sotc_native
             if (checked % 200u == 0u)
                 std::fprintf(stderr, "[tex-check] %llu textures, %llu mismatches\n", (unsigned long long)checked, (unsigned long long)mismatched);
         }
-        const auto decode = [src, key, width, height, header, psm, buttonAtlas, compare = g_palNativeCompare,
+        const auto decode = [src, key, width, height, header, psm, buttonAtlas, repeatWidth, compare = g_palNativeCompare,
                              prompts = buttonAtlas ? g_buttonPrompts : desktop_input::PromptProfile{}]
             (sotc_texture_mods::Texture &texture)
         {
@@ -976,8 +1006,17 @@ namespace sotc_native
             {
                 return replace && sotc_texture_mods::loadReplacement(replacementDir, key, width, height, mipmaps, texture);
             };
-            if (!exportOriginal && !rawDump && applyReplacement())
+            const auto prepareRepeatRegion = [&]
+            {
+                if (repeatWidth)
+                {
+                    const uint32_t region = (texture.width * repeatWidth + width / 2u) / width;
+                    cropTextureRepeatWidth(texture, std::max(1u, region));
+                }
                 return true;
+            };
+            if (!exportOriginal && !rawDump && applyReplacement())
+                return prepareRepeatRegion();
             if (!decodeTexture(*src, texture.pixels, texture.levels) || !texture.levels)
                 return false;
             texture.width = width;
@@ -1001,20 +1040,20 @@ namespace sotc_native
             }
             if (exportOriginal || rawDump)
                 applyReplacement();
-            return true;
+            return prepareRepeatRegion();
         };
-        const auto finish = [key](const sotc_texture_mods::Texture &texture)
+        const auto finish = [key, drawKey](const sotc_texture_mods::Texture &texture)
         {
             if (key == kIntroCreditAtlas && uploadPaddedIntroCredits(texture))
                 return kPaddedIntroCreditAtlas;
-            native_renderer::uploadTexture(key, texture.width, texture.height, texture.pixels.data(), texture.levels);
-            return key;
+            native_renderer::uploadTexture(drawKey, texture.width, texture.height, texture.pixels.data(), texture.levels);
+            return drawKey;
         };
         // Decode on the worker and upload on the render thread.
         auto out = std::make_shared<sotc_texture_mods::Texture>();
         auto ok = std::make_shared<bool>(false);
         // The small button atlas is needed in this frame when a device changes.
-        if (!buttonAtlas && !changedInPlace && native_renderer::buildAsync({key}, [decode, out, ok] { *ok = decode(*out); },
+        if (!buttonAtlas && !changedInPlace && native_renderer::buildAsync({drawKey}, [decode, out, ok] { *ok = decode(*out); },
                                         [out, ok, finish]
                                         {
                                             if (*ok)
@@ -1023,7 +1062,7 @@ namespace sotc_native
         {
             if (decodeStart)
                 native_renderer::frameCounters().decodeUs += native_renderer::nowUs() - decodeStart;
-            return key;
+            return drawKey;
         }
         static sotc_texture_mods::Texture texture;
         if (!decode(texture))
@@ -2509,6 +2548,28 @@ namespace sotc_native
     // This bit sits between the PRIM flags and ALPHA in the batch key.
     // Reuse the serialized key so an in-flight batch retains the test on load.
     constexpr uint64_t kPacketDepthBatch = 1ull << 11;
+    // Store the repeat width as log2(width) + 1 in unused PRIM bits so
+    // an in-flight sprite retains its sampling state across save/load.
+    constexpr uint32_t kLifeBarRepeatShift = 12u;
+    constexpr uint64_t kLifeBarRepeatMask = 0xFull << kLifeBarRepeatShift;
+
+    void captureLifeBarClamp(uint32_t caller, uint32_t stack, uint64_t value)
+    {
+        g_2d.prim &= ~kLifeBarRepeatMask;
+        // CLAMP_1 from the helper called by spriteDrawSpriteST2. The
+        // helper's frame holds the sprite's return PC, and the sprite's
+        // frame holds the return PC for the player life bar's parts loop.
+        if (caller != 0x010A4290u || (value & 0xFu) != 7u || !g_requested ||
+            word(stack + 0x10u) != 0x010A503Cu || word(stack + 0x58u) != 0x013F92A4u)
+            return;
+        // WMS = REGION_REPEAT, WMT = CLAMP. The repeated bar uses a
+        // contiguous mask and an origin of zero within the larger atlas.
+        const uint32_t mask = (value >> 4) & 0x3FFu;
+        const uint32_t origin = (value >> 14) & 0x3FFu;
+        const uint32_t width = 1u << ((word(g_requested + 0x1Cu) >> 16) & 0xFu);
+        if (!origin && std::has_single_bit(mask + 1u) && mask + 1u < width)
+            g_2d.prim |= static_cast<uint64_t>(std::bit_width(mask + 1u)) << kLifeBarRepeatShift;
+    }
 
     void logPalWaterDraw(uint32_t layer)
     {
@@ -2547,7 +2608,18 @@ namespace sotc_native
         {
             const bool font = g_palNativePreview && a.batchHeader >= kPalFontBinding &&
                               a.batchHeader - kPalFontBinding < kPalFontPages * 2u;
-            state.texture = font ? palFontTexture(a.batchHeader) : texture(a.batchHeader);
+            const uint32_t repeat = (a.batchPrim & kLifeBarRepeatMask) >> kLifeBarRepeatShift;
+            if (repeat)
+            {
+                const uint32_t repeatWidth = 1u << (repeat - 1u);
+                const uint32_t width = 1u << ((word(a.batchHeader + 0x1Cu) >> 16) & 0xFu);
+                state.texture = texture(a.batchHeader, repeatWidth);
+                state.clamp = 2u;
+                for (auto &vertex : a.batch)
+                    vertex.u *= static_cast<float>(width) / static_cast<float>(repeatWidth);
+            }
+            else
+                state.texture = font ? palFontTexture(a.batchHeader) : texture(a.batchHeader);
             if (state.texture == kPaddedIntroCreditAtlas)
                 for (auto &vertex : a.batch)
                     vertex.u *= 0.5f;
@@ -2589,6 +2661,7 @@ namespace sotc_native
         Assembler &a = g_2d;
         const uint64_t key = (a.prim & 0x150u) ^ ((a.alpha & 0xFFu) << 12) ^
             (static_cast<uint64_t>(a.header) << 20) ^ (static_cast<uint64_t>(a.layer) << 56) ^
+            ((a.prim & kLifeBarRepeatMask) << (52u - kLifeBarRepeatShift)) ^
             (packetDepth ? kPacketDepthBatch : 0u);
         if (packetDepth)
             for (auto *vertex : {&v0, &v1, &v2})
@@ -3485,7 +3558,14 @@ namespace sotc_native
             if (ra < r.start || ra >= r.end)
                 continue;
             syncFrame(rdram);
-            feed2D(GPR_U32(ctx, 4) & 0xFFu, GPR_U64(ctx, 5));
+            const uint32_t reg = GPR_U32(ctx, 4) & 0xFFu;
+            const uint64_t value = GPR_U64(ctx, 5);
+            if (reg == 0x08u)
+                captureLifeBarClamp(ra, GPR_U32(ctx, 29), value);
+            // The verified sprite's PRIM immediately follows its CLAMP.
+            // Other draw paths start a fresh primitive without the state.
+            const uint64_t repeat = reg == 0x00u && ra == 0x010A5050u ? g_2d.prim & kLifeBarRepeatMask : 0u;
+            feed2D(reg, value | repeat);
             break;
         }
         g_gsReg(rdram, ctx, runtime);
