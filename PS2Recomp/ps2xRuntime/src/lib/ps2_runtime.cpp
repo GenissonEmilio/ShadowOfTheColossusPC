@@ -3579,6 +3579,8 @@ void PS2Runtime::run()
 #endif
     float audioVolumeBeforePause = 1.0f;
     const bool reuseNativeFrame = androidReusesNativeFrame();
+    const char *sharedFrameWait = std::getenv("SOTC_ANDROID_SHARED_WAIT");
+    const bool waitForAndroidFrame = sharedFrameWait && std::strcmp(sharedFrameWait, "1") == 0;
     const bool logAndroidFrames = native_renderer::detail::androidFrameStatsEnabled();
     native_renderer::detail::AndroidFrameStats lastAndroidFrameStats;
     desktop_video::FrameCounts lastAndroidPresentation;
@@ -3587,6 +3589,7 @@ void PS2Runtime::run()
     uint64_t androidFrameWindowVBlank = 0;
     std::vector<double> androidRealFrameGaps;
     uint64_t androidUploads = 0, androidSharedFrames = 0, androidReusedFrames = 0;
+    uint64_t androidFreshWaits = 0, androidFreshHits = 0;
 #endif
     while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
     {
@@ -3620,6 +3623,7 @@ void PS2Runtime::run()
             lastAndroidRealTime = -1.0;
             androidRealFrameGaps.clear();
             androidUploads = androidSharedFrames = androidReusedFrames = 0;
+            androidFreshWaits = androidFreshHits = 0;
             androidFrameWindowActive = true;
         }
 #endif
@@ -3854,13 +3858,22 @@ void PS2Runtime::run()
                         nativeRevision = readRevision;
                 }
                 else
-                    frameRead = native_renderer::readPresentationFrame(frame, nativePixels, nativeRevision);
+                    frameRead = native_renderer::readPresentationFrame(frame, nativePixels, nativeRevision,
+                        waitForAndroidFrame && hostmenu::settings().vsync && !frameCap30 && !frameGeneration &&
+                        !hostmenu::isOpen() && !savestates::busy() && !ps2_stubs::mpegPlaybackActive());
 #else
                 frameRead = native_renderer::readPresentationFrame(frame, nativePixels, nativeRevision,
                     !frameGeneration && !hostmenu::isOpen() && !savestates::busy());
 #endif
             }
             tracePresentation("read", readStart);
+#if defined(__ANDROID__)
+            if (logAndroidFrames && frame.wait != native_renderer::PresentationWait::NotRequested)
+            {
+                ++androidFreshWaits;
+                androidFreshHits += frame.wait == native_renderer::PresentationWait::FrameArrived;
+            }
+#endif
             if (logStats && frame.wait != native_renderer::PresentationWait::NotRequested)
             {
                 ++displayTiming.sharedWaits;
@@ -4500,7 +4513,8 @@ void PS2Runtime::run()
                              "render %.2f ms readback %.2f ms handoff %.2f ms | "
                              "realFps=%.1f generatedFps=%.1f repeatedFps=%.1f "
                              "realGapSamples=%zu realGapP95Ms=%.2f realGapP99Ms=%.2f vblankStart=%llu vblank=%llu readbacks=%llu "
-                             "producerWorkMs=%.3f sharedPublishMs=%.3f sharedAcquireMs=%.3f readyFenceSubmitMs=%.3f\n",
+                             "producerWorkMs=%.3f sharedPublishMs=%.3f sharedAcquireMs=%.3f readyFenceSubmitMs=%.3f "
+                             "freshWaits=%llu freshHits=%llu\n",
                              window, native_renderer::tuning().renderThread, reuseNativeFrame,
                              (real + generated + repeated) / window, published / window,
                              static_cast<unsigned long long>(androidUploads), static_cast<unsigned long long>(androidSharedFrames),
@@ -4521,10 +4535,13 @@ void PS2Runtime::run()
                              averageMs(stats.sharedAcquireUs - lastAndroidFrameStats.sharedAcquireUs,
                                        stats.sharedAcquires - lastAndroidFrameStats.sharedAcquires),
                              averageMs(stats.readyFenceSubmitUs - lastAndroidFrameStats.readyFenceSubmitUs,
-                                       stats.readyFenceSubmissions - lastAndroidFrameStats.readyFenceSubmissions));
+                                       stats.readyFenceSubmissions - lastAndroidFrameStats.readyFenceSubmissions),
+                             static_cast<unsigned long long>(androidFreshWaits),
+                             static_cast<unsigned long long>(androidFreshHits));
                 androidFrameWindowStart = now;
                 androidFrameWindowVBlank = currentVBlank;
                 androidUploads = androidSharedFrames = androidReusedFrames = 0;
+                androidFreshWaits = androidFreshHits = 0;
                 lastAndroidFrameStats = stats;
                 lastAndroidPresentation = presentation;
                 androidRealFrameGaps.clear();

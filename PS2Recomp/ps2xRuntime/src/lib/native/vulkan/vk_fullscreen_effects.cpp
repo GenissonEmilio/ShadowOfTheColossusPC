@@ -54,7 +54,7 @@ namespace native_renderer::vulkan
             vkDestroyDescriptorSetLayout(device, m_setLayout, nullptr);
     }
 
-    VkResult FullscreenEffects::initialize(VkFormat colorFormat, VkRenderPass stencilPass)
+    VkResult FullscreenEffects::initialize(VkFormat colorFormat, VkRenderPass shadowMaskPass, VkRenderPass shadowDarkenPass)
     {
         const auto device = m_context.device;
         constexpr auto imageType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -99,7 +99,7 @@ namespace native_renderer::vulkan
             return result;
 
         m_sets.reserve(kSourceSets);
-        return createPipelines(stencilPass);
+        return createPipelines(shadowMaskPass, shadowDarkenPass);
     }
 
     VkResult FullscreenEffects::createRenderPass(VkFormat format, bool load, VkRenderPass &pass)
@@ -141,7 +141,7 @@ namespace native_renderer::vulkan
         return vkCreateRenderPass(m_context.device, &info, nullptr, &pass);
     }
 
-    VkResult FullscreenEffects::createPipelines(VkRenderPass stencilPass)
+    VkResult FullscreenEffects::createPipelines(VkRenderPass shadowMaskPass, VkRenderPass shadowDarkenPass)
     {
         const auto device = m_context.device;
         const auto shaderModule = [device](const uint32_t *words, size_t bytes, VkShaderModule &module) {
@@ -226,7 +226,7 @@ namespace native_renderer::vulkan
                 color.dstColorBlendFactor = mode == FullscreenBlend::Add ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
                 result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &m_pipelines[i]);
             }
-            if (result == VK_SUCCESS && stencilPass)
+            if (result == VK_SUCCESS && shadowMaskPass)
             {
                 VkPipelineDepthStencilStateCreateInfo depth{};
                 depth.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
@@ -235,12 +235,13 @@ namespace native_renderer::vulkan
                                VK_COMPARE_OP_NOT_EQUAL, 0xffu, 0xffu, 0};
                 depth.back = depth.front;
                 info.pDepthStencilState = &depth;
-                info.renderPass = stencilPass;
+                info.renderPass = shadowMaskPass;
 
                 color.blendEnable = VK_FALSE;
                 result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &m_shadowMask);
                 if (result == VK_SUCCESS)
                 {
+                    info.renderPass = shadowDarkenPass;
                     color.blendEnable = VK_TRUE;
                     color.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
                     color.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;

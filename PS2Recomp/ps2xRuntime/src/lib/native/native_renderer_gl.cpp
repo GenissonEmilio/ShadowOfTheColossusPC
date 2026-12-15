@@ -972,9 +972,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         };
         std::unordered_map<UniformKey, GLint, UniformKeyHash> uniforms;
         Target colorPlain; // the picture's colour alone (passes that read its depth)
-        Target color, background, backgroundSmall, reflection, refraction, refractionHalf, snapshot;
+        Target color, background, backgroundSmall, shadowMask, reflection, refraction, refractionHalf, snapshot;
 #if !defined(__ANDROID__)
-        Target shadowMask, glowLayer;
+        Target glowLayer;
 #endif
 #if !defined(PS2X_NATIVE_VITA)
         Target waterRefraction, waterRefractionHalf; // higher-resolution copies for layer 9 only
@@ -1758,12 +1758,22 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         }
 #endif
 
-        static GLuint newTexture(uint32_t w, uint32_t h, bool linear)
+        static GLuint newTexture(uint32_t w, uint32_t h, bool linear, GLenum format = GL_RGBA)
         {
             GLuint t = 0;
             glGenTextures(1, &t);
             glBindTexture(GL_TEXTURE_2D, t);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, static_cast<GLsizei>(w), static_cast<GLsizei>(h), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+#if defined(__ANDROID__)
+            const GLenum internalFormat = format == GL_RED ? GL_R8 : GL_RGBA;
+            if (format == GL_RED)
+            {
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_RED);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+            }
+#else
+            constexpr GLenum internalFormat = GL_RGBA;
+#endif
+            glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, static_cast<GLsizei>(w), static_cast<GLsizei>(h), 0, format, GL_UNSIGNED_BYTE, nullptr);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, linear ? GL_LINEAR : GL_NEAREST);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, linear ? GL_LINEAR : GL_NEAREST);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -1782,12 +1792,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             t = Target{};
         }
 
-        static bool makeTarget(Target &t, uint32_t w, uint32_t h, bool depth, GLuint sharedDepth = 0)
+        static bool makeTarget(Target &t, uint32_t w, uint32_t h, bool depth, GLuint sharedDepth = 0, GLenum format = GL_RGBA)
         {
             destroyTarget(t);
             t.width = w;
             t.height = h;
-            t.texture = newTexture(w, h, true);
+            t.texture = newTexture(w, h, true, format);
             glGenFramebuffers(1, &t.fbo);
 #if defined(__ANDROID__)
             if (!t.texture || !t.fbo)
@@ -1840,7 +1850,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #if defined(__ANDROID__)
         static constexpr uint64_t kTargetRetryFrames = 120;
 
-        bool ensureAndroidTarget(Target &t, uint32_t w, uint32_t h, bool depth = false, GLuint sharedDepth = 0)
+        bool ensureAndroidTarget(Target &t, uint32_t w, uint32_t h, bool depth = false, GLuint sharedDepth = 0, GLenum format = GL_RGBA)
         {
             if (t.fbo && t.width == w && t.height == h)
                 return true;
@@ -1848,7 +1858,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 return false;
             // Allocation changes the GL bindings even when the FBO is incomplete.
             glActiveTexture(GL_TEXTURE0);
-            const bool allocated = makeTarget(t, w, h, depth, sharedDepth);
+            const bool allocated = makeTarget(t, w, h, depth, sharedDepth, format);
             boundFbo = ~0u;
             if (!allocated)
             {
@@ -1868,6 +1878,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #if defined(__ANDROID__)
             // Release FBOs that reference the old scene depth before replacing it.
             destroyTarget(background);
+            destroyTarget(shadowMask);
             destroyTarget(snapshot);
             for (Target &t : prefix)
                 destroyTarget(t);
@@ -2116,9 +2127,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 if (bufferPresentation)
                     slot.publishedAt = native_renderer::nowUs();
             }
-#if !defined(__ANDROID__)
             sharedFramePublished.notify_one();
-#endif
             return true;
         }
 
@@ -2346,6 +2355,15 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             boundFbo = t.fbo;
             ++stats.targets;
         }
+
+#if defined(__ANDROID__)
+        void discardDepthStencil(const Target &target)
+        {
+            bindTarget(target);
+            constexpr GLenum attachment = GL_DEPTH_STENCIL_ATTACHMENT;
+            glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &attachment);
+        }
+#endif
 
         static void bindTexture(int unit, GLuint texture)
         {
@@ -2974,14 +2992,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             drawOrder.push_back((static_cast<uint64_t>(draws[i].state.order) << 32) | i);
         std::sort(drawOrder.begin(), drawOrder.end());
 #if defined(__ANDROID__)
-        // The backdrop is reduced before scene drawing starts. The shadow
-        // mask and glow layer are each consumed within their own event. All
-        // three can use the same colour scratch and the scene's depth/stencil.
+        // The backdrop uses the scene target before geometry starts. Only
+        // the separate glow layer requires full-size RGBA during geometry.
         const auto ensureLayerScratch = [&] { return ensureAndroidTarget(background, w, h, false, color.depth); };
         Target &glowTarget = background;
-        Target &shadowTarget = background;
-        const bool fogOn = fog.enabled && fog.width > 0.0f && ensureLayerScratch() &&
-            ensureAndroidTarget(backgroundSmall, 256u, 256u);
+        const bool fogOn = fog.enabled && fog.width > 0.0f && ensureAndroidTarget(backgroundSmall, 256u, 256u);
 #else
         Target &glowTarget = glowLayer;
         Target &shadowTarget = shadowMask;
@@ -3073,10 +3088,15 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     return false;
             return true;
         };
-        const bool softShadows = softOrder != 0 && ensureLayerScratch() &&
-            (legacyBlur ? ensureLegacyBloom(2) : ensureGlowScratch(2));
         const bool glowOn = glow.enabled && ensureLayerScratch() &&
             ensureGlowScratch(1u + static_cast<size_t>(std::clamp(glow.rounds, 0, 3)));
+        // The shadow pass writes a binary mask. Reuse RGBA if glow has
+        // already needed it, or store only the mask's red channel.
+        const bool softShadows = softOrder != 0 && (legacyBlur ? ensureLegacyBloom(2) : ensureGlowScratch(2)) &&
+            (background.fbo || ensureAndroidTarget(shadowMask, w, h, false, color.depth, GL_RED) || ensureLayerScratch());
+        if (background.fbo && shadowMask.texture)
+            destroyTarget(shadowMask);
+        const Target &shadowTarget = background.fbo ? background : shadowMask;
 #else
         const bool softShadows = softOrder != 0;
         [[maybe_unused]] const bool glowOn = glow.enabled;
@@ -3095,15 +3115,19 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
         const bool reuseBackdrop = showBackdrop;
 #endif
+#if defined(__ANDROID__)
+        Target &backdropTarget = color;
+#else
         Target &backdropTarget = reuseBackdrop ? color : background;
+#endif
 
         auto pass = [&](Target &target, bool backgroundOnly, uint32_t fromOrder = 0, uint32_t toOrder = ~0u, bool load = false, bool mirror = false,
                         bool apart = false)
         {
             bindTarget(target);
 #if defined(__ANDROID__)
-            if (&target == &background)
-                bindTexture(0, 0); // the previous user of the layer scratch may have sampled it
+            if (&target == &background || (&target == &color && !load))
+                bindTexture(0, 0); // the last pass may have sampled the output texture
 #endif
             if (apart) // a layer of its own over the picture's depth: colour cleared to nothing
             {
@@ -3795,10 +3819,18 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         };
 
         if (haveMirror)
+        {
             pass(reflection, false, 0, ~0u, false, true);
+#if defined(__ANDROID__)
+            discardDepthStencil(reflection);
+#endif
+        }
         if (backdropPass)
         {
             pass(backdropTarget, true);
+#if defined(__ANDROID__)
+            discardDepthStencil(backdropTarget);
+#endif
             if (fogOn)
                 copy(backdropTarget, backgroundSmall); // bgEnd: reduced to 256 x 256
         }
@@ -4252,7 +4284,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         continue;
                     Target &pre = prefix[k];
 #if defined(__ANDROID__)
-                    if (!ensureAndroidTarget(pre, w, h, true))
+                    // Every replay clears depth/stencil and only its colour
+                    // survives. The main scene clears the shared image again.
+                    if (!ensureAndroidTarget(pre, w, h, false, color.depth))
                         continue;
 #else
                     if (!pre.texture)
@@ -4260,6 +4294,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
                     boundFbo = ~0u;
                     pass(pre, false, 0, ev.order, false);
+#if defined(__ANDROID__)
+                    discardDepthStencil(pre);
+#endif
                     ev.prefix = last = k++;
                     lastOrder = ev.order;
                 }
@@ -4358,9 +4395,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #if defined(__ANDROID__)
         // Geometry and depth-based effects are complete. The remaining passes
         // only sample colour; the next frame clears depth and stencil.
-        bindTarget(color);
-        constexpr GLenum discardedAttachment = GL_DEPTH_STENCIL_ATTACHMENT;
-        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &discardedAttachment);
+        discardDepthStencil(color);
 #endif
         const bool bloomAdd = keepAlpha;
         keepAlpha = false;
@@ -4871,17 +4906,18 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             const bool useBuffer = r->bufferPresentation && waitForFreshFrame &&
                                    (!r->bufferAt30 || native_renderer::tuning().frameCap30);
 #else
-            (void)waitForFreshFrame;
+            constexpr bool allowWait = true;
             const auto acquireStarted = m_measureAndroidFrames ? native_renderer::nowUs() : 0u;
 #endif
             GLsync ready = nullptr;
             {
                 std::unique_lock lock(r->output.mutex);
                 frame = {};
+                // A short wait lets an imminent publication replace a repeat.
+                if (allowWait && waitForFreshFrame &&
 #if !defined(__ANDROID__)
-                // Both loops can run at 60 Hz with slightly different phases.
-                // Give an imminent frame time to arrive before repeating one.
-                if (allowWait && (!r->bufferPresentation || r->bufferAt30) && waitForFreshFrame &&
+                    (!r->bufferPresentation || r->bufferAt30) &&
+#endif
                     r->sharedLatest >= 0 && r->output.revision == revision)
                 {
                     const auto start = native_renderer::nowUs();
@@ -4892,7 +4928,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     frame.wait = arrived ? native_renderer::PresentationWait::FrameArrived
                                          : native_renderer::PresentationWait::TimedOut;
                 }
-#endif
                 if (r->sharedLatest < 0)
                     return r->output.readLocked(rgba, frame.width, frame.height, &revision);
                 auto *slot = &r->sharedSlots[r->sharedLatest];

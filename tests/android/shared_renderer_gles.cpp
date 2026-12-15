@@ -267,6 +267,7 @@ void pixelIs(const std::vector<uint8_t> &pixels, uint32_t side, uint32_t x, uint
 
 void checkPresentation(bool shared)
 {
+    using native_renderer::PresentationWait;
     using native_renderer::detail::androidFrameStats;
     const auto before = androidFrameStats();
     uint64_t revision = 0;
@@ -274,18 +275,28 @@ void checkPresentation(bool shared)
     PresentationFrame first;
     bands(kSide, upper, lower);
     require(native_renderer::sharedFrameReady() == shared, "native backend selects the configured presentation path");
-    require(native_renderer::readPresentationFrame(first, pixels, revision) == FrameRead::Updated &&
-                first.width == kSide && first.height == kSide && bool(first.texture) == shared,
-            "presenter acquires the first frame");
+    require(native_renderer::readPresentationFrame(first, pixels, revision, true) == FrameRead::Updated &&
+                first.width == kSide && first.height == kSide && bool(first.texture) == shared &&
+                first.wait == PresentationWait::NotRequested && first.waitUs == 0,
+            "presenter acquires the first frame without waiting");
     const auto diagnostic = diagnosticFrame(kSide);
     pixelIs(diagnostic, kSide, 32, 0, {216, 48, 72, 126}, "diagnostic begins with the top band and real alpha");
     pixelIs(diagnostic, kSide, 32, kSide - 1, {32, 104, 192, 193}, "diagnostic ends with the bottom band and real alpha");
     require(shared ? pixels.empty() : pixels == diagnostic, "presenter only receives CPU pixels on the fallback path");
     PresentationFrame unchanged;
+    const uint64_t firstRevision = revision;
     pixels.clear();
-    require(native_renderer::readPresentationFrame(unchanged, pixels, revision) == FrameRead::Unchanged &&
-                unchanged.texture == first.texture && pixels.empty(),
-            "the same revision retains the presentation without a copy");
+    require(native_renderer::readPresentationFrame(unchanged, pixels, revision, false) == FrameRead::Unchanged &&
+                revision == firstRevision && unchanged.texture == first.texture && pixels.empty() &&
+                unchanged.wait == PresentationWait::NotRequested && unchanged.waitUs == 0,
+            "the same revision retains the presentation without waiting or copying");
+    PresentationFrame waited;
+    require(native_renderer::readPresentationFrame(waited, pixels, revision, true) == FrameRead::Unchanged &&
+                revision == firstRevision && waited.texture == first.texture && pixels.empty(),
+            "waiting with no new submission preserves the current frame and revision");
+    require(shared ? waited.wait == PresentationWait::TimedOut && waited.waitUs > 0
+                   : waited.wait == PresentationWait::NotRequested && waited.waitUs == 0,
+            "only shared presentation waits for a fresh frame");
     const auto after = androidFrameStats();
     require(after.rendered == before.rendered + 1 &&
                 after.sharedPublishAttempts == before.sharedPublishAttempts + shared &&
@@ -298,9 +309,10 @@ void checkPresentation(bool shared)
     {
         bands(side, lower, upper);
         PresentationFrame latest;
-        require(native_renderer::readPresentationFrame(latest, pixels, revision) == FrameRead::Updated &&
-                    latest.texture && latest.texture != first.texture && latest.width == side && latest.height == side && pixels.empty(),
-                "new publications and resize keep the first lease intact");
+        require(native_renderer::readPresentationFrame(latest, pixels, revision, true) == FrameRead::Updated &&
+                    latest.texture && latest.texture != first.texture && latest.width == side && latest.height == side &&
+                    pixels.empty() && latest.wait == PresentationWait::NotRequested && latest.waitUs == 0,
+                "new publications and resize are acquired without waiting and keep the first lease intact");
         native_renderer::releasePresentationFrame(latest.texture);
     }
     const GLuint sampled = sampleSharedTexture(first);
