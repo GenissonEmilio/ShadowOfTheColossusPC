@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/desktop"))
-from compile_inputs import guest_compile_inputs, raw_guest_compile_inputs
+from compile_inputs import MEMORY_CARD_SOURCE, guest_compile_inputs, raw_guest_compile_inputs
 from pal_vu1 import UnsupportedManager, hash_image, recipes, verified_images
 from pipeline import (GENERATED_HEADER_PREFIX_BYTES, MIB, PAL_BOOT, PAL_VU1_AOT_MODE,
                       WINDOWS_CORE_RECORD, Pipeline, PrecompiledHeader,
@@ -237,6 +237,26 @@ class PreparePipelineTests(unittest.TestCase):
                     self.assertNotIn(actual, (original, patched))
                     self.assertEqual(guest_compile_inputs(bundle), actual)
                     path.write_bytes(before)
+
+    def test_card_restore_cache_compatibility_is_scoped_to_the_known_host_file(self):
+        bundle = self.pipeline.bundle
+        source = bundle / "source" / MEMORY_CARD_SOURCE
+        source.parent.mkdir(parents=True)
+        header = source.with_suffix(".h")
+        header.write_bytes(b"original guest header")
+        original, patched = b"original host implementation", b"restored card detection"
+        source.write_bytes(original)
+        baseline = raw_guest_compile_inputs(bundle)
+        source.write_bytes(patched)
+        known = {hashlib.sha256(patched).hexdigest(): hashlib.sha256(original).hexdigest()}
+        with patch.dict("compile_inputs.MEMORY_CARD_OBJECT_COMPATIBILITY", known):
+            self.assertNotEqual(raw_guest_compile_inputs(bundle), baseline)
+            self.assertEqual(guest_compile_inputs(bundle), baseline)
+            source.write_bytes(patched + b"!")
+            self.assertEqual(guest_compile_inputs(bundle), raw_guest_compile_inputs(bundle))
+            source.write_bytes(patched)
+            header.write_bytes(b"changed guest header")
+            self.assertNotEqual(guest_compile_inputs(bundle), baseline)
 
     def test_redirected_sdk_header_directory_disables_shared_cache(self):
         pipeline = self.pipeline

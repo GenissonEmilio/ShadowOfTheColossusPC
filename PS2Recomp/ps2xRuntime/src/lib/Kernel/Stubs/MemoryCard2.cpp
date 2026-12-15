@@ -72,11 +72,15 @@ namespace ps2_stubs
             ecc[2] = line1;
         }
 
+        enum class CardChange : uint8_t { None, NeedsCheck, NeedsClear };
+        enum class CardAccess { Read, Write, Acknowledge };
+
         struct Card
         {
             std::filesystem::path path;
             std::fstream file;
             bool newCard = true; // reported once by CheckNewCard after insertion
+            CardChange change = CardChange::None;
         };
 
         struct Socket
@@ -138,11 +142,18 @@ namespace ps2_stubs
             return &card;
         }
 
-        Card *cardForSocket(int socket)
+        Card *cardForSocket(int socket, CardAccess access = CardAccess::Read)
         {
             if (socket < 0 || socket >= kSockets || !g_sockets[socket].open)
                 return nullptr;
-            return cardForPort(g_sockets[socket].port);
+            const int port = g_sockets[socket].port;
+            if (port < 0 || port >= static_cast<int>(g_cards.size()))
+                return nullptr;
+            const auto change = g_cards[port].change;
+            if ((access == CardAccess::Write && change != CardChange::None) ||
+                (access == CardAccess::Acknowledge && change == CardChange::NeedsCheck))
+                return nullptr;
+            return cardForPort(port);
         }
 
         bool readPages(Card &card, uint32_t page, uint32_t count, uint8_t *out)
@@ -233,7 +244,9 @@ namespace ps2_stubs
             if (card.file.is_open())
                 card.file.close();
             card.newCard = true;
+            card.change = CardChange::None;
         }
+        g_lastWrite.clear();
         setReturnS32(ctx, 1);
     }
 
@@ -332,6 +345,8 @@ namespace ps2_stubs
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         Card *card = cardForSocket(static_cast<int>(getRegU32(ctx, 4)));
+        if (card && card->change == CardChange::NeedsCheck)
+            card->change = CardChange::NeedsClear;
         setReturnS32(ctx, !card ? 0 : (card->newCard ? 2 : 1));
         traceCall("CheckNewCard", ctx);
     }
@@ -339,9 +354,12 @@ namespace ps2_stubs
     void _sceMcCoreClearNewCardFlag(uint8_t *, R5900Context *ctx, PS2Runtime *)
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        Card *card = cardForSocket(static_cast<int>(getRegU32(ctx, 4)));
+        Card *card = cardForSocket(static_cast<int>(getRegU32(ctx, 4)), CardAccess::Acknowledge);
         if (card)
+        {
             card->newCard = false;
+            card->change = CardChange::None;
+        }
         setReturnS32(ctx, card ? 1 : 0);
         traceCall("ClearNewCardFlag", ctx);
     }
@@ -362,7 +380,7 @@ namespace ps2_stubs
     void _sceMcCoreWriteBack(uint8_t *, R5900Context *ctx, PS2Runtime *)
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        setReturnS32(ctx, cardForSocket(static_cast<int>(getRegU32(ctx, 4))) ? 1 : 0);
+        setReturnS32(ctx, cardForSocket(static_cast<int>(getRegU32(ctx, 4)), CardAccess::Write) ? 1 : 0);
         traceCall("WriteBack", ctx);
     }
 
@@ -423,8 +441,8 @@ namespace ps2_stubs
         const uint32_t count = getRegU32(ctx, 7);
         const uint8_t *data = guestRange(rdram, getRegU32(ctx, 5), count * kPageSize);
         std::lock_guard<std::mutex> lock(g_mutex);
-        Card *card = cardForSocket(socket);
-        bool ok = card && data && count * kPageSize <= 0x2000 && writePages(*card, page, count, data);
+        Card *card = cardForSocket(socket, CardAccess::Write);
+        const bool ok = card && data && count * kPageSize <= 0x2000 && writePages(*card, page, count, data);
         if (ok)
             g_lastWrite.assign(data, data + kPageSize);
         if (traceMc2())
@@ -440,7 +458,7 @@ namespace ps2_stubs
         const uint32_t page = getRegU32(ctx, 5);
         const uint32_t count = getRegU32(ctx, 6);
         std::lock_guard<std::mutex> lock(g_mutex);
-        Card *card = cardForSocket(socket);
+        Card *card = cardForSocket(socket, CardAccess::Write);
         bool ok = card && !g_lastWrite.empty();
         for (uint32_t i = 0; ok && i < count; ++i)
             ok = writePages(*card, page + i, 1, g_lastWrite.data());
@@ -453,7 +471,7 @@ namespace ps2_stubs
         const int socket = static_cast<int>(getRegU32(ctx, 4));
         const uint32_t block = getRegU32(ctx, 5);
         std::lock_guard<std::mutex> lock(g_mutex);
-        Card *card = cardForSocket(socket);
+        Card *card = cardForSocket(socket, CardAccess::Write);
         bool ok = card && block < kCardPages / kPagesPerBlock;
         if (ok)
         {
@@ -470,8 +488,11 @@ namespace ps2_stubs
 }
 
 namespace ps2_stubs {
-    // Cards remain on their own timeline. Refuse an older state if a real card
-    // has changed, rather than replacing the user's persistent save silently.
+    static constexpr uint32_t kCardStateMagic = 0x31445243; // CRD1
+    static constexpr uint32_t kCardChangeStateMagic = 0x32445243; // CRD2
+
+    // The fingerprint records which media the saved guest card cache belongs to.
+    // The persistent card itself is never serialized or rolled back.
     static bool cardFingerprint(int port, bool &exists, uint32_t &crc, std::string &error) {
         const auto path=cardDirectory()/(port==0?"Mcd001.ps2":"Mcd002.ps2");
         std::error_code ec; exists=std::filesystem::exists(path,ec); crc=0;
@@ -485,34 +506,61 @@ namespace ps2_stubs {
     bool captureCardState(std::vector<uint8_t> &out,std::string &error) {
         if (!legacyCardStateCaptureSupported(error)) return false;
         std::lock_guard<std::mutex> lock(g_mutex);
-        ps2state::Writer w(out,error); w.pod(uint32_t{0x31445243});
-        for (int i=0;i<2;++i) {
+        const bool pendingChange = std::any_of(g_cards.begin(), g_cards.end(), [](const Card &card) {
+            return card.change != CardChange::None;
+        });
+        ps2state::Writer w(out,error);
+        w.pod(pendingChange ? kCardChangeStateMagic : kCardStateMagic);
+        for (size_t i=0;i<g_cards.size();++i) {
             if (g_cards[i].file.is_open()) g_cards[i].file.flush();
             bool exists=false; uint32_t crc=0;
-            if (!cardFingerprint(i,exists,crc,error)) return false;
+            if (!cardFingerprint(static_cast<int>(i),exists,crc,error)) return false;
             w.pod(exists); w.pod(crc); w.pod(g_cards[i].newCard);
+            if (pendingChange) w.pod(g_cards[i].change);
         }
         for (const auto &socket:g_sockets) { w.pod(socket.open); w.pod(socket.port); }
-        w.vector(g_lastWrite,1u<<20); return w.finish();
+        w.vector(g_lastWrite,kPageSize); return w.finish();
     }
     static bool decodeCardState(const std::vector<uint8_t> &blob,bool apply,std::string &error) {
         ps2state::Reader r(blob,error); uint32_t magic=0; r.pod(magic);
-        std::array<bool,2> exists{},fresh{}; std::array<uint32_t,2> crc{};
+        if (magic != kCardStateMagic && magic != kCardChangeStateMagic)
+            return r.fail("Invalid memory-card state.");
+        std::array<bool,g_cards.size()> exists{},fresh{},replaced{};
+        std::array<uint32_t,g_cards.size()> crc{};
+        std::array<CardChange,g_cards.size()> changes{};
         std::array<Socket,kSockets> sockets{}; std::vector<uint8_t> last;
-        for (int i=0;i<2;++i) { r.pod(exists[i]); r.pod(crc[i]); r.pod(fresh[i]); }
+        for (size_t i=0;i<g_cards.size();++i) {
+            r.pod(exists[i]); r.pod(crc[i]); r.pod(fresh[i]);
+            if (magic == kCardChangeStateMagic) r.pod(changes[i]);
+            if ((!exists[i] && crc[i] != 0) || changes[i] > CardChange::NeedsClear ||
+                (changes[i] != CardChange::None && !fresh[i]))
+                return r.fail("Invalid memory-card identity or insertion state.");
+        }
         for (auto &socket:sockets) { r.pod(socket.open); r.pod(socket.port); if (socket.port<0 || socket.port>1) { error="Invalid card socket."; return false; } }
-        r.vector(last,1u<<20);
-        if (!r.finish() || magic!=0x31445243 || (!last.empty() && last.size()!=kPageSize)) { error="Invalid memory-card state."; return false; }
+        if (!r.vector(last,kPageSize) || !r.finish()) return false;
+        if (!last.empty() && last.size()!=kPageSize) return r.fail("Invalid memory-card state.");
         if (!legacyCardStateCaptureSupported(error)) return false;
         std::lock_guard<std::mutex> lock(g_mutex);
-        for (int i=0;i<2;++i) {
+        for (size_t i=0;i<g_cards.size();++i) {
             if (g_cards[i].file.is_open()) g_cards[i].file.flush();
             bool current=false; uint32_t hash=0;
-            if (!cardFingerprint(i,current,hash,error)) return false;
-            if (current!=exists[i] || hash!=crc[i]) { error="O cartão foi alterado desde este estado. Use o save normal do jogo para preservar os dados."; return false; }
+            if (!cardFingerprint(static_cast<int>(i),current,hash,error)) return false;
+            replaced[i] = current != exists[i] || hash != crc[i];
         }
         if (apply) {
-            for (int i=0;i<2;++i) g_cards[i].newCard=fresh[i];
+            for (size_t i=0;i<g_cards.size();++i) {
+                Card &card = g_cards[i];
+                card.newCard = fresh[i] || replaced[i];
+                card.change = replaced[i] ? CardChange::NeedsCheck : changes[i];
+                if (replaced[i]) {
+                    // Libmc2 rebuilds its guest cache after detecting a new card.
+                    // An in-flight write must wait for that check and its acknowledgement.
+                    if (card.file.is_open()) card.file.close();
+                    card.file.clear();
+                    last.clear(); // CRD1 does not record which port staged this page.
+                    std::fprintf(stderr, "[state:load] memory card %zu changed; guest must detect it again\n", i + 1);
+                }
+            }
             g_sockets=sockets; g_lastWrite.swap(last);
         }
         return true;

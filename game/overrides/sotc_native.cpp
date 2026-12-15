@@ -365,7 +365,9 @@ namespace sotc_native
                             for (uint32_t k = 0; k < v.bones; ++k)
                             {
                                 const float packed = m.real(q + k * 4u);
-                                const float bone = std::floor(packed);
+                                // The VU1 uses FTOI0, then subtracts the converted
+                                // index. Bone 0 can carry a negative weight.
+                                const float bone = std::trunc(packed);
                                 v.bone[k] = static_cast<uint8_t>(std::clamp(bone, 0.0f, 255.0f));
                                 v.weight[k] = v.bones == 1 ? 1.0f : packed - bone;
                             }

@@ -834,8 +834,8 @@ namespace
         {
             DrawText(T("States"), boxX + pad, listY, size, accent);
             const char *help = portuguese()
-                ? "Estados retomam a sessão exatamente no ponto salvo e continuam compatíveis após atualizar o app se a edição do jogo for a mesma. F5 salva no espaço rápido; F8 carrega esse espaço diretamente. Use os cinco espaços manuais para manter outros pontos. Carregar pelo menu, substituir e excluir pedem confirmação. O cartão de memória continua separado: se ele mudar, estados anteriores podem deixar de ser compatíveis."
-                : "States resume the session at its saved position and remain compatible after app updates with the same game edition. F5 saves the quick slot; F8 loads it directly. Keep other positions in the five manual slots. Menu loads, overwrites and deletions require confirmation. The memory card stays separate: changing it can make an older state incompatible.";
+                ? "Estados retomam a sessão exatamente no ponto salvo e continuam compatíveis após atualizar o app se a edição do jogo for a mesma. F5 salva no espaço rápido; F8 carrega esse espaço diretamente. Use os cinco espaços manuais para manter outros pontos. Carregar pelo menu, substituir e excluir pedem confirmação. Ao carregar um estado, o jogo mantém os dados atuais do cartão de memória."
+                : "States resume the session at its saved position and remain compatible after app updates with the same game edition. F5 saves the quick slot; F8 loads it directly. Keep other positions in the five manual slots. Menu loads, overwrites and deletions require confirmation. Loading a state keeps the current data on the memory card.";
             drawWrapped(help, boxX + pad, listY + size * 2, boxW - 2 * pad, small, text, small / 3);
             if (!drawInputHints(HintRow::Back, boxX + pad, boxY + boxH - size * 3 / 2, boxW - 2 * pad, small, dim))
                 DrawText(T("Triangle / O: back"), boxX + pad, boxY + boxH - size * 3 / 2, small, dim);
