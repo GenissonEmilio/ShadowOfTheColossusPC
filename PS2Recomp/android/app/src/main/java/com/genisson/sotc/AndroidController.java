@@ -6,6 +6,7 @@ import static android.view.MotionEvent.*;
 import android.content.Context;
 import android.hardware.input.InputManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -302,9 +303,19 @@ final class AndroidController implements AutoCloseable, InputManager.InputDevice
     }
 
     static boolean isController(InputDevice device) {
-        return device != null && !device.isVirtual() && (controllerSource(device.getSources())
+        return device != null && !device.isVirtual() && !isXiaomiSyntheticGamepad(device)
+                && (controllerSource(device.getSources())
                 || (device.supportsSource(InputDevice.SOURCE_DPAD)
                     && device.getKeyboardType() != InputDevice.KEYBOARD_TYPE_ALPHABETIC));
+    }
+
+    private static boolean isXiaomiSyntheticGamepad(InputDevice device) {
+        // This OEM input reports GAMEPAD and does not set Android's virtual flag.
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                && device.getSources() == (InputDevice.SOURCE_KEYBOARD | InputDevice.SOURCE_GAMEPAD)
+                && ControllerMapping.isXiaomiSyntheticGamepad(
+                        device.getName(), device.getVendorId(), device.getProductId(), device.isExternal())
+                && device.getMotionRanges().isEmpty();
     }
 
     private static boolean controllerSource(int source) {

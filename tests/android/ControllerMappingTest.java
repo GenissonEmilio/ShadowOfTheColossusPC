@@ -21,7 +21,21 @@ public final class ControllerMappingTest {
         capturesAfterNeutralAndRejectsDuplicates();
         preservesAxisDirectionAcrossSavedBindings();
         selectsPromptStyleFromDeliberateActivity();
+        identifiesOnlyTheInternalXiaomiSyntheticGamepad();
         System.out.println("ControllerMappingTest passed");
+    }
+
+    private static void identifiesOnlyTheInternalXiaomiSyntheticGamepad() {
+        check(ControllerMapping.isXiaomiSyntheticGamepad("uinput-xiaomi", 0x0666, 0x0888, false),
+                "internal Xiaomi synthetic input");
+        check(!ControllerMapping.isXiaomiSyntheticGamepad("uinput-xiaomi", 0x0666, 0x0888, true),
+                "external input with matching identity");
+        check(!ControllerMapping.isXiaomiSyntheticGamepad("Built-in controller", 0x0666, 0x0888, false),
+                "built-in controller with matching IDs");
+        check(!ControllerMapping.isXiaomiSyntheticGamepad("uinput-xiaomi", 0x0666, 0x0889, false),
+                "different product");
+        check(!ControllerMapping.isXiaomiSyntheticGamepad("uinput-xiaomi", 0x0667, 0x0888, false),
+                "different vendor");
     }
 
     private static void selectsPromptStyleFromDeliberateActivity() {

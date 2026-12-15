@@ -14,6 +14,10 @@ final class ControllerMapping {
     private static final float CAPTURE_THRESHOLD = .65f;
     private static final float RELEASE_THRESHOLD = .28f;
 
+    static boolean isXiaomiSyntheticGamepad(String name, int vendorId, int productId, boolean external) {
+        return !external && vendorId == 0x0666 && productId == 0x0888 && "uinput-xiaomi".equals(name);
+    }
+
     static int promptStyle(int vendorId, String name) {
         if (vendorId == 0x054c || vendorId == 0x057e) return PROMPT_PLAYSTATION;
         if (vendorId == 0x045e) return PROMPT_XBOX;
