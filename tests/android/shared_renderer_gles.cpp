@@ -267,6 +267,8 @@ void pixelIs(const std::vector<uint8_t> &pixels, uint32_t side, uint32_t x, uint
 
 void checkPresentation(bool shared)
 {
+    using native_renderer::detail::androidFrameStats;
+    const auto before = androidFrameStats();
     uint64_t revision = 0;
     std::vector<uint8_t> pixels;
     PresentationFrame first;
@@ -284,6 +286,12 @@ void checkPresentation(bool shared)
     require(native_renderer::readPresentationFrame(unchanged, pixels, revision) == FrameRead::Unchanged &&
                 unchanged.texture == first.texture && pixels.empty(),
             "the same revision retains the presentation without a copy");
+    const auto after = androidFrameStats();
+    require(after.rendered == before.rendered + 1 &&
+                after.sharedPublishAttempts == before.sharedPublishAttempts + shared &&
+                after.sharedAcquires == before.sharedAcquires + shared &&
+                after.readyFenceSubmissions == before.readyFenceSubmissions + shared,
+            "one produced frame and one shared lease are counted without counting a repeated read");
     if (!shared) return;
 
     for (const uint32_t side : {kSide, kSide + 16, kSide + 16})
@@ -578,6 +586,10 @@ extern "C" void __wrap_glDrawArrays(GLenum mode, GLint first, GLsizei count)
 {
     if (countAlphaDraws && mode == GL_TRIANGLES)
     {
+        GLint program = 0, attachments = -1;
+        glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+        glGetProgramiv(static_cast<GLuint>(program), GL_ATTACHED_SHADERS, &attachments);
+        require(attachments == 0, "the linked draw program has released its shader objects");
         ++alphaDraws;
         if (count == kDisjointVertices) ++groupedAlphaDraws;
     }

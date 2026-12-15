@@ -17,6 +17,7 @@
 #endif
 
 #include <EGL/egl.h>
+#include <android/looper.h>
 #include <android/log.h>
 #include <jni.h>
 #include <link.h>
@@ -25,6 +26,7 @@
 #include <array>
 #include <cmath>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 
@@ -32,6 +34,7 @@ namespace
 {
     std::mutex stateMutex;
     std::condition_variable pauseChanged;
+    ALooper *hostLooper = nullptr;
     ps2x::android::LaunchPaths paths;
     ps2x::android::detail::PadInputLatch input;
     std::atomic<bool> isPaused{false};
@@ -383,7 +386,7 @@ namespace ps2x::android
 
     bool paused()
     {
-        return isPaused.load(std::memory_order_relaxed);
+        return isPaused.load(std::memory_order_acquire);
     }
 
     std::chrono::steady_clock::duration waitWhilePaused(const std::atomic<bool> &stopRequested)
@@ -402,8 +405,21 @@ namespace ps2x::android
         pauseChanged.notify_all();
     }
 
+    void wakeHost()
+    {
+        const std::lock_guard lock(stateMutex);
+        if (hostLooper)
+            ALooper_wake(hostLooper);
+    }
+
     bool initializeRenderer()
     {
+        {
+            const std::lock_guard lock(stateMutex);
+            hostLooper = ALooper_forThread();
+            if (hostLooper)
+                ALooper_acquire(hostLooper);
+        }
         const bool vulkanRequested = requestedRenderer.load(std::memory_order_relaxed) == RendererVulkan;
 #if defined(PS2X_HAVE_VULKAN)
         if (vulkanRequested || rendererFlag("SOTC_ANDROID_VULKAN_DIRECT"))
@@ -531,6 +547,14 @@ namespace ps2x::android
 
     void shutdownRenderer()
     {
+        {
+            const std::lock_guard lock(stateMutex);
+            if (hostLooper)
+            {
+                ALooper_release(hostLooper);
+                hostLooper = nullptr;
+            }
+        }
         setSharedGlesFrameVisible(false);
         activeRenderer.store(RendererAuto, std::memory_order_relaxed);
 #if defined(PS2X_HAVE_VULKAN)
@@ -561,6 +585,26 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_genisson_sotc_NativeGameActivity_nativeRendererBackend(JNIEnv *, jclass)
 {
     return activeRenderer.load(std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_genisson_sotc_NativeGameActivity_nativeConfigureTexturePack(JNIEnv *env, jclass,
+                                                                   jstring directory, jstring map)
+{
+    const auto folder = javaString(env, directory);
+    if (folder.empty() || env->ExceptionCheck())
+        return JNI_FALSE;
+    const auto mapping = javaString(env, map);
+    if (env->ExceptionCheck())
+        return JNI_FALSE;
+    if (setenv("SOTC_TEXTURE_MOD_MAP", mapping.c_str(), 1) != 0 ||
+        setenv("SOTC_TEXTURE_MOD_DIR", folder.c_str(), 1) != 0)
+    {
+        unsetenv("SOTC_TEXTURE_MOD_MAP");
+        unsetenv("SOTC_TEXTURE_MOD_DIR");
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -627,11 +671,12 @@ Java_com_genisson_sotc_NativeGameActivity_nativePause(JNIEnv *, jclass, jboolean
 {
     {
         std::lock_guard lock(stateMutex);
-        isPaused.store(paused != JNI_FALSE, std::memory_order_relaxed);
+        isPaused.store(paused != JNI_FALSE, std::memory_order_release);
         if (paused)
             input.reset();
     }
     pauseChanged.notify_all();
+    ps2x::android::wakeHost();
 }
 
 extern "C" JNIEXPORT jfloatArray JNICALL

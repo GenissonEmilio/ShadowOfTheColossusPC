@@ -17,7 +17,7 @@
     <string name="game_quality">グラフィック品質</string>
     <string name="game_effects">グラフィック効果</string>
     <string name="game_av">画面と音声</string>
-    <string name="game_controls">タッチ操作</string>
+    <string name="game_controls">操作</string>
     <string name="game_states">ステートセーブ</string>
     <string name="game_resume">再開</string>
     <string name="game_menu_back">戻る</string>

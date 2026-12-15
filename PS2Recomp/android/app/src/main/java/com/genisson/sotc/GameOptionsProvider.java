@@ -7,12 +7,16 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.text.TextUtils;
 
 /** Keeps the launcher and the separate game process on the same preferences instance. */
 public final class GameOptionsProvider extends ContentProvider {
     @Override public boolean onCreate() { return true; }
 
     @Override public Bundle call(String method, String key, Bundle arguments) {
+        if ("controller-read".equals(method) || "controller-write".equals(method)) {
+            return controllerProfile(key, "controller-write".equals(method) ? arguments : null);
+        }
         SharedPreferences preferences = getContext().getSharedPreferences("sotc-game-options", Context.MODE_PRIVATE);
         switch (method) {
             case "read": {
@@ -26,6 +30,27 @@ public final class GameOptionsProvider extends ContentProvider {
             default:
                 throw new UnsupportedOperationException(method);
         }
+    }
+
+    private synchronized Bundle controllerProfile(String key, Bundle update) {
+        SharedPreferences preferences = getContext().getSharedPreferences("sotc-controllers", Context.MODE_PRIVATE);
+        String deadzone = key + ".deadzone";
+        String mapping = key + ".mapping";
+        Bundle profile = new Bundle();
+        if (update != null) {
+            SharedPreferences.Editor editor = preferences.edit();
+            if (update.containsKey("deadzone")) editor.putFloat(deadzone, update.getFloat("deadzone"));
+            if (update.containsKey("bindings")) {
+                String[] bindings = update.getStringArray("bindings");
+                if (bindings == null) editor.remove(mapping);
+                else editor.putString(mapping, TextUtils.join(";", bindings));
+            }
+            profile.putBoolean("saved", editor.commit());
+        }
+        profile.putFloat("deadzone", preferences.getFloat(deadzone, ControllerMapping.DEFAULT_DEADZONE));
+        String bindings = preferences.getString(mapping, null);
+        if (bindings != null) profile.putStringArray("bindings", bindings.split(";", -1));
+        return profile;
     }
 
     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String sort) {

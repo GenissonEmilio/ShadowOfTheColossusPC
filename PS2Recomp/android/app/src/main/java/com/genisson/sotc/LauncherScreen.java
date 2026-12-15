@@ -51,6 +51,7 @@ final class LauncherScreen extends ScrollView {
     final Button controlsButton;
     final Button languageButton;
     final Button settingsButton;
+    final Button texturesButton;
     final Button achievementsButton;
     final TextView status;
     final ProgressBar progress;
@@ -160,6 +161,9 @@ final class LauncherScreen extends ScrollView {
         settingsButton = action(R.string.launcher_settings, 0);
         styleAction(settingsButton, false);
         add(menu, settingsButton, 8);
+        texturesButton = action(R.string.launcher_textures, 0);
+        styleAction(texturesButton, false);
+        add(menu, texturesButton, 8);
         achievementsButton = action(R.string.achievement_title, R.drawable.ic_launcher_sigil);
         styleAction(achievementsButton, false);
         add(menu, achievementsButton, 8);
@@ -192,6 +196,7 @@ final class LauncherScreen extends ScrollView {
         controlsButton.setText(localized.getText(R.string.launcher_controls));
         languageButton.setText(localized.getText(R.string.launcher_language));
         settingsButton.setText(localized.getText(R.string.launcher_settings));
+        texturesButton.setText(localized.getText(R.string.launcher_textures));
         achievementsButton.setText(localized.getText(R.string.achievement_title));
         footer.setText(localized.getString(R.string.launcher_disc_edition) + "\n"
                 + localized.getString(R.string.launcher_saves));

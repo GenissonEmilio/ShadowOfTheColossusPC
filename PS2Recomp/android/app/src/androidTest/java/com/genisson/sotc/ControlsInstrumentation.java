@@ -63,6 +63,8 @@ public final class ControlsInstrumentation extends Instrumentation {
             tests++;
             DiscImageImportInstrumentation.verify(getTargetContext());
             tests++;
+            TexturePackInstrumentation.verify(getTargetContext());
+            tests++;
             if (Boolean.parseBoolean(arguments.getString("launcherSettings"))) {
                 LauncherSettingsInstrumentation.verify(this, launched);
                 tests++;

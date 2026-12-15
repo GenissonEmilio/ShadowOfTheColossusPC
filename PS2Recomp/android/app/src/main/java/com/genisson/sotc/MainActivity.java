@@ -36,6 +36,7 @@ import java.util.regex.Pattern;
 public final class MainActivity extends Activity {
     private static final int IMPORT_DISC = 100;
     private static final int IMPORT_PLAYER = 101;
+    private static final int IMPORT_TEXTURE_PACK = 102;
     private static final long IMPORT_RESERVE_BYTES = 512L * 1024 * 1024;
     private static final int RECOMP_CHANNEL_MAX_LENGTH = "tcp:65535:".length() + 32;
     private static final Pattern RECOMP_CHANNEL = Pattern.compile("tcp:([1-9][0-9]{0,4}):[0-9a-f]{32}");
@@ -109,12 +110,10 @@ public final class MainActivity extends Activity {
         launcher.playerButton.setOnClickListener(view -> openPicker(IMPORT_PLAYER));
         launcher.prepareButton.setOnClickListener(view -> prepareActiveDisc());
         launcher.cancelButton.setOnClickListener(view -> cancelImport());
-        launcher.controlsButton.setOnClickListener(view -> new AlertDialog.Builder(this)
-                .setTitle(localized.getText(R.string.launcher_touch_title))
-                .setMessage(localized.getText(R.string.launcher_touch_help))
-                .setPositiveButton(localized.getText(R.string.launcher_ok), null).show());
+        launcher.controlsButton.setOnClickListener(view -> new LauncherControls(this, localized).show());
         launcher.languageButton.setOnClickListener(view -> chooseLanguage());
         launcher.settingsButton.setOnClickListener(view -> new LauncherGraphicsSettings(this, localized).showSettings());
+        launcher.texturesButton.setOnClickListener(view -> manageTextures());
         launcher.achievementsButton.setOnClickListener(view -> AchievementPanel.show(this, localized));
         setContentView(launcher);
         applyLanguage();
@@ -177,6 +176,36 @@ public final class MainActivity extends Activity {
         startActivityForResult(picker, request);
     }
 
+    private void manageTextures() {
+        if (diskTask != null || launching || gameRunning()) return;
+        TexturePack.Selection current = TexturePack.selected(TexturePack.root(getFilesDir()));
+        String status = current == null ? localized.getString(R.string.launcher_textures_original)
+                : localized.getString(R.string.launcher_textures_active, current.images());
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this)
+                .setTitle(localized.getText(R.string.launcher_textures))
+                .setMessage(status + "\n\n" + localized.getString(R.string.launcher_textures_format))
+                .setPositiveButton(localized.getText(R.string.launcher_textures_choose), (closed, which) -> {
+                    Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                    picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    try {
+                        startActivityForResult(picker, IMPORT_TEXTURE_PACK);
+                    } catch (android.content.ActivityNotFoundException unavailable) {
+                        diskMessage = new DiskStatus(R.string.launcher_textures_picker_unavailable);
+                        refresh();
+                    }
+                })
+                .setNegativeButton(localized.getText(R.string.game_close), null);
+        if (current != null) {
+            dialog.setNeutralButton(localized.getText(R.string.launcher_textures_remove), (closed, which) -> {
+                if (diskTask == null && !launching && !gameRunning()) {
+                    startDiskTask(false, new DiskStatus(R.string.launcher_textures_removing),
+                            id -> changeTexturePack(null, id));
+                }
+            });
+        }
+        dialog.show();
+    }
+
     private boolean hasGame() {
         return BuildConfig.PORTABLE ? playerInstalled : BuildConfig.HAS_GAME;
     }
@@ -206,6 +235,7 @@ public final class MainActivity extends Activity {
         launcher.playButton.setEnabled(ready && hasGame() && !busy && !launching);
         launcher.importButton.setEnabled(!busy && !running);
         launcher.playerButton.setEnabled(!busy && !running);
+        launcher.texturesButton.setEnabled(!busy && !launching && !running);
         launcher.prepareButton.setVisibility(canRetry && !busy ? View.VISIBLE : View.GONE);
         launcher.cancelButton.setVisibility(importing ? View.VISIBLE : View.GONE);
         launcher.progress.setVisibility(busy ? View.VISIBLE : View.GONE);
@@ -258,6 +288,10 @@ public final class MainActivity extends Activity {
         intent.putExtra("disc", directory.getAbsolutePath());
         intent.putExtra(GraphicsRenderer.EXTRA_RENDERER, GraphicsRenderer.requested(this));
         intent.putExtra(LauncherLanguage.EXTRA_LANGUAGE, LauncherLanguage.current(this));
+        // A running Activity keeps its pack. The extra also covers a process
+        // that exits between opening the launcher and resuming the game.
+        TexturePack.Selection pack = TexturePack.selected(TexturePack.root(getFilesDir()));
+        if (pack != null) intent.putExtra(TexturePack.EXTRA_PACK_ID, pack.id());
         if (!continuing && pendingAchievementSession != null) {
             intent.putExtra(NativeGameActivity.EXTRA_RECOMP_SESSION, pendingAchievementSession);
         }
@@ -267,6 +301,16 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == IMPORT_TEXTURE_PACK) {
+            if (result == RESULT_OK && data != null && data.getData() != null
+                    && !importing && !launching && !gameRunning()) {
+                cancelDiskTask();
+                Uri tree = data.getData();
+                startDiskTask(true, new DiskStatus(R.string.launcher_textures_importing),
+                        id -> changeTexturePack(tree, id));
+            }
+            return;
+        }
         boolean playerRequest = BuildConfig.PORTABLE && !canPrepare && request == IMPORT_PLAYER;
         if ((!playerRequest && request != IMPORT_DISC) || result != RESULT_OK
                 || data == null || data.getData() == null || importing || gameRunning()) return;
@@ -348,6 +392,7 @@ public final class MainActivity extends Activity {
     private boolean recoverInterruptedImports(String activePath) {
         try {
             discs.recoverInterruptedImports(activePath);
+            TexturePack.recover(TexturePack.root(getFilesDir()));
             if (BuildConfig.PORTABLE) player.recoverInterruptedImports();
             return true;
         } catch (IOException | RuntimeException error) {
@@ -405,6 +450,47 @@ public final class MainActivity extends Activity {
             diskMessage = message;
             refresh();
         });
+    }
+
+    private void changeTexturePack(Uri uri, int id) {
+        var root = TexturePack.root(getFilesDir());
+        TexturePack.Selection staged = null;
+        DiskStatus result;
+        try {
+            if (gameRunning()) throw new DiskFailure(R.string.launcher_disc_running);
+            if (uri != null) {
+                staged = TexturePack.stage(getContentResolver(), uri, root, () -> checkDiskTask(id));
+            }
+            discCommit.lock();
+            try {
+                checkDiskTask(id);
+                if (gameRunning()) throw new DiskFailure(R.string.launcher_disc_running);
+                if (staged == null) {
+                    TexturePack.clear(root);
+                    result = new DiskStatus(R.string.launcher_textures_original);
+                } else {
+                    TexturePack.select(root, staged);
+                    result = new DiskStatus(R.string.launcher_textures_active, staged.images());
+                    staged = null;
+                }
+            } finally {
+                discCommit.unlock();
+            }
+            if (!gameRunning()) TexturePack.recover(root);
+        } catch (DiskFailure error) {
+            result = error.status;
+        } catch (TexturePack.LimitExceeded error) {
+            result = new DiskStatus(R.string.launcher_textures_size_failed);
+        } catch (TexturePack.InvalidPack error) {
+            result = new DiskStatus(R.string.launcher_textures_invalid);
+        } catch (IOException | RuntimeException error) {
+            Log.w("SOTC", "Could not change the texture pack", error);
+            result = new DiskStatus(uri == null ? R.string.launcher_textures_remove_failed
+                    : R.string.launcher_textures_import_failed);
+        } finally {
+            if (staged != null) TexturePack.discard(root, staged);
+        }
+        finishDiskTask(id, preferences.getString("disc", ""), result);
     }
 
     private void importPlayer(Uri uri, int id) {

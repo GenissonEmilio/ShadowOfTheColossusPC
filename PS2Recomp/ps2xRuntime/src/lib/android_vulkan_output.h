@@ -71,7 +71,8 @@ namespace ps2x::android
 
         void deviceFailed() override
         {
-            status_->failed.store(true, std::memory_order_release);
+            if (!status_->failed.exchange(true, std::memory_order_acq_rel))
+                wakeHost();
         }
 
         void setFallbackActive(bool active)

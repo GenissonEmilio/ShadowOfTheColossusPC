@@ -207,13 +207,11 @@ namespace native_renderer::vulkan
             createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
             createInfo.queueCreateInfoCount = queueCount;
             createInfo.pQueueCreateInfos = queues.data();
-#if !defined(__ANDROID__)
             VkPhysicalDeviceFeatures supported{};
             vkGetPhysicalDeviceFeatures(candidate.physicalDevice, &supported);
             VkPhysicalDeviceFeatures enabled{};
             enabled.depthClamp = supported.depthClamp;
             createInfo.pEnabledFeatures = &enabled;
-#endif
             if (needsPresent)
             {
                 createInfo.enabledExtensionCount = 1;

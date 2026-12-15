@@ -17,7 +17,7 @@
     <string name="game_quality">Qualidade gráfica</string>
     <string name="game_effects">Efeitos gráficos</string>
     <string name="game_av">Tela e som</string>
-    <string name="game_controls">Controles de toque</string>
+    <string name="game_controls">Controles</string>
     <string name="game_states">Estados salvos</string>
     <string name="game_resume">Continuar</string>
     <string name="game_menu_back">Voltar</string>

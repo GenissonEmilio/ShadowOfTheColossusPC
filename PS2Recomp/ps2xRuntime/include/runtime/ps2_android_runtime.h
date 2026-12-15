@@ -38,6 +38,7 @@ namespace ps2x::android
     bool paused();
     std::chrono::steady_clock::duration waitWhilePaused(const std::atomic<bool> &stopRequested);
     void wakeGuest();
+    void wakeHost();
     void initializeOptions();
     void setPresentationOptions(bool fxaa, bool frameGeneration, bool fsr);
     void setMaxAnisotropy(float amount);

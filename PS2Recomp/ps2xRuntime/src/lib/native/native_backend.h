@@ -32,6 +32,12 @@ namespace native_renderer::detail
         uint64_t submitted = 0, handoffUs = 0;
         uint64_t rendered = 0, renderUs = 0;
         uint64_t published = 0, readbacks = 0, readbackUs = 0;
+        // Producer work excludes publication and the GL pixel readback.
+        uint64_t producerWorkUs = 0;
+        uint64_t sharedPublishAttempts = 0, sharedPublishUs = 0;
+        uint64_t sharedAcquires = 0, sharedAcquireUs = 0;
+        // Host time submitting the wait and deleting its fence. The GPU waits asynchronously.
+        uint64_t readyFenceSubmissions = 0, readyFenceSubmitUs = 0;
     };
     bool androidFrameStatsEnabled();
     AndroidFrameStats androidFrameStats();

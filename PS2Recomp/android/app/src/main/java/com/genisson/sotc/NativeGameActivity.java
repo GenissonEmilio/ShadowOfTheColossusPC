@@ -16,6 +16,8 @@ import android.os.Handler;
 import android.util.Log;
 import android.view.Display;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.View;
 import android.view.ViewGroup;
@@ -27,6 +29,7 @@ import android.widget.FrameLayout;
 import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 
 public final class NativeGameActivity extends NativeActivity {
     static final String ADAPTIVE_WIDESCREEN = "adaptive_widescreen";
@@ -37,7 +40,9 @@ public final class NativeGameActivity extends NativeActivity {
     private static native String nativeAchievementToast();
     public static native boolean nativeHasGame();
     public static native void nativeConfigure(String disc, String bootElf, String saves, String log, int resolutionPercent);
+    private static native boolean nativeConfigureTexturePack(String directory, String map);
     public static native void nativeSetInput(int buttons, float moveX, float moveY, float cameraX, float cameraY);
+    private static native void nativeSetPromptStyle(int style);
     public static native void nativeReleaseInput();
     public static native void nativePause(boolean paused);
     private static native void nativeSetWidescreen(boolean enabled, float aspect);
@@ -50,6 +55,11 @@ public final class NativeGameActivity extends NativeActivity {
     static native String[] nativeStateSlots();
     static native boolean nativeRequestState(int action, int slot);
     private TouchControlsView controls;
+    private AndroidController controller;
+    private AndroidController.Snapshot touchInput = AndroidController.NEUTRAL;
+    private int lastController = -1;
+    private int promptStyle = -1;
+    private boolean promptStyleBridge = true;
     private View gameOverlay;
     private WindowInsets overlayInsets;
     private AchievementToastView achievementToast;
@@ -102,6 +112,7 @@ public final class NativeGameActivity extends NativeActivity {
             nativeConfigure(disc, new File(disc, DiscImageImporter.BOOT_FILE).getAbsolutePath(),
                     saves.getAbsolutePath(), new File(getFilesDir(), "last-game.log").getAbsolutePath(), 100);
         }
+        configureTexturePack(intent.getStringExtra(TexturePack.EXTRA_PACK_ID), labels);
         requestedRenderer = GraphicsRenderer.validated(intent.getIntExtra(
                 GraphicsRenderer.EXTRA_RENDERER, GraphicsRenderer.AUTOMATIC));
         try {
@@ -144,16 +155,24 @@ public final class NativeGameActivity extends NativeActivity {
         }
         configureGameWindow();
         controls = new TouchControlsView(labels);
+        setPromptStyle(ControllerMapping.PROMPT_PLAYSTATION);
+        controller = new AndroidController(this, this::controllerInputChanged, this::setPromptStyle);
         gameOverlay = achievementToast == null ? controls : buildAchievementOverlay();
         menu = new GameMenu(this, controls, options, displayPreferences, launchLanguage,
                 this::refreshDisplayMode, this::editControls, () -> {
-                    nativeReleaseInput();
+                    releaseInputs();
+                    controller.reloadProfiles();
                     updatePauseState();
                     updateSystemBars();
                 });
         controls.setListener(new TouchControlsView.Listener() {
             @Override public void onInput(int buttons, float mx, float my, float cx, float cy) {
-                nativeSetInput(buttons, mx, my, cx, cy);
+                AndroidController.Snapshot next = new AndroidController.Snapshot(buttons, mx, my, cx, cy, 0, 0);
+                if (gameplayInputEnabled() && next.promptActivitySince(touchInput)) {
+                    setPromptStyle(ControllerMapping.PROMPT_PLAYSTATION);
+                }
+                touchInput = next;
+                sendInputs();
             }
             @Override public void onMenu() {
                 menuAction();
@@ -169,6 +188,24 @@ public final class NativeGameActivity extends NativeActivity {
         // NativeActivity owns its surface and input queue. The attached panel
         // gives the HUD its own drawable surface and Java touch dispatch.
         getWindow().getDecorView().post(this::attachOverlay);
+    }
+
+    private void configureTexturePack(String id, Context labels) {
+        if (id == null) return;
+        var folder = TexturePack.directory(TexturePack.root(getFilesDir()), id);
+        if (folder != null) {
+            var map = folder.resolve(TexturePack.MAP);
+            try {
+                if (nativeConfigureTexturePack(folder.toString(),
+                        Files.isRegularFile(map, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                                ? map.toString() : "")) return;
+            } catch (UnsatisfiedLinkError oldRunner) {
+                // A previously prepared runner can keep using original textures.
+                Toast.makeText(this, labels.getText(R.string.launcher_textures_old_runner), Toast.LENGTH_LONG).show();
+                return;
+            }
+        }
+        Toast.makeText(this, labels.getText(R.string.launcher_textures_import_failed), Toast.LENGTH_LONG).show();
     }
 
     private void attachOverlay() {
@@ -370,13 +407,14 @@ public final class NativeGameActivity extends NativeActivity {
 
     private void editControls() {
         editing = true;
+        releaseInputs();
         controls.setEditing(true);
         updatePauseState();
     }
 
     private void showMenu() {
         if (controls == null || isFinishing() || isDestroyed() || (menu != null && menu.isShowing())) return;
-        controls.releaseAll();
+        releaseInputs();
         nativePause(true);
         updateAchievementToast(true);
         menu.show();
@@ -387,11 +425,70 @@ public final class NativeGameActivity extends NativeActivity {
         nativePause(paused);
         updateAchievementToast(paused);
     }
+
+    private boolean gameplayInputEnabled() {
+        return gameAttached && resumed && hasWindowFocus() && !editing && (menu == null || !menu.isShowing());
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (gameplayInputEnabled() && controller != null) {
+            if (event.getKeyCode() == KeyEvent.KEYCODE_BUTTON_MODE && AndroidController.isController(event.getDevice())) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) menuAction();
+                return true;
+            }
+            if (controller.onKey(event)) return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (gameplayInputEnabled() && controller != null && controller.onMotion(event)) return true;
+        return super.dispatchGenericMotionEvent(event);
+    }
+
+    private void controllerInputChanged() {
+        if (controller == null) return;
+        if (lastController >= 0 && !controller.hasDevice(lastController)) nativeReleaseInput();
+        lastController = controller.activeDeviceId();
+        sendInputs();
+    }
+
+    private void setPromptStyle(int style) {
+        if (!promptStyleBridge || promptStyle == style) return;
+        try {
+            nativeSetPromptStyle(style);
+            promptStyle = style;
+        } catch (UnsatisfiedLinkError legacyRunner) {
+            promptStyleBridge = false;
+        }
+    }
+
+    private void sendInputs() {
+        if (!gameplayInputEnabled() || controller == null) return;
+        AndroidController.Snapshot physical = controller.activeSnapshot();
+        boolean movingByTouch = touchInput.lx != 0 || touchInput.ly != 0;
+        boolean cameraByTouch = touchInput.rx != 0 || touchInput.ry != 0;
+        nativeSetInput(touchInput.buttons | physical.buttons,
+                movingByTouch ? touchInput.lx : physical.lx, movingByTouch ? touchInput.ly : physical.ly,
+                cameraByTouch ? touchInput.rx : -physical.rx, cameraByTouch ? touchInput.ry : physical.ry);
+    }
+
+    private void releaseInputs() {
+        if (controls != null) controls.releaseAll();
+        touchInput = AndroidController.NEUTRAL;
+        lastController = -1;
+        if (controller != null) controller.clearInput();
+        if (gameAttached) nativeReleaseInput();
+    }
+
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (!gameAttached) return;
-        if (!focused) { if (controls != null) controls.releaseAll(); nativeReleaseInput(); }
-        else if (resumed) updateSystemBars();
+        if (!focused) releaseInputs();
+        else if (resumed) {
+            if (controller != null) controller.reloadProfiles();
+            updateSystemBars();
+        }
     }
 
     @Override public void onMultiWindowModeChanged(boolean inMultiWindowMode, Configuration newConfig) {
@@ -409,9 +506,8 @@ public final class NativeGameActivity extends NativeActivity {
     @Override protected void onPause() {
         resumed = false;
         getWindow().getDecorView().removeCallbacks(reportRenderer);
-        if (controls != null) controls.releaseAll();
+        releaseInputs();
         if (gameAttached) {
-            nativeReleaseInput();
             updatePauseState();
         }
         super.onPause();
@@ -434,8 +530,8 @@ public final class NativeGameActivity extends NativeActivity {
         if (achievementToast != null) achievementToast.removeCallbacks(refreshAchievement);
         if (displays != null) displays.unregisterDisplayListener(refreshListener);
         if (menu != null) menu.dispose();
-        if (controls != null) controls.releaseAll();
-        if (gameAttached) nativeReleaseInput();
+        releaseInputs();
+        if (controller != null) controller.close();
         if (overlayAttached) {
             getWindowManager().removeViewImmediate(gameOverlay);
             overlayAttached = false;

@@ -53,6 +53,7 @@ final class GameMenu {
     private Context labels;
     private AlertDialog dialog;
     private AlertDialog prompt;
+    private LauncherControls physicalControls;
     private MenuPanel panel;
     private LinearLayout content;
     private Button presetButton;
@@ -140,6 +141,7 @@ final class GameMenu {
     }
 
     void dispose() {
+        if (physicalControls != null) physicalControls.dismiss();
         if (prompt != null) prompt.dismiss();
         if (dialog != null) {
             dialog.setOnDismissListener(null);
@@ -305,6 +307,10 @@ final class GameMenu {
     }
 
     private void buildControls() {
+        button(R.string.controller_physical_title, () -> {
+            physicalControls = new LauncherControls(activity, labels);
+            physicalControls.show(() -> physicalControls = null);
+        });
         toggle(R.string.game_touch_controls, controls.areGameplayControlsEnabled(), true,
                 controls::setGameplayControlsEnabled);
         button(R.string.game_move_buttons, () -> {

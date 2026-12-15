@@ -28,9 +28,9 @@ for the current disc and kit. [Preparation kit details](../../tools/android/kit/
 
 The portable APK uses the application ID `com.genisson.sotc.mobile`. The
 memory card stays in app-private `files/memcards` across disc imports, retries
-and updates signed with the same key. Save in-game before updating because
-quick states are tied to their runner. A new preparation kit can require an
-initial build. Later launches use its cache. For development, the GitHub
+and updates signed with the same key. Quick states can carry across updates
+with a compatible state format and matching disc. A new preparation kit can
+require an initial build. Later launches use its cache. For development, the GitHub
 Actions APK uses the CI runner's debug key, and APKs under
 `com.genisson.sotc` have separate storage.
 
@@ -48,6 +48,19 @@ from the SCUS-97472 disc.
 
 ## Controls
 
+Connect a USB or Bluetooth controller, then open **Controls** in the launcher
+or **Menu → Controls → Physical controller** in the game. The preview lights
+up buttons and shows stick and trigger travel for the selected controller.
+Choose **Test inputs** to check buttons without activating the settings.
+Android's built-in mapping applies automatically when the system recognizes
+the device. Use the guided setup for a custom layout and adjust the dead zone
+for each device. **Automatic mapping** restores the system mapping.
+
+The game and launcher use the same local profiles. Use **Menu → Controls →
+Virtual controls** to hide the touch gameplay buttons and swipe camera while
+keeping the on-screen **Menu** shortcut. Runners prepared with an earlier kit
+keep their original physical controller handling until rebuilt.
+
 - Use the left stick to move Wander or Agro.
 - Start a drag in an empty area on the right to move the camera. The same finger
   can cross buttons without activating them.
@@ -56,9 +69,16 @@ from the SCUS-97472 disc.
   four-way directional pad to navigate the in-game pause options.
 - The diamond **Menu** button opens the port options, the Android equivalent of
   the desktop F1 menu.
-- Select **Menu → Touch controls → Move buttons** to edit positions. Tap **Menu**
+- Select **Menu → Controls → Move buttons** to edit positions. Tap **Menu**
   again to finish. The positions, size, opacity, camera sensitivity and axis
   inversion persist locally. **Reset controls** restores the defaults.
+
+The game's button prompts follow the last deliberate input. Touch and recognized
+PlayStation controllers use the original PlayStation symbols. Xbox and other
+unidentified controllers use the Xbox prompts, as on desktop. Recognized
+Nintendo controllers keep the PlayStation symbols because the game has no
+Nintendo prompt set. This changes the displayed icons only. Controller mappings
+are set independently.
 
 | PlayStation button | Touch icon | Action |
 | --- | --- | --- |
@@ -91,7 +111,7 @@ notification in-game.
 | **Graphics quality** | Quality preset, render scale, anti-aliasing (FXAA), texture filtering, model detail and water detail. |
 | **Graphics effects** | Bloom, fog, glow, depth of field, shadows, particles, screen blur, motion trails, reflections and water refraction. |
 | **Display and sound** | Screen mode, VSync, FSR, frame generation, 30 FPS limit, FPS display, volume and menu language. |
-| **Touch controls** | Button positions, size, opacity, camera sensitivity, axis inversion and reset. |
+| **Controls** | Physical controller setup and preview, virtual controls toggle, button positions, size, opacity, camera sensitivity, axis inversion and reset. |
 | **Save states** | Save, load or delete the quick slot and five manual slots. |
 
 The menu reports capabilities from the active runner and renderer. FXAA, FSR,
@@ -106,6 +126,21 @@ original framing. In fullscreen, the system bars return temporarily with an
 edge swipe. Touch controls and pause menus adapt to the available space around
 display cutouts and system gestures. Use **Display and sound → Screen mode**
 to switch to centered 4:3, stretch or integer scaling.
+
+### Texture packs
+
+With the game stopped, select **Textures → Choose folder** in the launcher.
+Choose an extracted folder with PNG or DDS filenames based on the port's
+16-digit native IDs, or with a [version 1 texture map](../../README.md#texture-mods)
+for SCUS-97472. For PCSX2 packs, match the textures to native IDs on the
+desktop first.
+
+The launcher copies the selected images into app-private storage and applies
+them the next time the game starts. The limits are 16,384 images, 64 MiB per
+image, and 4 GiB total. The import leaves 512 MiB of free space for the app.
+A failed import preserves the previously selected pack. **Remove pack**
+removes the app-private copy and restores original textures on the next
+launch. Update a previously prepared runner to enable texture packs.
 
 ### Android save states
 

@@ -1297,6 +1297,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         {
             uint64_t renderUs = 0, readbackUs = 0, presentUs = 0;
             uint32_t targets = 0;
+#if defined(__ANDROID__)
+            bool sharedPublishAttempted = false;
+#endif
         } stats;
         std::vector<native_renderer::ScreenBlur> blurs;
         native_renderer::Fog fog;
@@ -1391,18 +1394,34 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 
         static GLuint program(const char *vertex, const char *fragment, std::initializer_list<const char *> attributes)
         {
-            GLuint p = glCreateProgram();
-            glAttachShader(p, compile(GL_VERTEX_SHADER, vertex));
-            glAttachShader(p, compile(GL_FRAGMENT_SHADER, fragment));
+            const GLuint p = glCreateProgram();
+            if (!p)
+                return 0;
+            const GLuint vertexShader = compile(GL_VERTEX_SHADER, vertex);
+            const GLuint fragmentShader = compile(GL_FRAGMENT_SHADER, fragment);
+            for (const GLuint shader : {vertexShader, fragmentShader})
+                if (shader)
+                    glAttachShader(p, shader);
             GLuint index = 0;
             for (const char *name : attributes)
                 glBindAttribLocation(p, index++, name);
             glLinkProgram(p);
             GLint ok = 0;
             glGetProgramiv(p, GL_LINK_STATUS, &ok);
+#if !defined(PS2X_NATIVE_VITA)
+            for (const GLuint shader : {vertexShader, fragmentShader})
+                if (shader)
+                {
+                    glDetachShader(p, shader);
+                    glDeleteShader(shader);
+                }
+#endif
             if (!ok)
             {
                 std::cerr << "[native:gl] link failed" << std::endl;
+#if !defined(PS2X_NATIVE_VITA)
+                glDeleteProgram(p);
+#endif
                 return 0;
             }
             return p;
@@ -1947,6 +1966,13 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #ifdef PS2X_NATIVE_GL_SHARED
         bool publishShared(uint32_t w, uint32_t h)
         {
+#if defined(__ANDROID__) || (defined(_WIN32) && !defined(__linux__))
+            const auto reusable = [](GLsync sampled) {
+                if (!sampled) return true;
+                const GLenum status = glClientWaitSync(sampled, 0, 0);
+                return status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED;
+            };
+#endif
 #if defined(_WIN32) && !defined(__linux__)
             static const bool useSpare = [] {
                 const char *value = std::getenv("SOTC_GL_SHARED_SPARE");
@@ -1954,11 +1980,38 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             }();
             static const bool traceSpare = std::getenv("SOTC_PRESENT_STALL_TRACE") != nullptr;
             const bool inspectFence = (useSpare || traceSpare) && desktop_video::focusedOpenGlVsync();
-#elif defined(__ANDROID__)
-            constexpr bool useSpare = true;
-            constexpr bool inspectFence = true;
 #endif
             int index = -1;
+#if defined(__ANDROID__)
+            std::array<int, std::tuple_size_v<decltype(sharedSlots)>> available;
+            size_t availableCount = 0;
+            {
+                const std::lock_guard lock(output.mutex);
+                for (size_t i = 0; i < sharedSlots.size(); ++i)
+                    if (static_cast<int>(i) != sharedLatest && !sharedSlots[i].leased)
+                        available[availableCount++] = static_cast<int>(i);
+            }
+            if (availableCount == 0)
+                return false;
+
+            // Android only leases the latest picture. The remaining free
+            // slots belong to the producer until it publishes again, so a
+            // driver fence query need not hold up the window's next acquire.
+            index = available[0];
+            if (!reusable(sharedSlots[index].sampled))
+            {
+                for (size_t i = 1; i < availableCount; ++i)
+                {
+                    const auto &spare = sharedSlots[available[i]];
+                    if (reusable(spare.sampled))
+                    {
+                        index = available[i];
+                        if (spare.target.width == w && spare.target.height == h)
+                            break;
+                    }
+                }
+            }
+#else
 #if defined(_WIN32) && !defined(__linux__)
             bool preferredPending = false;
             bool keepLastFrame = false;
@@ -1974,24 +2027,16 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         if (!bufferPresentation)
                             break;
                     }
-#if defined(__ANDROID__) || (defined(_WIN32) && !defined(__linux__))
+#if defined(_WIN32) && !defined(__linux__)
                 // A pending sampling fence can serialize the next frame with
                 // the window context. Reuse a free slot only once its reader
                 // has finished.
-                const auto reusable = [](GLsync sampled) {
-                    if (!sampled) return true;
-                    const GLenum status = glClientWaitSync(sampled, 0, 0);
-                    return status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED;
-                };
                 if (inspectFence && index >= 0 && !reusable(sharedSlots[index].sampled))
                 {
                     const int spare = native_renderer::detail::readySharedSpare(sharedSlots, sharedLatest, index,
                                                                                w, h, reusable);
-#if defined(_WIN32) && !defined(__linux__)
                     preferredPending = true;
                     readySpare = spare;
-#endif
-#if defined(_WIN32) && !defined(__linux__)
                     if (useSpare)
                     {
                         index = spare;
@@ -2000,10 +2045,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         // and let the simulation submit its next frame.
                         keepLastFrame = index < 0 && sharedLatest >= 0;
                     }
-#else
-                    if (useSpare && spare >= 0)
-                        index = spare;
-#endif
                 }
 #endif
                 if (index >= 0)
@@ -2030,6 +2071,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
             if (index < 0)
                 return false;
+#endif
 
             auto &slot = sharedSlots[index];
             if (slot.ready)
@@ -2074,7 +2116,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 if (bufferPresentation)
                     slot.publishedAt = native_renderer::nowUs();
             }
+#if !defined(__ANDROID__)
             sharedFramePublished.notify_one();
+#endif
             return true;
         }
 
@@ -3372,18 +3416,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 if (textured == 1)
                 {
                     tex->second.used = arenaFrame;
-                    if (cache.texture != tex->second.name)
-                    {
-                        bindTexture(0, tex->second.name);
-                        cache.texture = tex->second.name;
-                    }
-                    if (tex->second.clamp != (d.state.clamp & 3u)) // a texture's wrap is its own state: set when it changes
-                    {
-                        tex->second.clamp = d.state.clamp & 3u;
-                        bindTexture(0, tex->second.name); // unit 0 active (a refraction draw may have left unit 3)
-                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (d.state.clamp & 1u) ? GL_CLAMP_TO_EDGE : GL_REPEAT);
-                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (d.state.clamp & 2u) ? GL_CLAMP_TO_EDGE : GL_REPEAT);
-                    }
                     uint32_t filter = d.state.screen ? 2u : frameFilter;
 #if !defined(PS2X_NATIVE_VITA)
                     if (filter >= 3u)
@@ -3399,10 +3431,25 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                             filter = 2u;
                     }
 #endif
-                    if (tex->second.filter != filter)
+                    const uint32_t clamp = d.state.clamp & 3u;
+                    const bool setWrap = tex->second.clamp != clamp;
+                    const bool setFilter = tex->second.filter != filter;
+                    if (cache.texture != tex->second.name || setWrap || setFilter)
+                    {
+                        // A refraction draw may leave unit 3 active. One bind
+                        // also selects unit 0 for both parameter updates.
+                        bindTexture(0, tex->second.name);
+                        cache.texture = tex->second.name;
+                    }
+                    if (setWrap)
+                    {
+                        tex->second.clamp = clamp;
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (clamp & 1u) ? GL_CLAMP_TO_EDGE : GL_REPEAT);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (clamp & 2u) ? GL_CLAMP_TO_EDGE : GL_REPEAT);
+                    }
+                    if (setFilter)
                     {
                         tex->second.filter = filter;
-                        bindTexture(0, tex->second.name);
                         const bool mipped = tex->second.levels > 1u;
                         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
                                         filter == 0 ? (mipped ? GL_NEAREST_MIPMAP_NEAREST : GL_NEAREST)
@@ -4373,7 +4420,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             const uint64_t start = timed ? native_renderer::nowUs() : 0;
             const bool published = publishShared(w, h);
             if (timed)
+            {
                 stats.presentUs += native_renderer::nowUs() - start;
+#if defined(__ANDROID__)
+                stats.sharedPublishAttempted = true;
+#endif
+            }
             if (published)
                 return;
         }
@@ -4644,12 +4696,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             constexpr bool logSlowWorker = false;
 #endif
             const bool measureWorker = timed || logSlowWorker;
-#if defined(__ANDROID__)
-            const bool diagnostic = native_renderer::detail::androidFrameStatsEnabled();
-#else
-            constexpr bool diagnostic = false;
-#endif
-            const uint64_t start = (measureWorker || diagnostic) ? native_renderer::nowUs() : 0u;
+            const uint64_t start = (measureWorker || m_measureAndroidFrames) ? native_renderer::nowUs() : 0u;
             std::unique_lock<std::mutex> lock(m_mutex);
             waitIdle(lock);
             const uint64_t waitEnd = measureWorker ? native_renderer::nowUs() : 0u;
@@ -4732,7 +4779,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                              previous.presentUs / 1000.0, previous.readbackUs / 1000.0);
             }
 #if defined(__ANDROID__)
-            if (diagnostic)
+            if (m_measureAndroidFrames)
             {
                 ++m_androidFrameStats.submitted;
                 m_androidFrameStats.handoffUs += native_renderer::nowUs() - start;
@@ -4825,6 +4872,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                                    (!r->bufferAt30 || native_renderer::tuning().frameCap30);
 #else
             (void)waitForFreshFrame;
+            const auto acquireStarted = m_measureAndroidFrames ? native_renderer::nowUs() : 0u;
 #endif
             GLsync ready = nullptr;
             {
@@ -4875,11 +4923,29 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 ready = std::exchange(slot->ready, nullptr);
                 revision = slot->revision;
             }
+#if defined(__ANDROID__)
+            const auto acquired = m_measureAndroidFrames ? native_renderer::nowUs() : 0u;
+            const bool hadReadyFence = ready != nullptr;
+#endif
             if (ready)
             {
                 glWaitSync(ready, 0, GL_TIMEOUT_IGNORED);
                 glDeleteSync(ready);
             }
+#if defined(__ANDROID__)
+            if (m_measureAndroidFrames)
+            {
+                const auto fenceSubmitUs = hadReadyFence ? native_renderer::nowUs() - acquired : 0u;
+                const std::lock_guard lock(m_mutex);
+                ++m_androidFrameStats.sharedAcquires;
+                m_androidFrameStats.sharedAcquireUs += acquired - acquireStarted;
+                if (hadReadyFence)
+                {
+                    ++m_androidFrameStats.readyFenceSubmissions;
+                    m_androidFrameStats.readyFenceSubmitUs += fenceSubmitUs;
+                }
+            }
+#endif
             return FrameRead::Updated;
         }
 
@@ -5404,15 +5470,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 const uint64_t submittedUploadBytes = std::exchange(m_submittedUploadBytes, 0u);
 #endif
                 lock.unlock();
-#if defined(__ANDROID__)
-                const bool diagnostic = native_renderer::detail::androidFrameStatsEnabled();
-                uint64_t renderUs = 0;
-#else
-                constexpr bool diagnostic = false;
-#endif
+                const bool measure = timed || m_measureAndroidFrames;
+                uint64_t elapsed = 0;
                 {
                     Lock gl;
-                    const uint64_t start = !uploadsOnly && (timed || diagnostic) ? native_renderer::nowUs() : 0u;
+                    const uint64_t start = !uploadsOnly && measure ? native_renderer::nowUs() : 0u;
                     if (!uploadsOnly)
                         ++r->arenaFrame;
                     r->applyUploads();
@@ -5427,22 +5489,26 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     if (!uploadsOnly)
                     {
                         if (!r->hold) // held: the last picture stays on screen
-                            r->render(width, height, timed);
+                            r->render(width, height, measure);
                         r->evictUnused();
+                        if (measure)
+                            elapsed = native_renderer::nowUs() - start;
                         if (timed)
-                            r->stats.renderUs += native_renderer::nowUs() - start - r->stats.presentUs - r->stats.readbackUs;
-#if defined(__ANDROID__)
-                        if (diagnostic)
-                            renderUs = native_renderer::nowUs() - start - r->stats.presentUs;
-#endif
+                            r->stats.renderUs += elapsed - r->stats.presentUs - r->stats.readbackUs;
                     }
                 }
                 lock.lock();
 #if defined(__ANDROID__)
-                if (!uploadsOnly && native_renderer::detail::androidFrameStatsEnabled())
+                if (!uploadsOnly && m_measureAndroidFrames)
                 {
                     ++m_androidFrameStats.rendered;
-                    m_androidFrameStats.renderUs += renderUs;
+                    m_androidFrameStats.renderUs += elapsed - (timed ? r->stats.presentUs : 0u);
+                    m_androidFrameStats.producerWorkUs += elapsed - r->stats.presentUs - r->stats.readbackUs;
+                    if (r->stats.sharedPublishAttempted)
+                    {
+                        ++m_androidFrameStats.sharedPublishAttempts;
+                        m_androidFrameStats.sharedPublishUs += r->stats.presentUs;
+                    }
                 }
 #endif
                 m_busy = false;
@@ -5483,7 +5549,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         // Payload held by the recording, side queue, and worker, with m_mutex held.
         uint64_t m_stagedUploadBytes = 0, m_stagedUploadPeak = 0, m_submittedUploadBytes = 0;
         uint32_t m_uploadCapWaits = 0;
+        const bool m_measureAndroidFrames = native_renderer::detail::androidFrameStatsEnabled();
         native_renderer::detail::AndroidFrameStats m_androidFrameStats;
+#else
+        static constexpr bool m_measureAndroidFrames = false;
 #endif
         static void waitForSignal(std::condition_variable &signal, std::unique_lock<std::mutex> &lock)
         {

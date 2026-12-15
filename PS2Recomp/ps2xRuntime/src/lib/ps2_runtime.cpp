@@ -13,6 +13,7 @@
 #if defined(__ANDROID__)
 #include "native/native_backend.h"
 #include "runtime/ps2_android_runtime.h"
+#include "../../platform/android/raylib_presentation.h"
 #include <EGL/egl.h>
 #endif
 #include <filesystem>
@@ -3005,6 +3006,9 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
 void PS2Runtime::requestStop()
 {
     m_stopRequested.store(true, std::memory_order_relaxed);
+#if defined(__ANDROID__)
+    ps2x::android::wakeHost();
+#endif
     if (m_eeScheduler)
     {
         m_eeScheduler->requestStop();
@@ -3272,6 +3276,16 @@ void PS2Runtime::run()
     std::function<void(const Texture2D &, uint32_t, uint32_t)> drawHostFrame = [&](const Texture2D &shown, uint32_t presentWidth, uint32_t presentHeight)
     {
             BeginDrawing();
+#if defined(__ANDROID__) && defined(PS2X_HAVE_VULKAN)
+            // Native scenes and fallback movies both present through Vulkan
+            // when the EGL window is detached. Keep raylib timing and input
+            // polling without running filters and UI draws on its pbuffer.
+            if (sotcAndroidEglWindowDetached())
+            {
+                EndDrawing();
+                return;
+            }
+#endif
             ClearBackground(BLACK);
             auto &video = hostmenu::settings();
             int screenMode = video.screenMode.load(std::memory_order_relaxed);
@@ -3496,6 +3510,9 @@ void PS2Runtime::run()
     {
         runGuest();
         gameThreadFinished.store(true, std::memory_order_release);
+#if defined(__ANDROID__)
+        ps2x::android::wakeHost();
+#endif
     });
 #if defined(PLATFORM_VITA)
     _pthread_stack_default_user = threadStackDefault;
@@ -3586,10 +3603,11 @@ void PS2Runtime::run()
         {
             ps2x::android::setSharedGlesFrameVisible(false);
             androidFrameWindowActive = false;
-            PollInputEvents();
             if (WindowShouldClose())
                 break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            sotcAndroidWaitForInputEvents();
+            if (WindowShouldClose())
+                break;
             continue;
         }
         if (logAndroidFrames && !androidFrameWindowActive)
@@ -4481,7 +4499,8 @@ void PS2Runtime::run()
                              "uploads %llu shared %llu reused %llu | "
                              "render %.2f ms readback %.2f ms handoff %.2f ms | "
                              "realFps=%.1f generatedFps=%.1f repeatedFps=%.1f "
-                             "realGapSamples=%zu realGapP95Ms=%.2f realGapP99Ms=%.2f vblankStart=%llu vblank=%llu readbacks=%llu\n",
+                             "realGapSamples=%zu realGapP95Ms=%.2f realGapP99Ms=%.2f vblankStart=%llu vblank=%llu readbacks=%llu "
+                             "producerWorkMs=%.3f sharedPublishMs=%.3f sharedAcquireMs=%.3f readyFenceSubmitMs=%.3f\n",
                              window, native_renderer::tuning().renderThread, reuseNativeFrame,
                              (real + generated + repeated) / window, published / window,
                              static_cast<unsigned long long>(androidUploads), static_cast<unsigned long long>(androidSharedFrames),
@@ -4494,7 +4513,15 @@ void PS2Runtime::run()
                              frameGapPercentileMs(androidRealFrameGaps, 99),
                              static_cast<unsigned long long>(androidFrameWindowVBlank),
                              static_cast<unsigned long long>(currentVBlank),
-                             static_cast<unsigned long long>(stats.readbacks - lastAndroidFrameStats.readbacks));
+                             static_cast<unsigned long long>(stats.readbacks - lastAndroidFrameStats.readbacks),
+                             averageMs(stats.producerWorkUs - lastAndroidFrameStats.producerWorkUs,
+                                       stats.rendered - lastAndroidFrameStats.rendered),
+                             averageMs(stats.sharedPublishUs - lastAndroidFrameStats.sharedPublishUs,
+                                       stats.sharedPublishAttempts - lastAndroidFrameStats.sharedPublishAttempts),
+                             averageMs(stats.sharedAcquireUs - lastAndroidFrameStats.sharedAcquireUs,
+                                       stats.sharedAcquires - lastAndroidFrameStats.sharedAcquires),
+                             averageMs(stats.readyFenceSubmitUs - lastAndroidFrameStats.readyFenceSubmitUs,
+                                       stats.readyFenceSubmissions - lastAndroidFrameStats.readyFenceSubmissions));
                 androidFrameWindowStart = now;
                 androidFrameWindowVBlank = currentVBlank;
                 androidUploads = androidSharedFrames = androidReusedFrames = 0;

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="launcher_textures">Texturas</string>
+    <string name="launcher_textures_original">Texturas originais selecionadas.</string>
+    <string name="launcher_textures_active">Pacote selecionado (%1$d arquivos). As texturas serão usadas ao iniciar o jogo.</string>
+    <string name="launcher_textures_format">Escolha uma pasta com imagens PNG ou DDS nomeadas pelo ID nativo de 16 dígitos, ou com um texture-map.json v1 para a edição USA.</string>
+    <string name="launcher_textures_choose">Escolher pasta</string>
+    <string name="launcher_textures_remove">Remover pacote</string>
+    <string name="launcher_textures_importing">Importando texturas…</string>
+    <string name="launcher_textures_removing">Removendo o pacote…</string>
+    <string name="launcher_textures_picker_unavailable">O seletor de pastas não está disponível.</string>
+    <string name="launcher_textures_size_failed">O pacote excede os limites ou o espaço livre é insuficiente.</string>
+    <string name="launcher_textures_invalid">A pasta não contém imagens válidas ou o mapa de texturas é inválido.</string>
+    <string name="launcher_textures_import_failed">Não foi possível carregar o pacote de texturas.</string>
+    <string name="launcher_textures_remove_failed">Não foi possível remover o pacote de texturas.</string>
+    <string name="launcher_textures_old_runner">Atualize a preparação do jogo para usar o pacote. Esta sessão usa as texturas originais.</string>
+</resources>
