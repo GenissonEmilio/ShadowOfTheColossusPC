@@ -75,6 +75,7 @@
     <string name="game_menu_language">Idioma del menú</string>
     <string name="game_follow_launcher">Igual que la aplicación</string>
     <string name="game_move_buttons">Mover botones</string>
+    <string name="game_touch_controls">Controles táctiles</string>
     <string name="game_control_scale">Tamaño de los controles</string>
     <string name="game_control_opacity">Opacidad de los controles</string>
     <string name="game_camera_sensitivity">Sensibilidad de la cámara</string>

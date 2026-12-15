@@ -462,7 +462,7 @@ class GraphicsTests(unittest.TestCase):
         self.assertEqual(report, dict(matched=1, unmatched=1, ambiguous=0, ignored=1))
         self.assertEqual(environment["SOTC_TEXTURE_MOD_ALPHA"], "gs")
         table = Path(environment["SOTC_TEXTURE_MOD_MAP"])
-        self.assertIn(f"0400123456789abc\tTexturas HQ/SCUS-97472/replacements/Cenário/{pc_name}.PNG", table.read_text())
+        self.assertIn(f"0400123456789abc\tTexturas HQ/SCUS-97472/replacements/Cenário/{pc_name}.PNG", table.read_text(encoding="utf-8"))
         self.assertEqual(mods.environment(supported=False)["SOTC_TEXTURE_MOD_MAP"], "")
         self.assertEqual(TextureMods(self.library).environment(), environment)
         with patch("texture_pack_import.exact_pixels", side_effect=AssertionError("valid cache was not reused")):
@@ -497,6 +497,50 @@ class GraphicsTests(unittest.TestCase):
             mods.set_pack(right)
         mods.set_pack(right, pcsx2_dumps=separate)
         self.assertEqual(mods.state()["cache"]["report"]["matched"], 1)
+
+    def test_pcsx2_cache_detects_texture_changes_with_preserved_metadata(self):
+        mods = TextureMods(self.library)
+        pack = self.folder / "SCUS-97472"
+        name = "abcd-1234-r2x2-00000114.png"
+        replacement = pack / "replacements" / name
+        dump = pack / "dumps" / name
+        first = mods.exports / "0400123456789abc.png"
+        second = mods.exports / "0400123456789abd.png"
+        for folder in (replacement.parent, dump.parent, mods.exports):
+            folder.mkdir(parents=True)
+        self.write_texture_png(replacement, 64, color=200, width=4, height=4)
+        self.write_texture_png(dump, 64, color=20)
+        self.write_texture_png(first, 128, color=20)
+        self.write_texture_png(second, 128, color=50)
+        mods.set_pack(pack)
+        self.assertIn(first.stem, mods.map_path(mods.state()["cache"]).read_text())
+
+        def rewrite_png(path, *args, **kwargs):
+            metadata = path.stat()
+            original = path.read_bytes()
+            self.write_texture_png(path, *args, **kwargs)
+            self.assertNotEqual(path.read_bytes(), original)
+            os.utime(path, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+            self.assertEqual(path.stat().st_size, metadata.st_size)
+            self.assertEqual(path.stat().st_mtime_ns, metadata.st_mtime_ns)
+
+        rewrite_png(dump, 64, color=50)
+        mods.set_pack(pack)
+        cache = mods.state()["cache"]
+        self.assertEqual(mods.map_path(cache).read_text().splitlines()[1], f"{second.stem}\treplacements/{name}")
+
+        rewrite_png(second, 128, color=20)
+        with self.assertRaisesRegex(ValueError, "1 (sem correspondência|unmatched)"):
+            mods.set_pack(pack)
+        self.assertEqual(mods.state()["cache"], cache)
+        rewrite_png(second, 128, color=50)
+
+        rewrite_png(replacement, 64, color=40, width=4, height=4)
+        with patch("texture_pack_import.exact_pixels", side_effect=AssertionError("replacement pixels affect cache")):
+            mods.set_pack(pack)
+        rewrite_png(replacement, 64, color=40, width=8, height=4)
+        with self.assertRaisesRegex(ValueError, "1 (ignoradas|skipped)"):
+            mods.set_pack(pack)
 
     def test_external_pack_manifest_maps_arbitrary_file_names(self):
         mods = TextureMods(self.library)

@@ -19,7 +19,7 @@ PCSX2_NAME = re.compile(
 )
 SERIAL = re.compile(r"(s[a-z]{3})[-_]?([0-9]{3})\.?([0-9]{2})", re.IGNORECASE)
 MAP_HEADER = "SOTC_TEXTURE_MAP_V1\n"
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 MAX_ENTRIES = 50_000
 MAX_MAP_BYTES = 8 * 1024 * 1024
 GS_ALPHA = bytes(min(255, value * 2) for value in range(256))
@@ -97,11 +97,21 @@ def pcsx2_folders(folder):
     return compatible[0]
 
 
-def path_stamp(root, paths, fingerprint):
+def file_metadata(path):
+    metadata = path.stat()
+    return metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns, metadata.st_ino
+
+
+def path_stamp(root, paths, sizes, metadata, fingerprint, *, hash_pixels=False):
+    fingerprint.update(struct.pack("<Q", len(paths)))
     for path in paths:
-        metadata = path.stat()
+        length, modified, _, _ = metadata[path]
+        size = sizes.get(path)
         fingerprint.update(os.fsencode(path.relative_to(root)))
-        fingerprint.update(b"\0" + struct.pack("<QQ", metadata.st_size, metadata.st_mtime_ns & ((1 << 64) - 1)))
+        fingerprint.update(b"\0" + struct.pack("<QQII", length, modified & ((1 << 64) - 1), *(size or (0, 0))))
+        if size and hash_pixels:
+            with path.open("rb") as stream:
+                fingerprint.update(hashlib.file_digest(stream, "sha256").digest())
 
 
 def exact_pixels(path, size, *, pcsx2):
@@ -208,14 +218,39 @@ def prepare_pcsx2(folder, exports, supplied_dumps, dimensions, cached):
     native = sorted(path for path in exports.glob("*.png") if NATIVE_ID.fullmatch(path.stem) and int(path.stem, 16) and path.is_file())
     if not native:
         raise ValueError(tr("Ative a exportação de texturas do port e visite as mesmas cenas antes de importar."))
+
+    metadata = {path: file_metadata(path) for group in (paths, originals, native) for path in group}
+    sizes = {}
+    pack_ids = set()
+    for path in paths:
+        key = pcsx2_id(path.name)
+        if key is not None and not key[-1] and (size := dimensions(path)):
+            sizes[path] = size
+            pack_ids.add(key)
+    dump_sizes = set()
+    for path in originals:
+        if pcsx2_id(path.name) in pack_ids and (size := dimensions(path)):
+            sizes[path] = size
+            dump_sizes.add(size)
+    if dump_sizes:
+        for path in native:
+            if (size := dimensions(path)) in dump_sizes:
+                sizes[path] = size
+
+    # Replacement pixels are loaded at runtime. Only the validated dimensions
+    # affect the map. Dump and export pixels can change a match at the same size.
     fingerprint = hashlib.sha256(f"pcsx2-v{CACHE_VERSION}\0{folder}\0{dumps}\0".encode("utf-8"))
-    path_stamp(folder, paths, fingerprint)
-    path_stamp(dumps, originals, fingerprint)
-    path_stamp(exports, native, fingerprint)
+    path_stamp(folder, paths, sizes, metadata, fingerprint)
+    path_stamp(dumps, originals, sizes, metadata, fingerprint, hash_pixels=True)
+    path_stamp(exports, native, sizes, metadata, fingerprint, hash_pixels=True)
     digest = fingerprint.hexdigest()
     if cached and cached.get("key") == digest:
-        return None, cached["report"], digest, dumps
-    matches, stats = match_replacements(paths, originals, native, dimensions, folder)
+        matches, stats = None, cached["report"]
+    else:
+        matches, stats = match_replacements(paths, originals, native, sizes.get, folder)
+    for path, stamp in metadata.items():
+        if file_metadata(path) != stamp:
+            raise OSError(tr("Um arquivo de textura mudou durante a importação. Tente novamente."))
     return matches, dict(stats), digest, dumps
 
 

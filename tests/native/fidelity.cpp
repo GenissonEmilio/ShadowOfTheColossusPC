@@ -272,6 +272,55 @@ int main()
     assert(std::fabs((a[1].x - a[0].x) * 256 - 1) < 1e-6f);
     assert(std::fabs((a[2].y - a[0].y) * 224 + 1) < 1e-6f);
 
+    // Reproduce the player HP border's GS packet using synthetic pixels.
+    constexpr uint32_t stack = 0x1000, atlas = 0x1800;
+    g_2d = {};
+    g_requested = atlas;
+    put(atlas + 0x1Cu, 0x00771014u); // 128 x 128 indexed atlas.
+    put(stack + 0x10u, 0x010A503Cu); // spriteDrawSpriteST2 helper return
+    put(stack + 0x58u, 0x013F92A4u); // player life bar's draw loop
+    SET_GPR_U32(&ctx, 29, stack);
+    const auto lifeReg = [&](uint32_t caller, uint32_t reg, uint64_t value) {
+        SET_GPR_U32(&ctx, 31, caller);
+        SET_GPR_U32(&ctx, 4, reg);
+        SET_GPR_U64(&ctx, 5, value);
+        gsRegHook(ram.data(), &ctx, nullptr);
+    };
+    constexpr uint64_t repeat64 = (63ull << 4) | 7u;
+    lifeReg(0x010A4290u, 0x08u, repeat64);
+    lifeReg(0x010A5050u, 0x00u, 0x16u);
+    lifeReg(0x010A5194u, 0x04u, 0x81008000u);
+    lifeReg(0x010A5220u, 0x04u, 0x81808700u);
+    assert(g_2d.batch.size() == 6);
+    assert(((g_2d.batchPrim & kLifeBarRepeatMask) >> kLifeBarRepeatShift) == 7u);
+    lifeReg(0x010A523Cu, 0x08u, 5u); // The sprite restores ordinary GS clamp.
+    assert(!(g_2d.prim & kLifeBarRepeatMask));
+    put(stack + 0x58u, 0x013FA24Cu); // A different draw through the same helper.
+    lifeReg(0x010A4290u, 0x08u, repeat64);
+    assert(!(g_2d.prim & kLifeBarRepeatMask));
+    put(stack + 0x58u, 0x013F92A4u);
+    lifeReg(0x010A4290u, 0x08u, repeat64 | (1ull << 14));
+    assert(!(g_2d.prim & kLifeBarRepeatMask));
+    lifeReg(0x010A4290u, 0x08u, repeat64);
+    lifeReg(0x010A34E8u, 0x00u, 0x16u);
+    assert(!(g_2d.prim & kLifeBarRepeatMask));
+    g_2d = {};
+    g_requested = 0;
+
+    // Both levels retain the first half-row, including the edge that the
+    // native texture sampler wraps to when the sprite exceeds its tile.
+    sotc_texture_mods::Texture repeatCrop{4, 2, 2, {}};
+    for (uint8_t pixel = 0; pixel < 10; ++pixel)
+        repeatCrop.pixels.insert(repeatCrop.pixels.end(), 4, pixel);
+    cropTextureRepeatWidth(repeatCrop, 2);
+    assert(repeatCrop.width == 2 && repeatCrop.height == 2 && repeatCrop.levels == 2);
+    assert(repeatCrop.pixels.size() == 20u);
+    assert(repeatCrop.pixels[0] == 0 && repeatCrop.pixels[4] == 1 &&
+           repeatCrop.pixels[8] == 4 && repeatCrop.pixels[12] == 5 && repeatCrop.pixels[16] == 8);
+    sotc_texture_mods::Texture tinyCrop{4, 1, 3, std::vector<uint8_t>(28u)};
+    cropTextureRepeatWidth(tinyCrop, 2);
+    assert(tinyCrop.levels == 2u && tinyCrop.pixels.size() == 12u);
+
     // An animation can change any CLUT entry, including entries that the
     // old sparse sample never read. Every mutation must change the GPU key.
     constexpr uint32_t h = 0x2000, clut = h + 0x200;

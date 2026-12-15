@@ -20,6 +20,7 @@ namespace
     constexpr uint32_t kGetOption = 0x0134EF80u; // _optionWorkChk
     constexpr uint32_t kWideOptionIndex = 2;
     constexpr uint32_t kProgressiveOption = 0x011DF760u; // option 6
+    constexpr uint32_t kGlVertex2f = 0x0108EA20u;
     constexpr uint32_t kGsReg = 0x001C5B00u;
     constexpr uint32_t kTexTransRequest = 0x010AAD48u;
     constexpr uint32_t kFtoi4 = 0x001BE700u; // iosFTOI4Vector
@@ -173,8 +174,9 @@ namespace
     bool isWidescreenBackdrop(const uint8_t *rdram, uint32_t resource)
     {
         // texSearchMopByName uses the NTO2 palette offset to find the name
-        // after the CLUT. The options menu uses this animated full-screen
-        // sprite to obscure the underlying map.
+        // after the CLUT. The options animation and the Game Over portrait
+        // both cover the screen. The game selects a different portrait from
+        // the boss definition or uses game_over_bg_default.
         const auto word = [&](uint32_t address) {
             uint32_t result;
             std::memcpy(&result, rdram + (address & PS2_RAM_MASK & ~3u), sizeof(result));
@@ -190,8 +192,11 @@ namespace
                                       (psm == 0x14u || psm == 0x24u || psm == 0x2Cu) ? 0x40u : 0u;
         const uint32_t name = (header + word(header + 0x18u) + paletteBytes) & PS2_RAM_MASK;
         constexpr char settingsName[] = "menu_sandstorm";
-        return name <= PS2_RAM_SIZE - sizeof(settingsName) &&
-               std::memcmp(rdram + name, settingsName, sizeof(settingsName)) == 0;
+        constexpr char gameOverPrefix[] = "game_over_bg_";
+        return (name <= PS2_RAM_SIZE - sizeof(settingsName) &&
+                std::memcmp(rdram + name, settingsName, sizeof(settingsName)) == 0) ||
+               (name <= PS2_RAM_SIZE - sizeof(gameOverPrefix) &&
+                std::memcmp(rdram + name, gameOverPrefix, sizeof(gameOverPrefix) - 1u) == 0);
     }
 
     void texTransRequest(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -250,6 +255,27 @@ namespace
         }
     }
 
+    void mapTrailVertex(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        // SCUS pause-map trail vertices use centered screen coordinates. Apply
+        // the same horizontal scale as the map and cursor's GS sprites before
+        // glVertex2f packs the points for both the native and guest renderers.
+        const uint32_t caller = GPR_U32(ctx, 31);
+        if (ctx->pc != kGlVertex2f ||
+            (caller != 0x01407850u && caller != 0x01407A30u &&
+             caller != 0x01407C40u && caller != 0x01407C6Cu))
+            return original<kGlVertex2f>(rdram, ctx, runtime);
+
+        const float aspect = appliedAspect();
+        if (aspect <= hostmenu::kOriginalAspect)
+            return original<kGlVertex2f>(rdram, ctx, runtime);
+
+        const float x = ctx->f[12];
+        ctx->f[12] = x * (hostmenu::kOriginalAspect / aspect);
+        original<kGlVertex2f>(rdram, ctx, runtime);
+        ctx->f[12] = x;
+    }
+
     template <uint32_t Address>
     void hook(PS2Runtime &runtime, PS2Runtime::RecompiledFunction replacement)
     {
@@ -285,6 +311,7 @@ namespace
         hook<kTexTransRequest>(runtime, texTransRequest);
         hook<kGsReg>(runtime, gsReg);
         hook<kFtoi4>(runtime, fontCoordinates);
+        hook<kGlVertex2f>(runtime, mapTrailVertex);
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
         hostmenu::enableWidescreen();
 #endif

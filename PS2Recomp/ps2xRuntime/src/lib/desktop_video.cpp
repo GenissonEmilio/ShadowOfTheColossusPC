@@ -418,6 +418,11 @@ void setWindowResolution(int resolution)
 
 void setFullscreen(bool enabled)
 {
+    setFullscreen(enabled, false);
+}
+
+void setFullscreen(bool enabled, [[maybe_unused]] bool hasVulkanCompanion)
+{
 #if defined(__ANDROID__)
     (void)enabled; // NativeGameActivity controls immersive mode.
 #else
@@ -427,17 +432,27 @@ void setFullscreen(bool enabled)
 #endif
     nextRefreshCheck = 0.0;
     const double start = GetTime();
+    const bool compositorPlacesWindow = compositorFullscreen();
     if (enabled)
     {
         restoreFrames = 0;
-        const bool native = compositorFullscreen();
         windowWasMaximized = IsWindowMaximized();
         if (windowWasMaximized) RestoreWindow();
         windowWidth = GetScreenWidth(); windowHeight = GetScreenHeight();
-        if (!native) windowPosition = GetWindowPosition();
-        // Cover the native monitor without requesting a smaller display mode.
-        if (native) ToggleFullscreen(); // Wayland gives the game the compositor's fullscreen size.
+        if (!compositorPlacesWindow) windowPosition = GetWindowPosition();
+#if defined(__linux__) && !defined(_WIN32)
+        if (compositorPlacesWindow) ToggleFullscreen();
+        else if (!hasVulkanCompanion)
+        {
+            // X11 panels follow the window manager's fullscreen state. Capture
+            // the monitor's mode before raylib requests the window's current size.
+            const int monitor = GetCurrentMonitor();
+            const int width = GetMonitorWidth(monitor), height = GetMonitorHeight(monitor);
+            ToggleFullscreen();
+            if (IsWindowFullscreen() && width > 0 && height > 0) SetWindowSize(width, height);
+        }
         else
+#endif
         {
             ToggleBorderlessWindowed();
             ClearWindowState(FLAG_WINDOW_TOPMOST);
@@ -446,16 +461,18 @@ void setFullscreen(bool enabled)
     }
     else
     {
-        const bool native = compositorFullscreen();
-        if (native) ToggleFullscreen();
-        else ToggleBorderlessWindowed();
+#if defined(__linux__) && !defined(_WIN32)
+        if (IsWindowFullscreen()) ToggleFullscreen();
+        else
+#endif
+            ToggleBorderlessWindowed();
         SetWindowSize(windowWidth, windowHeight);
-        if (!native) SetWindowPosition(static_cast<int>(windowPosition.x), static_cast<int>(windowPosition.y));
+        if (!compositorPlacesWindow) SetWindowPosition(static_cast<int>(windowPosition.x), static_cast<int>(windowPosition.y));
         if (windowWasMaximized) MaximizeWindow();
 #if defined(__linux__) && !defined(_WIN32)
         // X11 window managers may apply their decorations after this resize.
         // Reapply the content size once those asynchronous events have arrived.
-        if (!native && !windowWasMaximized) restoreFrames = 3;
+        if (!compositorPlacesWindow && !windowWasMaximized) restoreFrames = 3;
 #endif
     }
     TraceLog(LOG_INFO, "VIDEO: fullscreen %s (window %dx%d, render %dx%d, %.2f ms)",
@@ -516,7 +533,15 @@ void updatePresentation(bool vsync, bool cap30, bool frameGeneration, bool visib
 #if !defined(__ANDROID__)
     if (vsync != IsWindowState(FLAG_VSYNC_HINT))
     {
-        if (vsync) SetWindowState(FLAG_VSYNC_HINT);
+        if (vsync)
+        {
+            unsigned int flags = FLAG_VSYNC_HINT;
+#if defined(__linux__) && !defined(_WIN32)
+            // raylib toggles native fullscreen if this state mask omits it.
+            if (IsWindowFullscreen()) flags |= FLAG_FULLSCREEN_MODE;
+#endif
+            SetWindowState(flags);
+        }
         else ClearWindowState(FLAG_VSYNC_HINT);
     }
 #endif
