@@ -56,7 +56,7 @@ namespace {
         append(out,(command<<24)|(3u<<16)|field);append(out,payload);
         while(out.size()%4)out.push_back(0);
     }
-    uint32_t packet(bool skin,bool separateUv) {
+    uint32_t packet(bool skin,bool separateUv,bool signedWeight=false) {
         std::vector<uint8_t> bytes;
         append(bytes,0x01000606u); // STCYCL; parser consumes the following UNPACKs.
         unpack(bytes,0x68,1,positions);
@@ -77,6 +77,11 @@ namespace {
             for(unsigned i=0;i<3;++i) {
                 std::memcpy(packed[i].data(),weights[i],12);
                 packed[i][3]=i==1 ? 2u:1u;
+            }
+            if (signedWeight) {
+                const float negativeRootInfluence[3] = {-0.125f, 1.75f, 1.375f};
+                std::memcpy(packed[1].data(), negativeRootInfluence, sizeof(negativeRootInfluence));
+                packed[1][3] = 3;
             }
             unpack(bytes,0x6c,5,packed);
         }
@@ -162,6 +167,41 @@ namespace {
                 check(near(v.nz,skin?4:1),"CPU pose/rigid normal stays separate from UV data");
                 check(draw.state.skinPalette==0,"CPU and rigid draws do not request a GPU palette");
             }
+        }
+    }
+    void verifySignedSkinWeight(bool fast, bool gpu)
+    {
+        setup(true, false, fast, gpu);
+        put(packets, packet(true, true, true));
+        auto secondBone = bone;
+        secondBone[12] = 30.0f;
+        put(ret + 12 + 64, secondBone);
+
+        R5900Context ctx{};
+        SET_GPR_U32(&ctx, 4, instance);
+        SET_GPR_U32(&ctx, 5, matrix);
+        SET_GPR_U32(&ctx, 31, 0x1234);
+        sotc_native::modelDispHook(ram.data(), &ctx, nullptr);
+        check(draws.size() == 1, "signed skin influence keeps the mesh drawable");
+        if (draws.size() != 1)
+            return;
+        const auto mesh = meshes.find(draws.front().mesh);
+        check(mesh != meshes.end(), "signed skin influence keeps the mesh upload");
+        if (mesh == meshes.end())
+            return;
+
+        if (gpu) {
+            const auto &skin = mesh->second.skin;
+            check(skin.size() == 3, "signed skin influence keeps all GPU vertices");
+            if (skin.size() == 3)
+                check(near(skin[1].bone[0], 0.0f) && near(skin[1].weight[0], -0.125f),
+                      "GPU bind pose preserves the negative influence on matrix zero");
+        } else {
+            const auto &vertices = mesh->second.vertices;
+            check(vertices.size() == 3, "signed skin influence keeps all CPU vertices");
+            if (vertices.size() == 3)
+                check(near(vertices[1].x, 36.5f) && near(vertices[1].y, 26.0f) && near(vertices[1].z, 42.0f),
+                      "CPU pose applies the signed weight without adding a full matrix contribution");
         }
     }
     void verifyPortalBackdrop()
@@ -625,6 +665,9 @@ int main(){
     verifyCase("GPU dual opacity",true,true,true,true,0.5f);
     verifyCase("CPU dual opacity",true,true,true,false,0.75f);
     verifyCase("single opacity",true,false,true,true,0.25f);
+    verifySignedSkinWeight(true, true);
+    verifySignedSkinWeight(true, false);
+    verifySignedSkinWeight(false, false);
     verifyPortalBackdrop();
     verifySpecular(true, true, 0x26);
     verifySpecular(true, false, 0x26);

@@ -361,3 +361,46 @@ Os 21 testes Vulkan no Windows e os quatro testes Python do benchmark passaram. 
 #### Caminho Android
 
 O Vulkan no Android ainda prepara e apresenta o quadro no caminho do produtor, com aquisição da swapchain e apresentação FIFO. O log anterior de Vulkan terminou antes do intervalo de VBlanks medido no OpenGL ES, então as contagens existentes não formam um par. O trabalho desta rodada preserva o caminho oficial em OpenGL ES. A comparação móvel continua dependendo de passagens com a mesma cena e de contadores separados para produção, apresentação e frames adiados.
+
+### Descarte parcelado com as opções do launcher no Windows
+
+Na revisão da v1.2.35, o teste isolou `--vulkan-defer-texture-release` em quatro
+passagens Vulkan, na ordem desligado, ligado, ligado, desligado. Duas passagens
+OpenGL cercaram a sequência. Usamos a RTX 2060, SCUS-97472, Original a 1× e o
+corredor entre os VBlanks 4540 e 5799 em janela oculta. O Vulkan usou a
+seleção do launcher com worker, cache de descritores, grupos de alfa e
+ordenação por camada. A cadência extra e os perfis ficaram desligados.
+
+| Configuração | Quadros novos/s | Intervalo p95 | Intervalo p99 |
+| --- | ---: | ---: | ---: |
+| OpenGL | 60,00 | 16,67 ms | 16,70 ms |
+| Vulkan, descarte parcelado desligado | 59,97 | 18,57 ms | 19,99 ms |
+| Vulkan, descarte parcelado ligado | 58,98 | 20,20 ms | 25,38 ms |
+
+Os resultados são medianas de duas passagens por configuração. A opção
+parcelada continua experimental. Nas passagens diagnósticas do runner
+instrumentado, a varredura do quadro 4352 removeu 927 malhas e 40 texturas nas
+duas configurações. O descarte levou 11,39 ms com a opção desligada e 0,40 ms
+com ela ligada. Na passagem parcelada, a liberação depois da entrega do
+quadro levou 1,75 ms e deixou 950.272 bytes pendentes.
+
+`--vulkan-production-profile` acrescenta tempos por recurso na limpeza da
+geometria anterior e tempos separados para `vkEndCommandBuffer`,
+`vkResetFences`, mutex e `vkQueueSubmit`. Os registros
+`[vulkan-worker-handoff]` e `[vulkan-worker]` usam o mesmo ID de quadro do
+`[vulkan-alpha]`. Eles registram a espera da thread do jogo, o início do
+worker, os uploads e o replay dos desenhos. Use o ID para juntar os registros
+e reserve essas passagens para diagnóstico.
+
+O maior intervalo na passagem diagnóstica com descarte ligado foi de
+53,08 ms. No quadro correspondente, o preparo dos desenhos levou 27,58 ms,
+a gravação 6,11 ms, `vkQueueSubmit` 0,92 ms e a geometria na GPU 5,12 ms.
+Esse quadro ficou fora da varredura periódica do cache.
+
+O runner instrumentado reaproveitou os 284 objetos de GAMECORE e foi vinculado
+em 2,09 s. Com o perfil desligado, as duas passagens registraram 60,00 e
+57,45 quadros novos/s, com p99 de 21,22 e 35,13 ms. A contraprova posterior com
+o binário original registrou 58,62 quadros novos/s e p99 de 25,11 ms. A
+variação entre passagens mantém a comparação do novo runner inconclusiva.
+Passaram os 21 testes do laboratório Vulkan e os quatro testes Python do
+benchmark.

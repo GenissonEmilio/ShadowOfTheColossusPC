@@ -148,14 +148,58 @@ int main()
     assert(xyz(loadingVertex, 5u, 0x9000u) == 0x9000u);
     assert(xyz(loadingVertex, 1u, 0x8C00u) == 0x8C00u); // RGBAQ
     assert(xyz(0x001C30D0u, 5u, 0x8C00u) == 0x8C00u); // Adjacent function
-    assert(xyz(0x013F6B24u, 5u, 0x8C00u) == 0x8900u); // HUD uses the center.
+
+    constexpr uint32_t gripVertex = 0x013F6F20u;
+    constexpr uint32_t chargeVertex = 0x013F85F0u;
+    assert(xyz(gripVertex, 4u, 0x8C00u) == 0x8D00u);
+    assert(xyz(chargeVertex, 4u, 0x8C00u) == 0x8D00u);
+    constexpr uint32_t stack = 0x1000u;
+    SET_GPR_U32(&ctx, 29, stack);
+    constexpr uint32_t lifeBarReturn = 0x013F92A4u;
+    constexpr uint32_t weaponReturn = 0x013FA8ECu;
+    constexpr uint32_t bossBarReturn = 0x013FA24Cu;
+    constexpr uint32_t cursorVertex = 0x010A3F3Cu;
+    constexpr uint32_t lifeBarVertex = 0x010A5194u;
+    struct SpriteVertex
+    {
+        uint32_t caller;
+        uint32_t returnOffset;
+    };
+    constexpr SpriteVertex spriteVertices[] = {
+        {0x010A30DCu, 0x168u},
+        {cursorVertex, 0x168u},
+        {0x010A47ACu, 0x28u},
+        {0x010A4A68u, 0x40u},
+        {0x010A4DE0u, 0x20u},
+        {lifeBarVertex, 0x38u},
+    };
+    for (const SpriteVertex &sprite : spriteVertices)
+    {
+        for (const uint32_t drawCaller : {lifeBarReturn, weaponReturn})
+        {
+            word(stack + sprite.returnOffset, drawCaller);
+            assert(xyz(sprite.caller, 4u, 0x8C00u) == 0x8D00u);
+            assert(xyz(sprite.caller, 4u, 0x8A00u) == 0x8B80u); // Preserve width at 75%.
+            assert(xyz(sprite.caller, 1u, 0x8C00u) == 0x8C00u); // RGBAQ
+        }
+        word(stack + sprite.returnOffset, bossBarReturn);
+        assert(xyz(sprite.caller, 4u, 0x8C00u) == 0x8900u);
+        word(stack + sprite.returnOffset, 0u);
+    }
+    assert(xyz(cursorVertex, 4u, 0x8C00u) == 0x8900u);
+
+    word(stack + 0x38u, lifeBarReturn); // Same sprite stack used by the fruit seam case.
     desktop_video::widescreenTargetAspect = ultrawide;
     refreshProjection(rdram.data());
     assert(xyz(loadingVertex, 5u, 0x8C00u) == 0x8E00u);
-    assert(xyz(0x013F6B24u, 5u, 0x8C00u) == 0x8600u);
+    assert(xyz(gripVertex, 4u, 0x8C00u) == 0x8E00u);
+    assert(xyz(lifeBarVertex, 4u, 0x8C00u) == 0x8E00u);
+    assert(xyz(cursorVertex, 4u, 0x8C00u) == 0x8600u);
     settings.screenMode = hostmenu::kScreenFit;
     refreshProjection(rdram.data());
     assert(xyz(loadingVertex, 5u, 0x8C00u) == 0x8C00u);
+    assert(xyz(gripVertex, 4u, 0x8C00u) == 0x8C00u);
+    assert(xyz(lifeBarVertex, 4u, 0x8C00u) == 0x8C00u);
 
     const auto view = [](int width, int height, hostmenu::ScreenMode mode) {
         return desktop_video::destination(width, height, 512, 448, mode);
@@ -197,7 +241,6 @@ int main()
         assert(ctx.f[12] == inputX && ctx.f[13] == 17.25f);
         return static_cast<uint32_t>(0x8000 + static_cast<int32_t>(ctx.f[0] * 16.0f));
     };
-    constexpr uint32_t cursorVertex = 0x010A3F3Cu;
     constexpr uint32_t trailVertices[] = {0x01407850u, 0x01407A30u, 0x01407C40u, 0x01407C6Cu};
     settings.screenMode = hostmenu::kScreenWidescreen;
     for (const float aspect : {hostmenu::kWidescreenAspect, ultrawide})

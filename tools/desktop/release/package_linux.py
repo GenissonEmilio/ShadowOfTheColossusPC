@@ -43,7 +43,7 @@ F5: salvar estado rápido. F8: carregar estado rápido.
 F1 > Estados: slot rápido e cinco slots manuais, com data, tamanho e exclusão.
 Os estados salvos continuam compatíveis após atualizações do aplicativo para a mesma edição do jogo. Aguarde o fim de vídeos/carregamentos.
 Continuar salvando nos altares permite transferir progresso entre versões.
-Carregar estado não substitui o cartão real; cartão alterado bloqueia o load.
+Carregar um estado preserva os dados atuais do cartão de memória.
 Controle USB/Bluetooth também funciona junto com teclado e mouse.
 Configurações > Ícones dos botões no jogo: Automático, PlayStation, Xbox ou teclado/mouse.
 Automático acompanha o último dispositivo usado durante a partida. O teclado segue seu perfil.

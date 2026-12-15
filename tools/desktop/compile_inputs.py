@@ -61,6 +61,17 @@ STATE_CHECKSUM_OBJECT_COMPATIBILITY = {
     "badae772ce1065256ee383133e66ce44720beeca40f4f05cabf2270ae113a159": "fff4dfc42e89511dffeb5af7ebfe2b9a7edaed22bd67b986ed33b15fed7be604",
 }
 
+# The memory-card restore fix changes a host .cpp under the guest include
+# directory. The guest units call its exported stubs and never include this
+# implementation. Preserve keys for these exact bytes, in both kit line endings.
+MEMORY_CARD_SOURCE = "PS2Recomp/ps2xRuntime/src/lib/Kernel/Stubs/MemoryCard2.cpp"
+MEMORY_CARD_OBJECT_COMPATIBILITY = {
+    "2ceda1769b3c010c0c816ee02728dec7c1d3abaf3ccd8cd3d0be2e23462de049":
+        "68bf0082a4e67a1c57b55d67cf4f0f63b3e8ac2eb04f2679e1566edc9500864e",
+    "24be3e780645fcfda191d07640e8ecdad1496e6f72b9bb01fe56709804afac51":
+        "38a260a947383da9550ae014a411b322eaa250befca5084518d49ed456e4aab6",
+}
+
 
 def file_sha256(path):
     digest = hashlib.sha256()
@@ -100,12 +111,12 @@ def input_tree(root):
 
 
 def guest_compile_inputs(bundle):
-    digest = raw_guest_compile_inputs(bundle)
+    digest = raw_guest_compile_inputs(bundle, compatible_card_source=True)
     return (MPEG_OBJECT_COMPATIBILITY | RENDERER_OBJECT_COMPATIBILITY |
             STATE_CHECKSUM_OBJECT_COMPATIBILITY).get(digest, digest)
 
 
-def raw_guest_compile_inputs(bundle):
+def raw_guest_compile_inputs(bundle, *, compatible_card_source=False):
     source_paths = {path for root in INCLUDE_ROOTS for path in input_tree(bundle / "source" / root)}
     toolchain = bundle / "toolchain"
     header_paths = {path for root in TOOLCHAIN_HEADERS for path in input_tree(toolchain / root)}
@@ -121,7 +132,11 @@ def raw_guest_compile_inputs(bundle):
     digest = hashlib.sha256(b"sotc-guest-compile-inputs-v1-local-headers\0")
     for path in sorted(paths, key=lambda p: p.relative_to(bundle).as_posix()):
         if path.is_file():
-            record = (path.relative_to(bundle).as_posix(), file_sha256(path))
+            relative = path.relative_to(bundle).as_posix()
+            content = file_sha256(path)
+            if compatible_card_source and relative == "source/" + MEMORY_CARD_SOURCE:
+                content = MEMORY_CARD_OBJECT_COMPATIBILITY.get(content, content)
+            record = (relative, content)
         elif path.is_dir():
             continue
         else:

@@ -287,15 +287,53 @@ namespace
         return caller >= 0x001C2DD0u && caller < 0x001C30D0u;
     }
 
+    bool isGripCoordinate(uint32_t caller)
+    {
+        return caller >= 0x013F6B20u && caller < 0x013F8AA0u;
+    }
+
     bool isUiCoordinate(uint32_t caller)
     {
         // Full-frame fades, cinema bars, screen copies, and the title
         // backdrop keep their original screen-wide coordinates.
         return (isSpriteCoordinate(caller) && !(texturedSprite && widescreenBackdropTexture)) || // menu and map sprites
                (caller >= 0x0134B490u && caller < 0x0134B6F8u) || // subtitles
-               (caller >= 0x013F6B20u && caller < 0x013F8AA0u) || // HUD gauges
+               isGripCoordinate(caller) ||
                (caller >= 0x0114FD00u && caller < 0x011500F8u) || // spriteDraw and variants
                (caller >= 0x01155B98u && caller < 0x01155ED8u);   // window sprites
+    }
+
+    bool isPlayerHudSprite(const uint8_t *rdram, uint32_t caller, uint32_t stack)
+    {
+        // The SCUS player life bar and weapon selector call these shared
+        // sprite routines indirectly. Their saved return PCs distinguish them
+        // from the boss bar, map, and menus that use the same sprite routines.
+        struct SpriteFrame
+        {
+            uint32_t end;
+            uint32_t returnOffset;
+        };
+        constexpr SpriteFrame frames[] = {
+            {0x010A4120u, 0x168u}, // spriteDrawSpriteTexNoSet and spriteDrawSprite
+            {0x010A43C8u, 0x000u}, // register setup helper, no vertices
+            {0x010A45F0u, 0x000u}, // setVertexPos, no GS writes
+            {0x010A4890u, 0x028u}, // spriteDrawSpriteUV
+            {0x010A4B38u, 0x040u}, // spriteDrawSpriteST
+            {0x010A4ED0u, 0x020u}, // spriteDrawSpriteUV2
+            {0x010A5270u, 0x038u}, // spriteDrawSpriteST2
+        };
+        if (!isSpriteCoordinate(caller))
+            return false;
+        for (const SpriteFrame &frame : frames)
+        {
+            if (caller >= frame.end)
+                continue;
+            if (!frame.returnOffset)
+                return false;
+            const uint32_t drawCaller = Ps2FastRead32(rdram, stack + frame.returnOffset);
+            return drawCaller == 0x013F92A4u || drawCaller == 0x013FA8ECu;
+        }
+        return false;
     }
 
     bool isWidescreenBackdrop(const uint8_t *rdram, uint32_t resource)
@@ -348,9 +386,11 @@ namespace
         const uint64_t value = GPR_U64(ctx, 5);
         constexpr int32_t center = 2048 * 16; // GS 12.4
         constexpr int32_t right = center + (512 / 2) * 16;
-        // The indicator stays in the lower-right corner. Other UI uses the
-        // center of the original 4:3 layout.
-        const int32_t anchor = loading ? right : center;
+        // Scale around the right edge to keep the player HUD and loading
+        // indicator's original margins and proportions on wider displays.
+        const bool rightAligned = loading || isGripCoordinate(caller) ||
+                                 isPlayerHudSprite(rdram, caller, GPR_U32(ctx, 29));
+        const int32_t anchor = rightAligned ? right : center;
         const auto x = static_cast<int32_t>(value & 0xFFFFu) - anchor;
         SET_GPR_U64(ctx, 5, (value & ~uint64_t{0xFFFFu}) | static_cast<uint64_t>(anchor + uiX(x, uiScale())));
         original<kGsReg>(rdram, ctx, runtime);

@@ -5,6 +5,7 @@
 // the bound executor, outside guest execution, as the dispatcher would call it.
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
+#include "ps2_stubs.h"
 #include "runtime/ee_scheduler.h"
 #include "runtime/gs/gs_async_backend.h"
 #include "runtime/native_renderer.h"
@@ -508,15 +509,75 @@ namespace
         checkSavedMachine(*runtime);
         const auto file=savestates::directory()/"quick.sotcstate";
         const auto card=folder/"cards"/"Mcd001.ps2";
-        {
-            std::fstream data(card,std::ios::binary|std::ios::in|std::ios::out);
-            data.seekp(12345); data.put(0x5a); data.flush();
-            check(data.good(),"alter only the synthetic card fixture");
-        }
+        const auto cardSlot=savestates::directory()/"slot-3.sotcstate";
+        constexpr uint32_t pageBuffer=512;
+        constexpr uint32_t page=18;
+        constexpr uint32_t block=page/16;
+        std::array<uint8_t,1024> ram{};
+        const auto command = [&](auto stub, uint32_t a0=0, uint32_t a1=0, uint32_t a2=0, uint32_t a3=0) {
+            R5900Context ctx{};
+            SET_GPR_U32(&ctx,4,a0);
+            SET_GPR_U32(&ctx,5,a1);
+            SET_GPR_U32(&ctx,6,a2);
+            SET_GPR_U32(&ctx,7,a3);
+            stub(ram.data(),&ctx,runtime.get());
+            return GPR_U32(&ctx,2);
+        };
+        using namespace ps2_stubs;
+        ram[4]=2; // memory card port 1 in the libdbc socket parameter
+        check(command(_sceMcCoreCreateSocket)==0,"open synthetic card socket");
+        check(command(_sceMcCoreCheckNewCard)==2 && command(_sceMcCoreClearNewCardFlag)==1,
+              "the original card has been inserted and acknowledged");
+        std::fill(ram.begin()+pageBuffer,ram.end(),0xA4);
+        check(command(_sceMcCoreWritePage,0,pageBuffer,page,1)==1,"stage a synthetic page in the historical write buffer");
+        operation(*runtime,savestates::Action::Save,3);
+        check(saved(),"capture a state with an open card socket and historical write buffer");
+        const auto savedWithCard=readBytes(cardSlot);
+
+        std::fill(ram.begin()+pageBuffer,ram.end(),0x29);
+        check(command(_sceMcCoreWritePage,0,pageBuffer,page,1)==1,"save newer data to the current card");
+        const auto newerCard=readBytes(card);
         runtime->memory().write32(kMarker,0x22222222u);
-        operation(*runtime,savestates::Action::Load);
-        check(!loaded() && runtime->memory().read32(kMarker)==0x22222222u,"changed memory card is rejected without rewinding live RAM");
-        check(readBytes(file)==golden,"card mismatch does not change the state slot");
+        operation(*runtime,savestates::Action::Load,3);
+        check(loaded(),"an older state loads after a normal memory-card write");
+        checkSavedMachine(*runtime);
+        check(readBytes(cardSlot)==savedWithCard && readBytes(card)==newerCard,
+              "loading leaves the state file and the newer persistent card byte-for-byte intact");
+
+        // Saving and restoring again before the guest checks the card must
+        // keep the pending insertion even though the media now has the same CRC.
+        operation(*runtime,savestates::Action::Save,4);
+        check(saved(),"capture a state before the replacement card is checked");
+        operation(*runtime,savestates::Action::Load,4);
+        check(loaded(),"restore the pending insertion from its own state");
+        check(command(_sceMcCoreClearNewCardFlag)==0,"a stale acknowledgement cannot clear a replacement card");
+        check(command(_sceMcCoreWritePage,0,pageBuffer,page,1)==0 &&
+              command(_sceMcCoreWriteSameData,0,page,1)==0 && command(_sceMcCoreBlockErase,0,block)==0,
+              "a restored card operation cannot modify media it has not detected");
+        check(command(_sceMcCoreCheckNewCard)==2,"the restored socket reports the changed card as newly inserted");
+        check(command(_sceMcCoreWritePage,0,pageBuffer,page,1)==0,"writes wait until the guest acknowledges insertion");
+        check(command(_sceMcCoreClearNewCardFlag)==1 && command(_sceMcCoreCheckNewCard)==1,
+              "acknowledging the card restores normal socket access");
+        check(command(_sceMcCoreWriteSameData,0,page,1)==0,"the historical repeat-write buffer was discarded");
+        std::fill(ram.begin()+pageBuffer,ram.end(),0u);
+        check(command(_sceMcCoreReadPage,0,pageBuffer,page,1)==1 && ram[pageBuffer]==0x29,
+              "the restored guest reads the newer campaign data");
+        check(readBytes(card)==newerCard,"stale card operations preserved every byte of the newer data");
+        std::fill(ram.begin()+pageBuffer,ram.end(),0x77);
+        check(command(_sceMcCoreWritePage,0,pageBuffer,page,1)==1 && readBytes(card)!=newerCard,
+              "normal guest saving remains available after redetection");
+        command(_sceMcCoreEnd);
+        check(command(_sceMcCoreCreateSocket)==0 && command(_sceMcCoreWriteSameData,0,page,1)==0,
+              "ending card access discards the repeat-write buffer");
+        command(_sceMcCoreEnd);
+
+        check(std::filesystem::remove(card),"remove the disposable synthetic card");
+        operation(*runtime,savestates::Action::Load,3);
+        check(loaded(),"an older state also loads after card removal");
+        check(command(_sceMcCoreClearNewCardFlag)==0 && command(_sceMcCoreWritePage,0,pageBuffer,page,1)==0 &&
+              command(_sceMcCoreWriteSameData,0,page,1)==0 && command(_sceMcCoreBlockErase,0,block)==0 &&
+              !std::filesystem::exists(card),"stale card operations cannot create missing media");
+        command(_sceMcCoreEnd);
 
         // A decoded legacy VAG bank must be rejected; it is not the native
         // SG2 mixer saved by this format. No audio device is initialized.
@@ -531,7 +592,7 @@ namespace
         operation(*runtime,savestates::Action::Save);
         check(!saved() && readBytes(file)==golden,"unsupported legacy audio cannot replace a valid slot");
         savestates::bind(nullptr);
-        std::puts("PASS: new runtime owner, changed-card gate and legacy-audio gate preserve current state and files");
+        std::puts("PASS: new runtime owner, changed-card redetection and stale-write protection, legacy-audio gate");
     }
 }
 

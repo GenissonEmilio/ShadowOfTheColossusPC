@@ -270,8 +270,8 @@ on Windows and Linux. If the game reports an unsupported save point, wait for
 the video or loading operation to finish. Rendering caches are rebuilt on load.
 
 Keep saving at shrines for persistent progress on the memory card. Loading a
-state preserves the memory card file. If the card changed since the state was
-captured, the loader rejects the state to protect persistent saves.
+state preserves the current memory card. If the card changed since the state
+was captured, the game detects it as a new insertion before it can write to it.
 
 ## Full screen and shaders
 
