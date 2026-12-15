@@ -1,5 +1,13 @@
 # Launcher artwork
 
+## Desktop home artwork
+
+`launcher-archer.jpg` is the JPEG supplied by the project owner for the desktop
+redesign. The bundled file is byte-for-byte identical to the supplied image.
+GTK crops the artwork to the window and draws the shading and interface above it.
+
+## Banner and icon
+
 `hero.png` and `icon.png` are adaptations of the illustration supplied by the
 project owner on 29 October 2026. They were edited with the built-in imagegen
 tool. They are separate from the GPL licensing of the launcher source code;
