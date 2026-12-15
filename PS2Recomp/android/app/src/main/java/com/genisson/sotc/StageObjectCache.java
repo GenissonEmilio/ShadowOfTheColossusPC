@@ -1,6 +1,7 @@
 package com.genisson.sotc;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -52,6 +53,8 @@ final class StageObjectCache {
             "#ifdef PS2_FUNCTION_LOG_TRACKER", "#ifdef _DEBUG",
             "#if defined(PS2X_STRICT_RETURN_DIAGNOSTICS) && PS2X_STRICT_RETURN_DIAGNOSTICS", "#else", "#endif");
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
+    private static final List<String> INCLUDE_TREES = List.of("include", "sysroot/usr/include", "resource/include");
+    private static final int OBJECT_PLAN_LIMIT = 1024 * 1024;
     private static final Comparator<Unit> BY_ADDRESS =
             Comparator.comparingLong((Unit unit) -> address(unit.name())).thenComparing(Unit::name);
 
@@ -61,6 +64,12 @@ final class StageObjectCache {
         boolean reusable() { return functions != null; }
     }
     record PriorBatch(String key, List<String> sources) { }
+    record ObjectBatch(String key, boolean reusable) { }
+    record FileRevision(boolean directory, long device, long inode, long size,
+                        long modifiedSeconds, long modifiedNanos, long changedSeconds, long changedNanos) { }
+    interface RevisionReader {
+        FileRevision read(Path file) throws IOException;
+    }
 
     static String recipeKey(String compilerKey, String optimization) {
         return key(compilerKey, optimization);
@@ -319,6 +328,96 @@ final class StageObjectCache {
         Files.move(partial, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     }
 
+    static String compilerRevision(Path clang, Path kit, RevisionReader reader) throws IOException {
+        MessageDigest digest = newDigest();
+        ByteBuffer values = ByteBuffer.allocate(7 * Long.BYTES + 1);
+        updateRevision(digest, clang, reader.read(clang), values);
+        Path kitMarker = kit.resolve(".complete");
+        updateRevision(digest, kitMarker, reader.read(kitMarker), values);
+        for (String tree : INCLUDE_TREES) updateTree(digest, kit.resolve(tree), true, reader, values);
+        return hex(digest.digest());
+    }
+
+    static String objectPlanRevision(Path generated, String compilerRevision, String recipe, int stage,
+                                     int memberLimit, int byteLimit, RevisionReader reader) throws IOException {
+        MessageDigest digest = newDigest();
+        // Bump this version when grouping, projection or cache key semantics change.
+        update(digest, "sotc-stage-object-plan-v1");
+        update(digest, compilerRevision);
+        update(digest, recipe);
+        update(digest, Integer.toString(stage));
+        update(digest, Integer.toString(memberLimit));
+        update(digest, Integer.toString(byteLimit));
+        updateTree(digest, generated, false, reader, ByteBuffer.allocate(7 * Long.BYTES + 1));
+        return hex(digest.digest());
+    }
+
+    private static void updateTree(MessageDigest digest, Path directory, boolean recursive,
+                                   RevisionReader reader, ByteBuffer values) throws IOException {
+        FileRevision root = reader.read(directory);
+        if (!root.directory()) throw new IOException("Invalid preparation input directory: " + directory);
+        updateRevision(digest, directory, root, values);
+        List<Path> entries = new ArrayList<>();
+        try (var files = Files.newDirectoryStream(directory)) {
+            for (Path file : files) entries.add(file);
+        }
+        entries.sort(Comparator.naturalOrder());
+        for (Path entry : entries) {
+            if (Thread.currentThread().isInterrupted()) throw new IOException("Preparation cancelled");
+            FileRevision revision = reader.read(entry);
+            if (revision.directory()) {
+                if (!recursive) throw new IOException("Unexpected generated directory: " + entry);
+                updateTree(digest, entry, true, reader, values);
+            } else {
+                updateRevision(digest, entry, revision, values);
+            }
+        }
+    }
+
+    private static void updateRevision(MessageDigest digest, Path path, FileRevision revision, ByteBuffer values) {
+        update(digest, path.toString());
+        values.clear();
+        values.put((byte) (revision.directory() ? 1 : 0));
+        values.putLong(revision.device()).putLong(revision.inode()).putLong(revision.size());
+        values.putLong(revision.modifiedSeconds()).putLong(revision.modifiedNanos());
+        values.putLong(revision.changedSeconds()).putLong(revision.changedNanos());
+        digest.update(values.array());
+    }
+
+    static List<ObjectBatch> readObjectPlan(Path file, String revision) throws IOException {
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                || Files.size(file) > OBJECT_PLAN_LIMIT || !hasArtifact(file)) return List.of();
+        var batches = new ArrayList<ObjectBatch>();
+        var seen = new HashSet<ObjectBatch>();
+        try (var reader = Files.newBufferedReader(file, StandardCharsets.US_ASCII)) {
+            if (!revision.equals(reader.readLine())) return List.of();
+            for (String line = reader.readLine(); line != null; line = reader.readLine()) {
+                if (line.length() != 66 || line.charAt(1) != '\t'
+                        || (line.charAt(0) != 'S' && line.charAt(0) != 'L')) return List.of();
+                String key = line.substring(2);
+                if (!SHA256.matcher(key).matches()) return List.of();
+                var batch = new ObjectBatch(key, line.charAt(0) == 'S');
+                if (!seen.add(batch)) return List.of();
+                batches.add(batch);
+            }
+        }
+        return batches.isEmpty() || batches.get(batches.size() - 1).reusable() ? List.of() : batches;
+    }
+
+    static void writeObjectPlan(Path file, String revision, List<Batch> batches) throws IOException {
+        var plan = new StringBuilder(revision).append('\n');
+        for (Batch batch : batches) {
+            plan.append(batch.reusable() ? 'S' : 'L').append('\t').append(batch.key()).append('\n');
+        }
+        Path partial = Files.createTempFile(file.getParent(), ".object-plan-", ".part");
+        try {
+            Files.write(partial, plan.toString().getBytes(StandardCharsets.US_ASCII));
+            publishArtifact(partial, file);
+        } finally {
+            Files.deleteIfExists(partial);
+        }
+    }
+
     static String compilerKey(Path clang, Path kit, List<String> flags, String prefix) throws IOException {
         MessageDigest digest = newDigest();
         update(digest, "sotc-android-guest-objects-v1");
@@ -327,7 +426,7 @@ final class StageObjectCache {
         byte[] buffer = new byte[128 * 1024];
         update(digest, Long.toString(Files.size(clang)));
         updateFile(digest, clang, buffer);
-        for (String tree : Arrays.asList("include", "sysroot/usr/include", "resource/include")) {
+        for (String tree : INCLUDE_TREES) {
             Path root = kit.resolve(tree);
             try (var files = Files.walk(root)) {
                 var entries = files.filter(Files::isRegularFile).sorted().iterator();
