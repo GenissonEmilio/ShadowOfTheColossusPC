@@ -2992,8 +2992,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             drawOrder.push_back((static_cast<uint64_t>(draws[i].state.order) << 32) | i);
         std::sort(drawOrder.begin(), drawOrder.end());
 #if defined(__ANDROID__)
-        // The backdrop uses the scene target before geometry starts. Only
-        // the separate glow layer requires full-size RGBA during geometry.
+        // Only the separate glow layer requires full-size RGBA scratch
+        // during geometry.
         const auto ensureLayerScratch = [&] { return ensureAndroidTarget(background, w, h, false, color.depth); };
         Target &glowTarget = background;
         const bool fogOn = fog.enabled && fog.width > 0.0f && ensureAndroidTarget(backgroundSmall, 256u, 256u);
@@ -3116,7 +3116,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         const bool reuseBackdrop = showBackdrop;
 #endif
 #if defined(__ANDROID__)
-        Target &backdropTarget = color;
+        // Use the existing scratch when available so the backdrop reduction
+        // reads a separate texture from the one the main pass clears.
+        Target &backdropTarget = background.fbo ? background : color;
 #else
         Target &backdropTarget = reuseBackdrop ? color : background;
 #endif
