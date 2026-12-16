@@ -211,20 +211,23 @@ void testOptionInput()
     Ps2FastWrite32(ram.data(), menuObject + 0x94, layer);
     Ps2FastWrite32(ram.data(), menuObject + 0x98, 1);
     Ps2FastWrite32(ram.data(), layer, descriptor);
-    original<edition> = [](uint8_t *, R5900Context *ctx, PS2Runtime *)
+    original<edition, false> = original<edition, true> = [](uint8_t *, R5900Context *ctx, PS2Runtime *)
     {
         ctx->pc = GPR_U32(ctx, 31);
     };
     horizontal<edition> = {};
-    auto step = [&](uint64_t tick, uint32_t events = 0, uint32_t caller = 0)
+    auto step = [&](uint64_t tick, uint32_t events = 0, uint32_t caller = 0, bool adjusting = false)
     {
         Ps2FastWrite32(ram.data(), menuObject + 0xA0, events);
         ps2_stats::vblanks.store(tick);
         R5900Context ctx{};
         SET_GPR_U32(&ctx, 4, menuObject);
-        caller = caller ? caller : edition.caller;
+        caller = caller ? caller : (adjusting ? edition.callerAdjust : edition.caller);
         SET_GPR_U32(&ctx, 31, caller);
-        dispatch<edition>(ram.data(), &ctx, nullptr);
+        if (adjusting)
+            dispatch<edition, true>(ram.data(), &ctx, nullptr);
+        else
+            dispatch<edition, false>(ram.data(), &ctx, nullptr);
         assert(ctx.pc == caller);
         return Ps2FastRead32(ram.data(), menuObject + 0xA0);
     };
@@ -269,10 +272,10 @@ void testOptionInput()
     ram[edition.pad + 0x55] = 5; // predominantly vertical
     assert(step(36) == 0);
     ram[edition.pad + 0x55] = 128;
-    assert(step(37) == 0x10);
+    assert(step(37, 0, 0, true) == 0x10);
 
     ram[edition.pad + 0x54] = 255;
-    assert(step(38, 0x10) == 0x10); // original D-pad event wins
+    assert(step(38, 0x10, 0, true) == 0x10); // original D-pad event wins
     Ps2FastWrite32(ram.data(), edition.pad, 0x8000);
     assert(step(39) == 0);
     Ps2FastWrite32(ram.data(), edition.pad, 0);

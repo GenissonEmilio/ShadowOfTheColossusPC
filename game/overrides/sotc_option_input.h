@@ -15,13 +15,15 @@ namespace sotc_option_input
     {
         uint32_t dispatch;
         uint32_t caller;
+        uint32_t dispatchAdjust;
+        uint32_t callerAdjust;
         uint32_t pad;
     };
-    // The sprite menu update calls its standard event dispatcher after building
-    // the repeat mask from controller buttons. The pad address is MANAGER's
+    // The sprite menu update builds its event mask from controller buttons
+    // before calling either the navigation or value-editing dispatcher. The pad address is MANAGER's
     // latched port-one iosPad state.
-    inline constexpr Edition usa{0x0110F1D0u, 0x0110FD48u, 0x0118D680u};
-    inline constexpr Edition pal{0x0110B008u, 0x0110BB80u, 0x011970E0u};
+    inline constexpr Edition usa{0x0110F1D0u, 0x0110FD48u, 0x0110F688u, 0x0110FD60u, 0x0118D680u};
+    inline constexpr Edition pal{0x0110B008u, 0x0110BB80u, 0x0110B4C0u, 0x0110BB98u, 0x011970E0u};
 
     constexpr uint32_t layerHash(std::string_view name)
     {
@@ -88,13 +90,13 @@ namespace sotc_option_input
 
     template <const Edition &edition>
     inline DirectionRepeat horizontal;
-    template <const Edition &edition>
+    template <const Edition &edition, bool adjusting>
     inline PS2Runtime::RecompiledFunction original = nullptr;
 
-    template <const Edition &edition>
+    template <const Edition &edition, bool adjusting>
     void dispatch(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        if (GPR_U32(ctx, 31) == edition.caller)
+        if (GPR_U32(ctx, 31) == (adjusting ? edition.callerAdjust : edition.caller))
         {
             const uint32_t menu = GPR_U32(ctx, 4);
             const uint32_t layer = optionsLayer(rdram, menu);
@@ -115,19 +117,27 @@ namespace sotc_option_input
                     Ps2FastWrite32(rdram, menu + 0xA0, events | event);
             }
         }
-        original<edition>(rdram, ctx, runtime);
+        original<edition, adjusting>(rdram, ctx, runtime);
+    }
+
+    template <const Edition &edition, bool adjusting>
+    void installDispatcher(PS2Runtime &runtime)
+    {
+        constexpr uint32_t address = adjusting ? edition.dispatchAdjust : edition.dispatch;
+        if (!runtime.hasFunction(address))
+            return;
+        const auto dispatcher = runtime.lookupFunction(address);
+        if (dispatcher == dispatch<edition, adjusting>)
+            return;
+        horizontal<edition> = {};
+        original<edition, adjusting> = dispatcher;
+        runtime.registerFunction(address, dispatch<edition, adjusting>);
     }
 
     template <const Edition &edition>
     void install(PS2Runtime &runtime)
     {
-        if (!runtime.hasFunction(edition.dispatch))
-            return;
-        const auto dispatcher = runtime.lookupFunction(edition.dispatch);
-        if (dispatcher == dispatch<edition>)
-            return;
-        horizontal<edition> = {};
-        original<edition> = dispatcher;
-        runtime.registerFunction(edition.dispatch, dispatch<edition>);
+        installDispatcher<edition, false>(runtime);
+        installDispatcher<edition, true>(runtime);
     }
 }
