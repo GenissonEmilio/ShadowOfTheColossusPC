@@ -276,6 +276,13 @@ namespace {
         put(surface + 0xf8u, 64.0f);
         put(textureHeaders + 0x200u + 0x100u, 0x80402010u);
         put(0x0118BA60u, 0.3f);
+        if (program == 0x20u)
+        {
+            auto tiltedBone = bone;
+            tiltedBone[8] = 0.5f;
+            tiltedBone[9] = -0.25f;
+            put(ret + 12, tiltedBone);
+        }
         R5900Context ctx{};
         SET_GPR_U32(&ctx, 4, instance);
         SET_GPR_U32(&ctx, 5, matrix);
@@ -292,7 +299,8 @@ namespace {
         const auto v = shade();
         const auto &p = meshes.at(base.mesh).vertices.at(0);
         check(near(v.x, p.x) && near(v.y, p.y) && near(v.z, p.z) &&
-              base.transform == light.transform, "base and specular use the same depth");
+              base.transform == light.transform && base.state.order == light.state.order,
+              "base and specular use the same depth and display layer");
         check(v.r == 192 && v.g == 128 && v.b == 64 && v.a == 38,
               "specular RGBA uses material RGB and truncates scaled vertex alpha");
         if (program == 0x26)
@@ -301,6 +309,8 @@ namespace {
             check(near(v.u, (1.0f + viewZ) * 0.5f) && near(v.v, (1.0f + 4.0f * viewZ) * 0.5f),
                   "MSCAL 0x26 maps the camera vector and posed normal to UV");
         }
+        else if (program == 0x20u)
+            check(near(v.u, 0.75f) && near(v.v, 0.375f), "MSCAL 0x20 uses the posed normal XY");
         else
             check(near(v.u, 0.5f) && near(v.v, 0.5f), "MSCAL 0x28 maps the posed normal XY to UV");
 
@@ -308,12 +318,12 @@ namespace {
         {
             put(ret + 12 + 12 * 4, 20.0f);
             sotc_native::refreshSkinnedDrawsAtKick();
-            check(near(shade().x, 22.0f) && near(meshes.at(base.mesh).vertices.at(0).x, 22.0f),
+            check(near(shade().x, v.x + 10.0f) && near(meshes.at(base.mesh).vertices.at(0).x, v.x + 10.0f),
                   "base and highlight both follow the final VIF pose");
             if (program == 0x26)
                 check(shade().u < v.u, "generated UV follows late changes to the bone palette");
         }
-        put(call + 0x18u, 0x14000020u);
+        put(call + 0x18u, 0x14000010u);
         draws.clear();
         sotc_native::modelDispHook(ram.data(), &ctx, nullptr);
         check(draws.size() == 1, "unrelated MSCAL does not get a specular pass");
@@ -702,6 +712,7 @@ int main(){
     verifySignedSkinWeight(false, false);
     verifyTitleFog();
     verifyPortalBackdrop();
+    verifySpecular(true, true, 0x20);
     verifySpecular(true, true, 0x26);
     verifySpecular(true, false, 0x26);
     verifySpecular(true, true, 0x28);

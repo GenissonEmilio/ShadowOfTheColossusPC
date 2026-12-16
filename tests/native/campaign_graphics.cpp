@@ -652,6 +652,13 @@ int main() {
     put32(kPalBloomParams + 0x98u, 0u);
     finishPalPreviewDrawsAtKick();
     check(g_palBloom.enabled && g_palBloom.temporal == 0.0f, "PAL skips bloom history at zero temporal alpha");
+    g_palNativePreview = false;
+    put32(kUsaBloomParams + 0x98u, 118u);
+    check(bloomParams(kUsaBloomParams).temporal == 118.0f / 128.0f, "USA uses the guest bloom history alpha");
+    put32(kUsaBloomParams + 0x98u, 0u);
+    const auto usaBloom = bloomParams(kUsaBloomParams);
+    check(usaBloom.enabled && usaBloom.temporal == 0.0f, "USA skips bloom history at zero temporal alpha");
+    g_palNativePreview = true;
     native_renderer::tuning().bloom = false;
     finishPalPreviewDrawsAtKick();
     check(!g_palBloom.enabled, "PAL bloom respects the native effects setting");

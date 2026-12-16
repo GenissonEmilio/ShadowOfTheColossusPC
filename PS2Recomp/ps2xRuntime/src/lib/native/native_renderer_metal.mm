@@ -1359,23 +1359,28 @@ fragment float4 bloomComposite(Quad in [[stage_in]], texture2d<float> src [[text
                         });
                         quad(gsBloom[1], copySmall, false, [&](id<MTLRenderCommandEncoder> e) { [e setFragmentTexture:gsBloom[0] atIndex:0]; });
                         quad(gsBloom[2], copySmall, false, [&](id<MTLRenderCommandEncoder> e) { [e setFragmentTexture:gsBloom[1] atIndex:0]; });
-                        const float alpha = gsBloomHistory ? bloom.temporal : 0.0f;
-                        quad(gsBloom[3], temporalGsPipeline, false, [&](id<MTLRenderCommandEncoder> e)
+                        const bool temporal = bloom.temporal > 0.0f;
+                        if (temporal)
                         {
-                            [e setFragmentTexture:gsBloom[2] atIndex:0];
-                            [e setFragmentTexture:gsBloom[4] atIndex:1];
-                            [e setFragmentBytes:&alpha length:sizeof(alpha) atIndex:0];
-                        });
-                        const float r64 = 64.0f, r128 = 128.0f;
-                        quad(gsBloom[4], blur12Pipeline, false, [&](id<MTLRenderCommandEncoder> e)
-                        {
-                            [e setFragmentTexture:gsBloom[3] atIndex:0];
-                            [e setFragmentBytes:&r64 length:sizeof(r64) atIndex:0];
-                        });
-                        gsBloomHistory = true;
+                            const float alpha = gsBloomHistory ? bloom.temporal : 0.0f;
+                            quad(gsBloom[3], temporalGsPipeline, false, [&](id<MTLRenderCommandEncoder> e)
+                            {
+                                [e setFragmentTexture:gsBloom[2] atIndex:0];
+                                [e setFragmentTexture:gsBloom[4] atIndex:1];
+                                [e setFragmentBytes:&alpha length:sizeof(alpha) atIndex:0];
+                            });
+                            const float r64 = 64.0f;
+                            quad(gsBloom[4], blur12Pipeline, false, [&](id<MTLRenderCommandEncoder> e)
+                            {
+                                [e setFragmentTexture:gsBloom[3] atIndex:0];
+                                [e setFragmentBytes:&r64 length:sizeof(r64) atIndex:0];
+                            });
+                            gsBloomHistory = true;
+                        }
+                        const float r128 = 128.0f;
                         quad(gsBloom[5], blur12Pipeline, false, [&](id<MTLRenderCommandEncoder> e)
                         {
-                            [e setFragmentTexture:gsBloom[3] atIndex:0];
+                            [e setFragmentTexture:gsBloom[temporal ? 3 : 2] atIndex:0];
                             [e setFragmentBytes:&r128 length:sizeof(r128) atIndex:0];
                         });
                         quad(gsBloom[6], copySmall, false, [&](id<MTLRenderCommandEncoder> e) { [e setFragmentTexture:gsBloom[5] atIndex:0]; });

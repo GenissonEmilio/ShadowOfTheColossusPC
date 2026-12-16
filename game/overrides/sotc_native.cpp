@@ -1677,7 +1677,8 @@ namespace sotc_native
         float opacity = 0.0f;
     };
 
-    // USA VU1 micro5: MSCAL 0x26 calls 0x0d10 and 0x28 calls 0x0ed0.
+    // USA VU1 micro5: MSCAL 0x20 and 0x28 use the posed normal's XY.
+    // MSCAL 0x26 uses the camera vector and its dot product with that normal.
     // Generate context 2's ST from the posed camera-space inputs before
     // interpolation. Its RGB comes from the material, independent of lighting.
     void shadeSpecular(native_renderer::Vertex &v, const SpecularPass &pass,
@@ -1980,9 +1981,8 @@ namespace sotc_native
         // strength; SOTC_BLOOM_SCALE overrides).
         const float scale = tune.bloomStrength;
         b.color[3] = static_cast<float>(word(params + 0xB8u) & 0xFFu) / 128.0f * scale;
-        const uint32_t temporal = word(params + 0x98u) & 0xFFu;
-        // PAL bypasses the history blend when its temporal alpha is zero.
-        b.temporal = temporal || g_palNativePreview ? static_cast<float>(temporal) / 128.0f : 1.0f;
+        // Both guest bloom chains bypass the history pass at zero temporal alpha.
+        b.temporal = static_cast<float>(word(params + 0x98u) & 0xFFu) / 128.0f;
         return b;
     }
 
@@ -5319,7 +5319,7 @@ namespace sotc_native
             if (textureMode == 1u && specularOpacity > 0.0f && (word(s + 0x18u) & (1u << 5)))
             {
                 const uint32_t mscal = word(word(pk + 0x1Cu) + 0x18u);
-                if (mscal == 0x14000026u || mscal == 0x14000028u)
+                if (mscal == 0x14000020u || mscal == 0x14000026u || mscal == 0x14000028u)
                 {
                     specularTexture = surfaceTexture(header, surface, 0x3Cu);
                     if (specularTexture)

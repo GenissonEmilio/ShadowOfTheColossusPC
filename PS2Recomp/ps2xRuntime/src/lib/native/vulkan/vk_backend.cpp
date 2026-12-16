@@ -1492,9 +1492,10 @@ namespace native_renderer::detail
                     m_bloomQuality.spread = options.bloomSpread;
                 }
 #endif
+                const bool writesHistory = legacy || m_bloom.temporal > 0.0f;
                 const auto historyExtent = BloomPass::historyExtent(extent, m_bloomQuality);
                 if (!check(m_bloomPass.prepare(extent, m_bloomQuality), "allocate bloom passes") ||
-                    !check(m_history.prepareBloom(extent, historyExtent, m_bloomQuality.gs), "prepare bloom history"))
+                    !check(m_history.prepareBloom(extent, historyExtent, m_bloomQuality.gs, writesHistory), "prepare bloom history"))
                     return false;
             }
 
@@ -2540,7 +2541,19 @@ namespace native_renderer::detail
             if (!fogActive())
                 return true;
             const auto &small = *m_backgroundSmall;
-            return check(m_effects.draw(m_cmd, small.framebuffer, small.extent, m_backdrop->color.view, {}), "reduce backdrop");
+            FullscreenParams params;
+#if !defined(__ANDROID__)
+            // Match the desktop OpenGL footprint for the fixed-size bgEnd copy.
+            const auto [w, h] = small.extent;
+            const auto source = m_backdrop->extent;
+            if (source.width > 2u * w || source.height > 2u * h)
+            {
+                params.mode = FullscreenMode::Downsample;
+                params.values = {1.0f / w, 1.0f / h, 0.0f, 0.0f};
+                params.count = source.width > 4u * w || source.height > 4u * h ? 4u : 2u;
+            }
+#endif
+            return check(m_effects.draw(m_cmd, small.framebuffer, small.extent, m_backdrop->color.view, params), "reduce backdrop");
         }
 
         bool VulkanBackend::recordSoftShadows()
@@ -2734,6 +2747,8 @@ namespace native_renderer::detail
             useDepthForSampling(false);
             if (!check(result, "draw bloom"))
                 return false;
+            if (!history)
+                return true;
 
             // A scratch output becomes temporal history only after submission.
             // Include the attachment write even for the GS 64 x 64 result,

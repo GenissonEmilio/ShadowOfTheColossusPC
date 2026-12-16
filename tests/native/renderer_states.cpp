@@ -196,14 +196,15 @@ int main(int argc, char **argv) {
         return Texture2D{value.texture, static_cast<int>(value.width), static_cast<int>(value.height),
                          1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
     };
-    auto frame = [&](uint8_t r, uint8_t g, uint8_t b, bool held = false, uint32_t side = 64, bool readPixels = true) {
+    auto frame = [&](uint8_t r, uint8_t g, uint8_t b, bool held = false, uint32_t side = 64, bool readPixels = true,
+                     float temporal = 0.75f) {
         using V = native_renderer::Vertex;
         V vertices[] = {{-1,-1,0,0,0,1,0,0,b,r,g,63}, {1,-1,0,0,0,1,1,0,b,r,g,63}, {1,1,0,0,0,1,1,1,r,g,b,63},
                         {-1,-1,0,0,0,1,0,0,b,r,g,63}, {1,1,0,0,0,1,1,1,r,g,b,63}, {-1,1,0,0,0,1,0,1,r,g,b,63}};
         native_renderer::beginFrame(); native_renderer::uploadMesh(1, vertices, 6);
         native_renderer::DrawState draw; draw.blend = native_renderer::Blend::Opaque; draw.order = 2;
         native_renderer::draw(1, clip, draw);
-        native_renderer::Bloom bloom; bloom.enabled = true; bloom.temporal = 0.75f;
+        native_renderer::Bloom bloom; bloom.enabled = true; bloom.temporal = temporal;
         bloom.threshold = 0.5f; bloom.zA = 1; bloom.zB = 0;
         bloom.maskColor[0] = r / 255.0f; bloom.maskColor[1] = g / 255.0f; bloom.maskColor[2] = b / 255.0f;
         bloom.color[0] = bloom.color[1] = bloom.color[2] = 0.25f; bloom.color[3] = 0.4f;
@@ -305,6 +306,21 @@ int main(int argc, char **argv) {
     const auto actual = frame(25, 200, 40);
     check(actual == expected, "same next whole frame renders identical RGBA8 after restore");
     check(native_renderer::captureState(actualHistory, error) && actualHistory == expectedHistory, "next-frame temporal state matches uninterrupted execution");
+    if (!oldBloom) {
+        check(native_renderer::restoreState(saved, error), error);
+        frame(25, 200, 40, false, 64, true, 0.0f);
+        native_renderer::detail::HistoryState bypassed;
+        check(native_renderer::captureState(actualHistory, error) &&
+                  native_renderer::detail::decodeHistoryState(actualHistory, bypassed, error) &&
+                  bypassed.gsBloom && bypassed.gsBloomPixels == decoded.gsBloomPixels,
+              "zero temporal alpha preserves the last GS bloom history");
+        frame(25, 200, 40);
+        check(native_renderer::captureState(actualHistory, error) &&
+                  native_renderer::detail::decodeHistoryState(actualHistory, bypassed, error) &&
+                  native_renderer::detail::decodeHistoryState(expectedHistory, decoded, error) &&
+                  bypassed.gsBloomPixels == decoded.gsBloomPixels,
+              "positive temporal alpha resumes the preserved GS bloom history");
+    }
     frame(10, 20, 230, false, 96, false);
     check(native_renderer::resetStateFrame(error), error);
     check(native_renderer::restoreState(saved, error), error);

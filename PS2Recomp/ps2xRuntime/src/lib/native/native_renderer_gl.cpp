@@ -505,7 +505,7 @@ void main()
         oColor = vec4(texture(uSrc, vec2(uv.x, 1.0 - uv.y)).rgb * uB.rgb * uB.a, 1.0);
     }
 #ifndef GL_ES
-    else if (uMode == 19) // Average bilinear samples across each DoF pixel's footprint.
+    else if (uMode == 19) // Average bilinear samples across each reduced pixel's footprint.
     {
         int taps = int(uA.z);
         vec2 stepUV = uA.xy / float(taps);
@@ -3593,7 +3593,22 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         {
             pass(backdropTarget, true);
             if (fogOn)
-                copy(backdropTarget, backgroundSmall); // bgEnd: reduced to 256 x 256
+            {
+                // bgEnd keeps a 256 x 256 copy. A single bilinear sample can
+                // miss thin scenery when the rendered footprint exceeds two pixels.
+#if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
+                const uint32_t w = backgroundSmall.width, h = backgroundSmall.height;
+                if (backdropTarget.width > 2u * w || backdropTarget.height > 2u * h)
+                {
+                    const bool wideFootprint = backdropTarget.width > 4u * w || backdropTarget.height > 4u * h;
+                    const float offsets[4] = {1.0f / w, 1.0f / h, wideFootprint ? 4.0f : 2.0f, 0.0f};
+                    bindTexture(0, backdropTarget.texture);
+                    quad(backgroundSmall, 19, QuadBlend::None, offsets);
+                }
+                else
+#endif
+                    copy(backdropTarget, backgroundSmall);
+            }
         }
 #if defined(PS2X_NATIVE_VITA)
         const bool bloomOn = false; // the Mac's reads depth; the Vita's is vitaBloom
@@ -3618,15 +3633,20 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 quad(gsBloom[1], 0, QuadBlend::None);
                 bindTexture(0, gsBloom[1].texture);
                 quad(gsBloom[2], 0, QuadBlend::None);
-                const float alpha[4] = {gsBloomHistory ? bloom.temporal : 0.0f, 0, 0, 0};
                 bindTexture(0, gsBloom[2].texture);
-                bindTexture(1, gsBloom[4].texture);
-                quad(gsBloom[3], 17, QuadBlend::None, alpha);
-                const auto r64 = native_renderer::detail::gsBloomBlurParameters(64.0f, bloom.temporal);
-                const auto r128 = native_renderer::detail::gsBloomBlurParameters(128.0f, bloom.temporal);
-                bindTexture(0, gsBloom[3].texture);
-                quad(gsBloom[4], 16, QuadBlend::None, r64.data());
-                gsBloomHistory = true;
+                const bool temporal = bloom.temporal > 0.0f;
+                if (temporal)
+                {
+                    const float alpha[4] = {gsBloomHistory ? bloom.temporal : 0.0f, 0, 0, 0};
+                    bindTexture(1, gsBloom[4].texture);
+                    quad(gsBloom[3], 17, QuadBlend::None, alpha);
+                    const auto r64 = native_renderer::detail::gsBloomBlurParameters(64.0f, bloom.temporal);
+                    bindTexture(0, gsBloom[3].texture);
+                    quad(gsBloom[4], 16, QuadBlend::None, r64.data());
+                    gsBloomHistory = true;
+                }
+                // The newly reduced GS mask has alpha 0x80 before its temporal blend.
+                const auto r128 = native_renderer::detail::gsBloomBlurParameters(128.0f, temporal ? bloom.temporal : 1.0f);
                 quad(gsBloom[5], 16, QuadBlend::None, r128.data());
                 bindTexture(0, gsBloom[5].texture);
                 quad(gsBloom[6], 0, QuadBlend::None);

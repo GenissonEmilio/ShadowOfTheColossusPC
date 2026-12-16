@@ -35,6 +35,7 @@ namespace {
         draw.screen = true;
         draw.blend = native_renderer::Blend::Opaque;
         native_renderer::beginFrame();
+        native_renderer::setFog({});
         native_renderer::draw(7, matrix, draw);
         draw.order = 25;
         draw.blend = native_renderer::Blend::Normal;
@@ -184,6 +185,33 @@ namespace {
         cloud.framebufferOnlyAlphaFail = false;
         check(render(true, 0, true, &cloud) == sharp,
               "layer 1 still discards transparent cutouts");
+
+        constexpr uint32_t wide = 1024, pillarX = 128;
+        const float pillarLeft = -1.0f + 2.0f * pillarX / wide;
+        std::vector<Vertex> pillar;
+        appendQuad(pillar, pillarLeft, pillarLeft + 2.0f / wide, red, 128);
+        native_renderer::uploadMesh(9, pillar.data(), static_cast<uint32_t>(pillar.size()));
+        native_renderer::beginFrame();
+        native_renderer::Fog fog;
+        fog.enabled = true;
+        fog.start = 2.0f;
+        fog.width = 1.0f;
+        fog.steps = 2;
+        native_renderer::setFog(fog);
+        native_renderer::DrawState background;
+        background.order = 1;
+        background.background = true;
+        background.blend = native_renderer::Blend::Opaque;
+        native_renderer::draw(9, backgroundMatrix, background);
+        native_renderer::endFrame(wide, side);
+        std::vector<uint8_t> pixels;
+        uint32_t width = 0, height = 0;
+        check(native_renderer::latestFrame(pixels, width, height) && width == wide && height == side,
+              "wide fog backdrop frame readback");
+        // The one-pixel pillar sits outside the two source pixels read by the old center sample.
+        const auto redAt = [&](uint32_t x) { return pixels[(side / 2u * wide + x) * 4u]; };
+        check(redAt(pillarX + 1u) >= 50 && redAt(pillarX + 1u) <= 65 && redAt(pillarX - 8u) == 0,
+              "the reduced wide fog backdrop retains thin pillar coverage");
     }
 }
 int main() {

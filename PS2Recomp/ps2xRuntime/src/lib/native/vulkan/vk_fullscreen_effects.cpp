@@ -460,11 +460,16 @@ namespace native_renderer::vulkan
         {
             render(1, view(0));
             render(2, view(1));
-            render(3, view(2), mode(Mode::GsBloomHistory, {previous ? bloom.temporal : 0.0f, 0, 0, 0}), VK_NULL_HANDLE, previous);
-            render(4, view(3), mode(Mode::GsBloomBlur, detail::gsBloomBlurParameters(64.0f, bloom.temporal)));
-            render(5, view(3), mode(Mode::GsBloomBlur, detail::gsBloomBlurParameters(128.0f, bloom.temporal)));
+            const bool temporal = bloom.temporal > 0.0f;
+            if (temporal)
+            {
+                render(3, view(2), mode(Mode::GsBloomHistory, {previous ? bloom.temporal : 0.0f, 0, 0, 0}), VK_NULL_HANDLE, previous);
+                render(4, view(3), mode(Mode::GsBloomBlur, detail::gsBloomBlurParameters(64.0f, bloom.temporal)));
+                history = m_scratch[4].get();
+            }
+            // The newly reduced GS mask has alpha 0x80 before its temporal blend.
+            render(5, view(temporal ? 3 : 2), mode(Mode::GsBloomBlur, detail::gsBloomBlurParameters(128.0f, temporal ? bloom.temporal : 1.0f)));
             render(6, view(5));
-            history = m_scratch[4].get();
             output = 6;
             composite = mode(Mode::GsBloomComposite, {scene.extent.width / 512.0f, scene.extent.height / 448.0f, 0, 0});
         }
