@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -23,6 +24,29 @@ GRAPHICS_PROFILES = (
 LEGACY_PROFILES = (("2", "Alto (legado)"), ("3", "Ultra (legado)"))
 QUALITY_KEYS = {
     "quality_preset", "render_scale", "msaa", "fxaa", "texture_filter", "model_detail", "water_detail", "effect_detail",
+}
+# Match the desktop presets in native_renderer.cpp. Individual F1 quality
+# changes store the effective values together with the Custom preset ID.
+QUALITY_VALUES = ("render_scale", "msaa", "texture_filter", "model_detail", "water_detail", "fxaa")
+DESKTOP_PRESETS = {
+    "0": (0.5, 0, 1, 0, 0, 0),
+    "1": (1, 0, 2, 0, 0, 0),
+    "2": (3, 0, 2, 0, 0, 0),
+    "3": (4, 2, 6, 2, 0, 0),
+    "5": (1.5, 0, 4, 0, 0, 1),
+    "6": (2.5, 0, 5, 1, 1, 1),
+    "7": (4, 0, 6, 2, 2, 1),
+}
+GAME_SETTINGS = {
+    "vsync": (1, 0, 1), "exact_alpha": (1, 0, 1),
+    "frame_generation": (0, 0, 1), "cap30": (0, 0, 1), "volume": (10, 0, 10),
+    "render_scale": (1, 0.5, 4), "msaa": (0, 0, 3), "texture_filter": (2, 0, 6),
+    "model_detail": (0, 0, 2), "water_detail": (0, 0, 2), "fxaa": (0, 0, 1),
+    "bloom": (1, 0, 1), "bloom_strength": (1, 0, 2), "bloom_rounds": (1, 1, 6),
+    "bloom_spread": (1, 0, 4), "vertex_fog": (1, 0, 1), "fog_amount": (0.55, 0, 2),
+    "zfog": (1, 0, 1), "glow": (1, 0, 1), "dof": (1, 0, 1), "shadows": (1, 0, 1),
+    "particles": (1, 0, 1), "screen_blur": (1, 0, 1), "feedback": (1, 0, 1),
+    "reflections": (1, 0, 1), "refraction": (1, 0, 1),
 }
 # Matches the Automatic, Portuguese and English values used by the F1 menu.
 MENU_LANGUAGES = {"0": "Automático", "1": "Português", "2": "English"}
@@ -115,6 +139,36 @@ class Graphics:
         if profile in dict(GRAPHICS_PROFILES + LEGACY_PROFILES):
             # The runtime applies the selected preset, then does individual overrides.
             self._save_settings({"quality_preset": profile}, QUALITY_KEYS)
+
+    def game_settings(self):
+        stored = self.settings()
+        preset = DESKTOP_PRESETS.get(stored.get("quality_preset"), DESKTOP_PRESETS["1"])
+        quality_defaults = dict(zip(QUALITY_VALUES, preset))
+        result = {}
+        for key, (default, lower, upper) in GAME_SETTINGS.items():
+            value = stored.get(key, quality_defaults.get(key, default))
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                value = float("nan")
+            if math.isfinite(value):
+                result[key] = max(lower, min(upper, value))
+            else:
+                result[key] = quality_defaults.get(key, default)
+        return result
+
+    def save_game_setting(self, key, value):
+        _, lower, upper = GAME_SETTINGS[key]
+        if not math.isfinite(value) or not lower <= value <= upper:
+            raise ValueError(f"Invalid game setting {key}: {value}")
+        if key in QUALITY_VALUES:
+            current = self.game_settings()
+            quality = {name: current[name] for name in QUALITY_VALUES}
+            quality[key] = value
+            self._save_settings({"quality_preset": "4", **{name: f"{val:g}" for name, val in quality.items()}},
+                                ("quality_preset", *QUALITY_VALUES))
+        else:
+            self._save_settings({key: f"{value:g}"}, (key,))
 
     def save_display(self, fullscreen, mode, *, window=None, fsr=None):
         values = {"fullscreen": int(bool(fullscreen)), "screen": max(0, min(SCREEN_MODE_COUNT - 1, int(mode)))}

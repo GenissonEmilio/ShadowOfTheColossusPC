@@ -86,6 +86,32 @@ class GraphicsTests(unittest.TestCase):
         self.graphics.save_display(True, 1)
         self.assertEqual(self.graphics.quality_profile(), "6")
 
+    def test_individual_quality_override_starts_from_the_selected_preset(self):
+        self.graphics.save_quality_profile("6")
+        self.graphics.save_game_setting("volume", 7)
+        self.graphics.save_game_setting("render_scale", 2.25)
+        self.assertEqual(self.graphics.quality_profile(), "4")
+        current = self.graphics.game_settings()
+        self.assertEqual((current["render_scale"], current["fxaa"], current["texture_filter"],
+                          current["model_detail"], current["water_detail"], current["volume"]),
+                         (2.25, 1, 5, 1, 1, 7))
+        self.graphics.save_quality_profile("0")
+        self.assertEqual(self.graphics.game_settings()["render_scale"], 0.5)
+        self.assertEqual(self.graphics.game_settings()["volume"], 7)
+
+    def test_f1_settings_are_read_without_disturbing_unrelated_fields(self):
+        self.graphics.config.parent.mkdir(parents=True)
+        self.graphics.config.write_text("cap30=1\nvolume=3\nfog_amount=0.65\nvsync=nan\ndbg_frame_log=1\n")
+        current = self.graphics.game_settings()
+        self.assertEqual((current["cap30"], current["volume"], current["fog_amount"], current["vsync"]),
+                         (1, 3, 0.65, 1))
+        self.graphics.save_game_setting("frame_generation", 1)
+        self.assertEqual(self.graphics.settings()["dbg_frame_log"], "1")
+        before = self.graphics.config.read_bytes()
+        with self.assertRaises(ValueError):
+            self.graphics.save_game_setting("volume", 11)
+        self.assertEqual(self.graphics.config.read_bytes(), before)
+
     def test_invalid_shader_preserves_current_selection(self):
         self.library.directory.mkdir()
         self.graphics.shader_config.write_text('{"file":"previous.frag"}')

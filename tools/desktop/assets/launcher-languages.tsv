@@ -420,3 +420,51 @@ Modo de varredura do jogo	Game scan mode	Modo de escaneo del juego	ゲームの�
 Padrão do jogo	Game default	Predeterminado del juego	ゲームの既定値
 Entrelaçado	Interlaced	Entrelazado	インターレース
 Progressivo	Progressive	Progresivo	プログレッシブ
+Notas da versão	Release notes	Notas de la versión	リリースノート
+Notas da versão {version}	Release notes for {version}	Notas de la versión {version}	バージョン {version} のリリースノート
+Abrir no GitHub	Open on GitHub	Abrir en GitHub	GitHub で開く
+Carregando notas da versão…	Loading release notes…	Cargando notas de la versión…	リリースノートを読み込み中…
+Não foi possível carregar as notas. Você pode abrir a versão no GitHub.	Could not load the release notes. You can open the release on GitHub.	No se pudieron cargar las notas. Puedes abrir la versión en GitHub.	リリースノートを読み込めませんでした。GitHub でリリースを確認できます。
+Esta versão não tem notas publicadas.	No notes were published for this release.	No se han publicado notas para esta versión.	このバージョンのリリースノートはありません。
+Sincronização vertical (VSync)	Vertical sync (VSync)	Sincronización vertical (VSync)	垂直同期（VSync）
+Limitar a 30 fps	Cap at 30 FPS	Limitar a 30 FPS	30 FPS に制限
+Geração de quadros (2×)	Frame generation (2×)	Generación de fotogramas (2×)	フレーム生成（2×）
+Qualidade individual	Individual quality settings	Ajustes individuales de calidad	個別の画質設定
+Filtro de texturas	Texture filtering	Filtrado de texturas	テクスチャフィルタリング
+Mais próximo	Nearest neighbor	Vecino más próximo	最近傍
+Bilinear	Bilinear	Bilineal	バイリニア
+Trilinear	Trilinear	Trilineal	トリリニア
+Anisotrópico 2×	Anisotropic 2×	Anisotrópico 2×	異方性 2×
+Anisotrópico 4×	Anisotropic 4×	Anisotrópico 4×	異方性 4×
+Anisotrópico 8×	Anisotropic 8×	Anisotrópico 8×	異方性 8×
+Anisotrópico 16×	Anisotropic 16×	Anisotrópico 16×	異方性 16×
+Detalhe dos modelos	Model detail	Detalle de los modelos	モデルの詳細度
+Escolha do jogo	Game default	Opción del juego	ゲームの既定値
+Mais detalhado	More detailed	Más detallado	より詳細
+Máximo	Maximum	Máximo	最大
+Detalhe da água	Water detail	Detalle del agua	水面の詳細度
+Resolução interna (×)	Internal resolution (×)	Resolución interna (×)	内部解像度（×）
+Suavização de bordas (FXAA)	Anti-aliasing (FXAA)	Suavizado de bordes (FXAA)	アンチエイリアス（FXAA）
+Efeitos do renderizador	Rendering effects	Efectos de renderizado	描画エフェクト
+Transparências precisas	Exact transparency	Transparencia precisa	正確な透過処理
+Bloom	Bloom	Bloom	ブルーム
+Névoa por distância	Distance fog	Niebla por distancia	距離フォグ
+Névoa de profundidade	Depth fog	Niebla de profundidad	深度フォグ
+Brilho das cenas	Scene glow	Resplandor de las escenas	シーンの発光
+Profundidade de campo	Depth of field	Profundidad de campo	被写界深度
+Sombras	Shadows	Sombras	影
+Partículas	Particles	Partículas	パーティクル
+Borrão de tela	Screen blur	Desenfoque de pantalla	画面ブラー
+Rastro de movimento	Motion trail	Estela de movimiento	残像
+Reflexos	Reflections	Reflejos	反射
+Refração da água	Water refraction	Refracción del agua	水面の屈折
+Quantidade de névoa	Fog amount	Cantidad de niebla	フォグの量
+Força do bloom	Bloom strength	Intensidad del bloom	ブルームの強さ
+Rodadas de bloom	Bloom blur passes	Pasadas de desenfoque del bloom	ブルームのぼかし回数
+Espalhamento do bloom	Bloom spread	Dispersión del bloom	ブルームの広がり
+Requer renderizador nativo	Requires the native renderer	Requiere el renderizador nativo	ネイティブレンダラーが必要です
+A qualidade individual usa as mesmas configurações do menu F1.	Individual quality settings are shared with the F1 menu.	Los ajustes de calidad individuales se comparten con el menú F1.	個別の画質設定は F1 メニューと共通です。
+O FXAA também funciona com o renderizador GS.	FXAA also works with the GS renderer.	FXAA también funciona con el renderizador GS.	FXAA は GS レンダラーでも使えます。
+Volume do jogo	Game volume	Volumen del juego	ゲーム音量
+Iniciar jogo	Play	Jugar	プレイ
+Personalizado	Custom	Personalizado	カスタム

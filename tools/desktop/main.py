@@ -21,11 +21,12 @@ import argparse
 import ctypes
 import json
 import os
+import re
 import subprocess
 import threading
 
 from model import Library, SAVE_STATES_AVAILABLE, VERSION, assets_directory, atomic_json, data_directory, program_directory
-from graphics import (GRAPHICS_PROFILES, LEGACY_PROFILES, MENU_LANGUAGES, VULKAN_FALLBACK,
+from graphics import (GAME_SETTINGS, GRAPHICS_PROFILES, LEGACY_PROFILES, MENU_LANGUAGES, VULKAN_FALLBACK,
                       WINDOW_RESOLUTIONS, GameGraphics, Graphics)
 from gamepad import Gamepad
 from language import (GRAPHICS_APIS, LANGUAGES, PAL_RENDERERS, PREFERENCES, PROMPTS, SCAN_MODES,
@@ -34,7 +35,8 @@ from launcher_audio import LauncherAudio
 from pipeline import CompilationError, PreparationProgress
 from texture_mods import TextureMods
 from texture_pack_import import MissingTextureDumps, report_text
-from updates import REPOSITORY, RateLimitedError, check_for_update, confirm_startup, restart_with_update, stage_update
+from updates import (REPOSITORY, RateLimitedError, check_for_update, confirm_startup,
+                     fetch_release_notes, restart_with_update, stage_update)
 
 if sys.platform.startswith("linux"):
     if getattr(sys, "frozen", False):
@@ -79,9 +81,9 @@ def style(widget, *names):
 
 PAGES = (
     ("home", "Início", "⌂"), ("graphics", "Gráficos", "▥"), ("textures", "Texturas", "▧"),
-    ("controls", "Controles", "⌘"), ("achievements", "Conquistas", "✦"),
-    ("settings", "Configurações", "⚙"),
-    ("about", "Sobre o port", "i"),
+    ("controls", "Controles", "⌘"), ("achievements", "Conquistas", "achievements.jpg"),
+    ("settings", "Configurações", "settings.jpg"),
+    ("about", "Sobre o port", "about.jpg"),
 )
 SETTINGS_PAGES = ("settings", "graphics", "textures", "controls")
 
@@ -149,6 +151,7 @@ class Launcher:
         self.last_input_style = "keyboard"
         activate(self.preferences["language"])
         self.graphics = Graphics(self.library)
+        self.game_option_widgets = {}
         self.texture_mods = TextureMods(self.library)
         self.texture_importing = False
         self.feedback = LauncherAudio(self.library.program, enabled=self.preferences["ui_sounds"])
@@ -756,7 +759,7 @@ class Launcher:
             if 0 <= index < len(focus.get_model()):
                 focus.set_active(index)
                 self.feedback.play("focus")
-        elif isinstance(focus, Gtk.Range) and action in ("left", "right"):
+        elif isinstance(focus, (Gtk.Range, Gtk.SpinButton)) and action in ("left", "right"):
             previous = focus.get_value()
             step = focus.get_adjustment().get_step_increment() * (1 if action == "right" else -1)
             focus.set_value(previous + step)
@@ -849,19 +852,18 @@ class Launcher:
 
     def build_rail(self):
         rail = self.navigation_rail = box(spacing=4, classes=("navigation-rail",))
-        self.play_button = style(FocusButton(label=tr("▶   Iniciar jogo")), "nav", "primary-action")
-        self.play_button.get_child().set_xalign(0)
-        self.play_button.connect("clicked", self.play)
+        self.play_button = self.icon_button("Iniciar jogo", "▶", self.play, "nav", "primary-action")
+        self.play_caption = self.play_button.get_child().get_children()[-1]
         rail.pack_start(self.play_button, False, False, 0)
         self.nav = {}
         for key, title, icon in PAGES:
             button = self.rail_action(title, icon, lambda item, name=key: self.open_rail_page(item, name))
             rail.pack_start(button, False, False, 0)
             self.nav[key] = button
-        self.check_button = self.rail_action("Verificar agora", "↻", self.check_updates)
-        rail.pack_start(self.check_button, False, False, 0)
+        self.more_button = self.rail_action("Mais opções", "›", lambda *_: self.set_more_options_open(True))
+        rail.pack_start(self.more_button, False, False, 0)
         rail.pack_start(self.repository_button("nav"), False, False, 0)
-        self.exit_button = self.rail_action("Sair", "↪", self.close)
+        self.exit_button = self.rail_action("Sair", "exit.jpg", self.close)
         rail.pack_start(self.exit_button, False, False, 0)
         self.compile_button = style(FocusButton(label=tr("Compilar / atualizar")), "secondary")
         self.compile_button.set_tooltip_text(tr("Prepara a compilação em segundo plano. Inicie o jogo quando quiser."))
@@ -869,17 +871,27 @@ class Launcher:
 
         scroll = style(Gtk.ScrolledWindow(), "rail-scroll")
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_overlay_scrolling(False)
         scroll.set_propagate_natural_width(True)
         scroll.set_shadow_type(Gtk.ShadowType.NONE)
         scroll.add(rail)
         return scroll
 
     def rail_action(self, title, icon, callback):
-        button = style(FocusButton(), "nav")
+        return self.icon_button(title, icon, callback, "nav")
+
+    def icon_button(self, title, icon, callback, *appearance):
+        button = style(FocusButton(), *appearance)
         row = box(Gtk.Orientation.HORIZONTAL, 12)
-        symbol = label(icon, "rail-icon")
-        symbol.set_width_chars(2)
-        symbol.set_xalign(.5)
+        if icon.endswith(".jpg"):
+            pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                str(assets_directory() / "menu" / icon), 32, 32, True)
+            symbol = Gtk.Image.new_from_pixbuf(pixbuf)
+        else:
+            symbol = label(icon, "rail-icon")
+            symbol.set_width_chars(2)
+            symbol.set_size_request(32, -1)
+            symbol.set_xalign(.5)
         row.pack_start(symbol, False, False, 0)
         row.pack_start(label(tr(title), "rail-label"), True, True, 0)
         button.add(row)
@@ -889,10 +901,12 @@ class Launcher:
 
     def repository_button(self, appearance):
         button = style(FocusButton(), appearance)
-        row = box(Gtk.Orientation.HORIZONTAL, 4 if appearance == "nav" else 10)
+        row = box(Gtk.Orientation.HORIZONTAL, 12)
         pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(
             str(assets_directory() / "github-colossus.png"), 28, 28, True)
-        row.pack_start(Gtk.Image.new_from_pixbuf(pixbuf), False, False, 0)
+        icon = Gtk.Image.new_from_pixbuf(pixbuf)
+        icon.set_size_request(32, -1)
+        row.pack_start(icon, False, False, 0)
         row.pack_start(label("GitHub", "rail-label"), True, True, 0)
         button.add(row)
         button.get_accessible().set_name(tr("Repositório no GitHub"))
@@ -946,11 +960,6 @@ class Launcher:
         strip.pack_start(self.drop, True, True, 0)
         strip.pack_start(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), False, False, 0)
         strip.pack_start(self.updates_panel(), True, True, 0)
-        strip.pack_start(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), False, False, 0)
-        self.more_button = style(FocusButton(label=tr("Mais opções") + "  ›"), "secondary", "strip-action")
-        self.more_button.set_valign(Gtk.Align.CENTER)
-        self.more_button.connect("clicked", lambda *_: self.set_more_options_open(True))
-        strip.pack_start(self.more_button, False, False, 0)
         return strip
 
     def build_footer(self):
@@ -1193,11 +1202,15 @@ class Launcher:
         self.show_fps = Gtk.CheckButton(label=tr("Mostrar FPS"))
         self.show_fps.connect("toggled", self.save_fps)
         panel.pack_start(self.show_fps, False, False, 0)
+        for key, title in (("vsync", "Sincronização vertical (VSync)"),
+                           ("cap30", "Limitar a 30 fps"),
+                           ("frame_generation", "Geração de quadros (2×)")):
+            panel.pack_start(self.game_option(key, title), False, False, 0)
         panel.pack_start(label(tr("Perfil gráfico"), "muted"), False, False, 0)
         self.quality_profile = style(Gtk.ComboBoxText(), "graphics-select")
         for profile_id, name in GRAPHICS_PROFILES + LEGACY_PROFILES:
             self.quality_profile.append(profile_id, tr(name))
-        self.quality_profile.append("4", tr("Personalizado (F1)"))
+        self.quality_profile.append("4", tr("Personalizado"))
         self.quality_profile.connect("changed", self.save_quality_profile)
         panel.pack_start(self.quality_profile, False, False, 0)
         self.quality_help = label("", "muted", wrap=True)
@@ -1207,9 +1220,10 @@ class Launcher:
         self.fsr.connect("toggled", self.save_graphics)
         self.fullscreen.connect("changed", self.save_graphics)
         self.aspect.connect("changed", self.save_graphics)
-        self.refresh_graphics()
         panel.pack_start(label(tr("F11 alterna entre janela e tela cheia. Tela larga adapta a câmera à proporção da tela e preserva a forma da interface."),"muted",wrap=True),False,False,0)
         page.pack_start(panel,False,False,0)
+        page.pack_start(self.advanced_game_graphics(), False, False, 0)
+        self.refresh_graphics()
         panel = box(spacing=15,classes=("panel","graphics-panel"))
         panel.pack_start(label(tr("Shaders e filtros"), "panel-title"),False,False,0)
         panel.pack_start(label(tr("Importe um fragment shader GLSL 330 (.frag, .fs ou .glsl).\nO filtro atua sobre a imagem final."),"muted",wrap=True),False,False,0)
@@ -1234,6 +1248,76 @@ class Launcher:
         page.pack_start(panel,False,False,0)
         page.pack_start(label(tr("Shaders são copiados para a biblioteca e validados no seu driver.\nDepois da importação, você pode mover o arquivo original."),"muted",wrap=True),False,False,0)
         return page
+
+    def game_option(self, key, title, *, choices=None, step=None):
+        title = tr(title)
+        if choices is None and step is None:
+            widget = Gtk.CheckButton(label=title)
+            widget.connect("toggled", lambda control: self.save_game_option(key, int(control.get_active())))
+            row = widget
+        else:
+            row = box(spacing=5)
+            row.pack_start(label(title, "muted"), False, False, 0)
+            if choices is not None:
+                widget = style(Gtk.ComboBoxText(), "graphics-select")
+                for choice in choices:
+                    widget.append_text(tr(choice))
+                widget.connect("changed", lambda control: self.save_game_option(key, control.get_active()))
+            else:
+                _, lower, upper = GAME_SETTINGS[key]
+                widget = Gtk.SpinButton.new_with_range(lower, upper, step)
+                widget.set_digits(0 if step == 1 else 2)
+                widget.connect("value-changed", lambda control: self.save_game_option(key, control.get_value()))
+            row.pack_start(widget, False, False, 0)
+        widget.get_accessible().set_name(title)
+        self.game_option_widgets[key] = widget
+        return row
+
+    def advanced_game_graphics(self):
+        panel = box(spacing=10, classes=("panel", "graphics-panel"))
+        panel.pack_start(label(tr("Qualidade individual"), "panel-title"), False, False, 0)
+        for key, title, choices in (
+            ("texture_filter", "Filtro de texturas", ("Mais próximo", "Bilinear", "Trilinear",
+                                                      "Anisotrópico 2×", "Anisotrópico 4×",
+                                                      "Anisotrópico 8×", "Anisotrópico 16×")),
+            ("model_detail", "Detalhe dos modelos", ("Escolha do jogo", "Mais detalhado", "Máximo")),
+            ("water_detail", "Detalhe da água", ("Original", "512 px", "1024 px")),
+        ):
+            panel.pack_start(self.game_option(key, title, choices=choices), False, False, 0)
+        panel.pack_start(self.game_option("render_scale", "Resolução interna (×)", step=0.5), False, False, 0)
+        panel.pack_start(self.game_option("fxaa", "Suavização de bordas (FXAA)"), False, False, 0)
+        panel.pack_start(label(tr("Efeitos do renderizador"), "panel-title"), False, False, 0)
+        for key, title in (
+            ("exact_alpha", "Transparências precisas"), ("bloom", "Bloom"),
+            ("vertex_fog", "Névoa por distância"), ("zfog", "Névoa de profundidade"),
+            ("glow", "Brilho das cenas"), ("dof", "Profundidade de campo"),
+            ("shadows", "Sombras"), ("particles", "Partículas"),
+            ("screen_blur", "Borrão de tela"), ("feedback", "Rastro de movimento"),
+            ("reflections", "Reflexos"), ("refraction", "Refração da água"),
+        ):
+            panel.pack_start(self.game_option(key, title), False, False, 0)
+        for key, title, step in (
+            ("fog_amount", "Quantidade de névoa", 0.05), ("bloom_strength", "Força do bloom", 0.02),
+            ("bloom_rounds", "Rodadas de bloom", 1), ("bloom_spread", "Espalhamento do bloom", 0.1),
+        ):
+            panel.pack_start(self.game_option(key, title, step=step), False, False, 0)
+        return panel
+
+    def sync_game_option(self, key, value):
+        widget = self.game_option_widgets[key]
+        if isinstance(widget, Gtk.SpinButton):
+            widget.set_value(value)
+        else:
+            widget.set_active(int(value))
+
+    def save_game_option(self, key, value):
+        if self.busy or self.process or self.controller_process or getattr(self, "syncing_display", False):
+            return
+        try:
+            self.graphics.save_game_setting(key, value)
+        except (OSError, ValueError) as exc:
+            self.error(tr("Não foi possível salvar as configurações"), str(exc))
+        self.refresh_graphics()
 
     def save_graphics(self,*_):
         if self.busy or self.process or getattr(self, "syncing_display", False):
@@ -1292,17 +1376,24 @@ class Launcher:
             self.window_resolution.set_active(window)
             self.fsr.set_active(fsr)
             self.show_fps.set_active(self.graphics.fps_enabled())
+            native = not pal or selected_preferences["pal_renderer"] == "native" or (
+                selected_preferences["pal_renderer"] == "auto" and sys.platform.startswith("linux"))
+            values = self.graphics.game_settings()
+            for key, widget in self.game_option_widgets.items():
+                self.sync_game_option(key, values[key])
+                available_without_native = key in ("vsync", "cap30", "fxaa", "volume", "exact_alpha")
+                widget.set_sensitive(native or available_without_native)
+                widget.set_tooltip_text(None if native or available_without_native else tr("Requer renderizador nativo"))
             self.quality_profile.set_active_id(self.graphics.quality_profile())
-            self.quality_profile.set_sensitive(not pal)
+            self.quality_profile.set_sensitive(native)
             self.quality_help.set_text(tr(
-                "O perfil gráfico requer o renderizador nativo. Na edição PAL, o FXAA pode ser ajustado em F1 → Qualidade."
-                if pal else
-                "Equilibrado suaviza bordas. Aprimorado e Ultra aumentam a resolução e o detalhe da água. Ajuste cada opção no jogo em F1 → Qualidade."))
+                "A qualidade individual usa as mesmas configurações do menu F1."
+                if native else "O FXAA também funciona com o renderizador GS."))
         finally:
             self.syncing_display = False
 
     def save_quality_profile(self, combo):
-        if self.busy or self.process or getattr(self, "syncing_display", False) or self.library.is_pal:
+        if self.busy or self.process or getattr(self, "syncing_display", False):
             return
         profile = combo.get_active_id()
         if profile == "4":
@@ -1316,6 +1407,7 @@ class Launcher:
             self.graphics.save_quality_profile(profile)
         except OSError as exc:
             self.error(tr("Não foi possível salvar a imagem"), str(exc))
+        self.refresh_graphics()
 
     def refresh_shader(self):
         shader = self.graphics.selected()
@@ -1529,6 +1621,14 @@ class Launcher:
         self.sound_choice = style(Gtk.CheckButton(label=tr("Sons da interface")), "sound-option")
         self.sound_choice.set_active(self.preferences["ui_sounds"])
         preferences_panel.pack_start(self.sound_choice, False, False, 0)
+        preferences_panel.pack_start(self.game_option("volume", "Volume do jogo",
+                                                      choices=tuple(f"{i * 10}%" for i in range(11))),
+                                     False, False, 0)
+        self.syncing_display = True
+        try:
+            self.sync_game_option("volume", self.graphics.game_settings()["volume"])
+        finally:
+            self.syncing_display = False
         page.pack_start(preferences_panel, False, False, 0)
         return page
 
@@ -1581,14 +1681,25 @@ class Launcher:
         self.update_status_label.set_max_width_chars(28)
         info.pack_start(self.update_status_label, False, False, 0)
         row.pack_start(info, True, True, 0)
+        self.check_button = self.icon_button("Verificar agora", "check-updates.jpg", self.check_updates,
+                                             "secondary", "strip-action")
+        self.check_button.set_valign(Gtk.Align.CENTER)
+        row.pack_start(self.check_button, False, False, 0)
+        panel.pack_start(row, False, False, 0)
+
+        actions = box(Gtk.Orientation.HORIZONTAL, spacing=8)
         self.update_progress = Gtk.ProgressBar()
         self.update_progress.set_no_show_all(True)
         self.update_button = style(FocusButton(label=tr("Atualizar")), "play", "strip-action")
         self.update_button.set_valign(Gtk.Align.CENTER)
         self.update_button.set_no_show_all(True)
         self.update_button.connect("clicked", self.install_update)
-        row.pack_end(self.update_button, False, False, 0)
-        panel.pack_start(row, False, False, 0)
+        self.notes_button = style(FocusButton(label=tr("Notas da versão")), "secondary", "strip-action")
+        self.notes_button.set_no_show_all(True)
+        self.notes_button.connect("clicked", self.show_release_notes)
+        actions.pack_end(self.update_button, False, False, 0)
+        actions.pack_end(self.notes_button, False, False, 0)
+        panel.pack_start(actions, False, False, 0)
         panel.pack_start(self.update_progress, False, False, 0)
         return panel
 
@@ -1660,11 +1771,67 @@ class Launcher:
             action = "Baixar AppImage {version}" if self.library.appimage else "Atualizar para {version}"
             self.update_button.set_label(tr(action).format(version=result.version))
             self.update_button.show()
+            self.notes_button.show()
         else:
             self.update_status_label.set_text(tr("O launcher já está atualizado."))
             self.update_status_label.get_style_context().add_class("ready")
             self.update_button.hide()
+            self.notes_button.hide()
         return False
+
+    def show_release_notes(self, *_):
+        update = self.update
+        if update is None:
+            return
+        dialog = Gtk.Dialog(title=tr("Notas da versão {version}").format(version=update.version),
+                            transient_for=self.window, modal=True, destroy_with_parent=True)
+        dialog.set_default_size(670, 445)
+        dialog.add_button(tr("Abrir no GitHub"), Gtk.ResponseType.APPLY)
+        close = dialog.add_button(tr("Fechar"), Gtk.ResponseType.CLOSE)
+        self.connect_dialog_feedback(dialog)
+        view = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
+                            left_margin=16, right_margin=16, top_margin=12, bottom_margin=12,
+                            pixels_below_lines=3)
+        buffer = view.get_buffer()
+        buffer.set_text(tr("Carregando notas da versão…"))
+        heading = buffer.create_tag("heading", weight=Pango.Weight.BOLD, scale=1.18)
+        scroll = Gtk.ScrolledWindow()
+        scroll.add(view)
+        dialog.get_content_area().pack_start(scroll, True, True, 0)
+        closed = threading.Event()
+        dialog.connect("destroy", lambda *_: closed.set())
+
+        def show_notes(notes):
+            if closed.is_set():
+                return False
+            buffer.set_text("")
+            for line in notes.splitlines(keepends=True):
+                # Keep remote text untrusted. The full Markdown, media and
+                # links remain available through the official release button.
+                line = re.sub(r"\[([^\]\n]+)\]\(https://[^)\n]+\)", r"\1", line).replace("**", "")
+                if title := re.match(r"^#{1,6}\s+(.*)", line):
+                    buffer.insert_with_tags(buffer.get_end_iter(), title[1] + "\n", heading)
+                else:
+                    buffer.insert(buffer.get_end_iter(), "• " + line[2:] if line.startswith("- ") else line)
+            return False
+
+        def worker():
+            try:
+                notes = fetch_release_notes(update)
+            except Exception:
+                notes = tr("Não foi possível carregar as notas. Você pode abrir a versão no GitHub.")
+            GLib.idle_add(show_notes, notes or tr("Esta versão não tem notas publicadas."))
+
+        def respond(_dialog, response):
+            if response == Gtk.ResponseType.APPLY:
+                self.open_browser(update.release_url)
+            else:
+                dialog.destroy()
+
+        dialog.connect("response", respond)
+        dialog.show_all()
+        close.grab_focus()
+        threading.Thread(target=worker, daemon=True).start()
 
     def install_update(self, *_):
         if self.update is None or self.updating or self.checking:
@@ -1794,7 +1961,6 @@ class Launcher:
         self.refresh_achievements()
         at_home = name == "home"
         self.masthead.set_reveal_child(at_home)
-        self.check_button.set_visible(at_home)
         if changed:
             for scroll in (self.page_scroller, self.navigation_rail.get_ancestor(Gtk.ScrolledWindow)):
                 adjustment = scroll.get_vadjustment()
@@ -2010,7 +2176,9 @@ class Launcher:
             self.display_panel.set_sensitive(True); self.video_panel.set_sensitive(True)
             self.update_status(tr("Não foi possível abrir o jogo."),True); self.error(tr("O jogo não abriu"),error)
         else:
-            self.process=process; self.play_button.set_label(tr("Em jogo…"))
+            self.process = process
+            self.play_caption.set_text(tr("Em jogo…"))
+            self.play_button.get_accessible().set_name(tr("Em jogo…"))
             self.game_graphics = GameGraphics()
             self.feedback.close()
             self.update_status(tr("●  Jogo em execução"))
@@ -2030,7 +2198,9 @@ class Launcher:
             return False
         self.process=None; self.choose_button.set_sensitive(True)
         self.display_panel.set_sensitive(True); self.video_panel.set_sensitive(True)
-        self.play_button.set_label(tr("▶   Iniciar jogo")); self.set_ready()
+        self.play_caption.set_text(tr("Iniciar jogo"))
+        self.play_button.get_accessible().set_name(tr("Iniciar jogo"))
+        self.set_ready()
         self.refresh_achievements()
         if code:
             self.failed=True

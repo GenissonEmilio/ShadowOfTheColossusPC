@@ -325,6 +325,13 @@ assert launcher.menu_page[0] == 'graphics' and launcher.stack.get_visible_child_
 launcher.fullscreen.grab_focus();launcher.fullscreen.set_active(0)
 launcher.gamepad_action(launcher.window,'right');assert launcher.fullscreen.get_active()==1
 launcher.gamepad_action(launcher.window,'left');assert launcher.fullscreen.get_active()==0
+resolution = launcher.game_option_widgets["render_scale"]
+resolution.grab_focus()
+before = resolution.get_value()
+launcher.gamepad_action(launcher.window, "right")
+assert resolution.get_value() == before + resolution.get_adjustment().get_step_increment()
+assert float(launcher.graphics.settings()["render_scale"]) == resolution.get_value()
+launcher.fullscreen.grab_focus()
 page = launcher.menu_page[1]
 scroll_probe = Gtk.Button(label='Off-screen controller test')
 scroll_probe.set_margin_top(950)
@@ -334,7 +341,7 @@ adjustment = launcher.menu_page_scroll.get_vadjustment()
 settle(lambda: adjustment.get_upper() > adjustment.get_page_size() + 500
        and scroll_probe.get_allocated_height() > 1, 'graphics overflow fixture did not settle')
 adjustment.set_value(0)
-for _ in range(30):
+for _ in range(len(list(controller_focus.focusables(page))) + 10):
     if launcher.window.get_focus() == scroll_probe:
         break
     launcher.gamepad_action(launcher.window,'down')

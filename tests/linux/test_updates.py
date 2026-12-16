@@ -164,6 +164,22 @@ class DownloadTests(unittest.TestCase):
 
 
 class UpdateTests(unittest.TestCase):
+    def test_release_notes_use_the_selected_stable_platform_tag(self):
+        current = release("1.0.3", LINUX, draft=False, prerelease=False, body="## Changes\n- Fixed an issue.")
+        current["tag_name"] = "linux-v1.0.3"
+        current["assets"][0]["browser_download_url"] = current["assets"][0]["browser_download_url"].replace(
+            "/v1.0.3/", "/linux-v1.0.3/")
+        selected = updates.select_update([current], "1.0.2", LINUX)
+        with patch("updates.github_metadata", return_value=current) as metadata:
+            self.assertEqual(updates.fetch_release_notes(selected), current["body"])
+        self.assertEqual(metadata.call_args.args[0], updates.RELEASE_BY_TAG + "linux-v1.0.3")
+        self.assertTrue(selected.release_url.endswith("/releases/tag/linux-v1.0.3"))
+        for invalid in (dict(current, tag_name="v1.0.4"), dict(current, draft=True),
+                        dict(current, prerelease=True)):
+            with (patch("updates.github_metadata", return_value=invalid),
+                  self.assertRaises(ValueError)):
+                updates.fetch_release_notes(selected)
+
     def test_appimage_check_selects_its_own_asset(self):
         tarball = release("1.0.2", LINUX, draft=False, prerelease=False)
         image = release("1.0.2", LINUX, appimage=True)
