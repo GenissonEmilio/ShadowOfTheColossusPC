@@ -486,12 +486,15 @@ class PreferencesTests(unittest.TestCase):
             self.assertEqual(defaults["pal_renderer"], "auto")
             self.assertFalse(defaults["infinite_health"])
             self.assertFalse(defaults["infinite_grip"])
+            self.assertEqual(defaults["scan_mode"], "game")
             atomic_json(folder / language.PREFERENCES, {"language": "es", "button_prompts": "xbox",
                                                          "graphics_api": "opengl", "pal_renderer": "native",
+                                                         "scan_mode": "progressive",
                                                          "launcher_fullscreen": True, "ui_sounds": False})
             selected = language.preferences(folder)
         self.assertEqual(selected, {"language": "es", "campaign_languages": {}, "button_prompts": "xbox",
                                         "graphics_api": "opengl", "pal_renderer": "native",
+                                    "scan_mode": "progressive",
                                         "launcher_fullscreen": True, "ui_sounds": False,
                                         "infinite_health": False, "infinite_grip": False})
 

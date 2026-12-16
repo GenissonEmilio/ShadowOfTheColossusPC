@@ -28,6 +28,8 @@ namespace sotc_widescreen { void install(PS2Runtime &runtime); }
 #include "sotc_achievements.h"
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
 #include "sotc_bow_aim.h"
+#include "sotc_progressive_scan.h"
+#include "sotc_option_input.h"
 #endif
 
 namespace
@@ -889,6 +891,8 @@ namespace
         {
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
             sotc_bow_aim::install<sotc_bow_aim::usa>(runtime);
+            sotc_progressive_scan::install<sotc_progressive_scan::usa>(runtime);
+            sotc_option_input::install<sotc_option_input::usa>(runtime);
 #endif
             installSotcNative(runtime);
             sotc_widescreen::install(runtime);

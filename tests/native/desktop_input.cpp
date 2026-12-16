@@ -10,6 +10,7 @@
 #include "../../PS2Recomp/ps2xRuntime/src/lib/ps2_pad.cpp"
 #include "../../game/overrides/sotc_bow_aim.h"
 #include "../../game/overrides/sotc_button_prompts.h"
+#include "../../game/overrides/sotc_option_input.h"
 
 namespace fixture {
     bool keys[512]{}, mouse[8]{}, focused = true, menu = false, cursor = false;
@@ -199,6 +200,93 @@ void testBowAim(uint32_t swordConfiguration)
     check(1, edition.bowConfiguration, edition.returnAddress, false);
 }
 
+template <const sotc_option_input::Edition &edition>
+void testOptionInput()
+{
+    using namespace fixture;
+    using namespace sotc_option_input;
+    constexpr uint32_t menuObject = 0x100, layer = 0x200, descriptor = 0x300;
+    std::vector<uint8_t> ram(edition.pad + 0x56);
+    ram[menuObject + 8] = 0x21;
+    Ps2FastWrite32(ram.data(), menuObject + 0x94, layer);
+    Ps2FastWrite32(ram.data(), menuObject + 0x98, 1);
+    Ps2FastWrite32(ram.data(), layer, descriptor);
+    original<edition> = [](uint8_t *, R5900Context *ctx, PS2Runtime *)
+    {
+        ctx->pc = GPR_U32(ctx, 31);
+    };
+    horizontal<edition> = {};
+    auto step = [&](uint64_t tick, uint32_t events = 0, uint32_t caller = 0)
+    {
+        Ps2FastWrite32(ram.data(), menuObject + 0xA0, events);
+        ps2_stats::vblanks.store(tick);
+        R5900Context ctx{};
+        SET_GPR_U32(&ctx, 4, menuObject);
+        caller = caller ? caller : edition.caller;
+        SET_GPR_U32(&ctx, 31, caller);
+        dispatch<edition>(ram.data(), &ctx, nullptr);
+        assert(ctx.pc == caller);
+        return Ps2FastRead32(ram.data(), menuObject + 0xA0);
+    };
+    auto selectLayer = [&](std::string_view name)
+    {
+        Ps2FastWrite32(ram.data(), descriptor + 4, layerHash(name));
+    };
+
+    neutral();
+    ram[edition.pad + 0x54] = 128;
+    ram[edition.pad + 0x55] = 128;
+    selectLayer("TITLE_TOP");
+    keys[KEY_RIGHT] = true;
+    poll();
+    assert(step(1, 4) == 4);
+    uint8_t packetData[32];
+    assert(packet(packetData) == 0 && packetData[4] == 1); // right camera key still uses the right stick
+
+    selectLayer("OPTION_TOP");
+    assert(step(2, 0, edition.caller + 4) == 0);
+    assert(step(3, 4) == 0x24);
+    for (uint64_t tick = 4; tick < 27; ++tick)
+    {
+        selectLayer("TITLE_TOP"); // unrelated sprite menus dispatch in the same frame
+        assert(step(tick) == 0);
+        selectLayer("OPTION_TOP");
+        assert(step(tick) == 0);
+    }
+    assert(step(27) == 0x20);
+    for (uint64_t tick = 28; tick < 32; ++tick)
+        assert(step(tick) == 0);
+    assert(step(32) == 0x20);
+
+    neutral();
+    assert(step(33) == 0);
+    delta = {100.0f, 0.0f};
+    poll();
+    assert(step(34) == 0);
+    ram[edition.pad + 0x54] = 90; // drift
+    assert(step(35) == 0);
+    ram[edition.pad + 0x54] = 20;
+    ram[edition.pad + 0x55] = 5; // predominantly vertical
+    assert(step(36) == 0);
+    ram[edition.pad + 0x55] = 128;
+    assert(step(37) == 0x10);
+
+    ram[edition.pad + 0x54] = 255;
+    assert(step(38, 0x10) == 0x10); // original D-pad event wins
+    Ps2FastWrite32(ram.data(), edition.pad, 0x8000);
+    assert(step(39) == 0);
+    Ps2FastWrite32(ram.data(), edition.pad, 0);
+
+    selectLayer("BUTTON_CONFIG");
+    assert(step(40) == 0);
+    selectLayer("SCR_POS_CURSOR");
+    assert(step(41) == 0x20);
+    menu = true;
+    assert(step(42) == 0);
+    menu = false;
+    neutral();
+}
+
 int main(int argc, char **argv)
 {
     using namespace fixture;
@@ -238,6 +326,8 @@ int main(int argc, char **argv)
     assert(data[4] > 180 && data[5] == 128);
     testBowAim<sotc_bow_aim::usa>(0x01465880u);
     testBowAim<sotc_bow_aim::pal>(0x014772E0u);
+    testOptionInput<sotc_option_input::usa>();
+    testOptionInput<sotc_option_input::pal>();
     // Rightward view movement is a negative guest orbit on all desktop inputs.
     for (int sign : {1, -1}) {
         neutral(); keys[sign > 0 ? KEY_RIGHT : KEY_LEFT] = true; poll(); packet(data);

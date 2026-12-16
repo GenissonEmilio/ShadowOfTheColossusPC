@@ -6,6 +6,8 @@
 #include "sotc_achievements.h"
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
 #include "sotc_bow_aim.h"
+#include "sotc_progressive_scan.h"
+#include "sotc_option_input.h"
 #endif
 
 #include <algorithm>
@@ -301,7 +303,11 @@ namespace
         g_pss = {};
         g_palPssInstalled = false;
         if (!std::getenv("PS2X_MODULE_CAPTURE"))
+        {
             sotc_bow_aim::install<sotc_bow_aim::pal>(runtime);
+            sotc_progressive_scan::install<sotc_progressive_scan::pal>(runtime);
+            sotc_option_input::install<sotc_option_input::pal>(runtime);
+        }
 #endif
         g_gamecoreEntry = runtime.lookupFunction(kPalGamecoreEntry);
         runtime.registerFunction(kPalGamecoreEntry, enterGamecore);

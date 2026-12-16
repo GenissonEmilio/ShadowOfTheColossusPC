@@ -498,6 +498,38 @@ int main(int argc, char **argv) {
     const auto absentSolar = renderSolar(-1.0f, nullptr);
     check(redAt(absentSolar, 23, 23) == 0, "a frame with no PAL flare packet draws no stale flare");
 
+    constexpr uint32_t shadowWidth = 1152, shadowHeight = 1008, shadowX = 508;
+    const float shadowLeft = -1.0f + 2.0f * shadowX / shadowWidth;
+    const float shadowRight = shadowLeft + 2.0f / shadowWidth;
+    // A single stencil column between the old mask samples at 2.25x.
+    using V = native_renderer::Vertex;
+    const V shadow[] = {
+        {shadowLeft,-1,1,0,0,1,0,0,0,0,0,128}, {shadowRight,-1,1,0,0,1,0,0,0,0,0,128},
+        {shadowLeft,1,1,0,0,1,0,0,0,0,0,128}, {shadowLeft,1,1,0,0,1,0,0,0,0,0,128},
+        {shadowRight,-1,1,0,0,1,0,0,0,0,0,128}, {shadowRight,1,1,0,0,1,0,0,0,0,0,128}
+    };
+    native_renderer::beginFrame();
+    drawScreen(-1, 1, 255, 255, 2);
+    const uint64_t shadowMesh = ++frameNumber;
+    native_renderer::uploadMesh(shadowMesh, shadow, 6);
+    native_renderer::DrawState shadowState;
+    shadowState.order = 7;
+    shadowState.shadowVolume = true;
+    shadowState.shadow = 1.0f;
+    native_renderer::draw(shadowMesh, clip, shadowState);
+    native_renderer::endFrame(shadowWidth, shadowHeight);
+    check(native_renderer::stateBarrier(error), error);
+    std::vector<uint8_t> shadowImage;
+    uint32_t actualWidth = 0, actualHeight = 0;
+    check(native_renderer::latestFrame(shadowImage, actualWidth, actualHeight) &&
+          actualWidth == shadowWidth && actualHeight == shadowHeight &&
+          shadowImage.size() == size_t(shadowWidth) * shadowHeight * 4u, "read back the shadow mask fixture");
+    const auto shadowRed = [&](uint32_t x) { return shadowImage[(shadowHeight / 2u * shadowWidth + x) * 4u]; };
+    check(shadowRed(shadowX - 16u) == 255 && shadowRed(shadowX + 16u) == 255,
+          "soft shadow leaves pixels outside the mask clear");
+    check(shadowRed(shadowX) < 250 && shadowRed(shadowX) > 180,
+          "the reduced mask keeps thin shadow coverage at a fractional render scale");
+
     if (shared) {
         Image savedFrame = LoadImageFromTexture(textureView(retained));
         const auto *bytes = static_cast<const uint8_t *>(savedFrame.data);
