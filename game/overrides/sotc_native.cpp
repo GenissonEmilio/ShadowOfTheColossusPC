@@ -1477,12 +1477,12 @@ namespace sotc_native
         const float *data() const { return vu.data(); }
         const float &operator[](size_t i) const { return vu[i]; }
     };
-    bool readChainPalette(uint32_t own, VuPalette &vu);
+    bool readChainPalette(uint32_t own, VuPalette &vu, bool allowRigid = false);
     bool readPalette(uint32_t instance, VuPalette &vu)
     {
         return readChainPalette(word(instance + 0xCu), vu);
     }
-    bool readChainPalette(uint32_t own, VuPalette &palette)
+    bool readChainPalette(uint32_t own, VuPalette &palette, bool allowRigid)
     {
         if (g_palNativeCompare && !palComparisonSpan(own, 16u))
             return false;
@@ -1492,7 +1492,11 @@ namespace sotc_native
         if (g_palNativeCompare && !palComparisonSpan(ret, 16u))
             return false;
         const uint32_t tag = word(ret), qwc = tag & 0xFFFFu;
-        if (qwc <= 5u || (g_palNativeCompare && (((tag >> 28) & 7u) != 6u || !palComparisonSpan(ret, 16u + qwc * 16u))))
+        // A rigid highlight needs the camera-space matrix from the five-qword
+        // RET. The sword unpacks four V4-32 qwords at relative offset zero.
+        if (qwc <= 5u && (!allowRigid || (tag & 0x7000FFFFu) != 0x60000005u || word(ret + 0xCu) != 0x6C048000u))
+            return false;
+        if (g_palNativeCompare && (((tag >> 28) & 7u) != 6u || !palComparisonSpan(ret, 16u + qwc * 16u)))
             return false;
         std::vector<float> &vu = palette.vu;
         if (palette.hi > palette.lo)
@@ -5423,7 +5427,8 @@ namespace sotc_native
                     transform = projection;
                 }
             }
-            else if (specularTexture && hasPalette && palette.lo == 0u && palette.hi >= 4u)
+            else if (specularTexture && (hasPalette || readChainPalette(word(instance + 0xCu), palette, true)) &&
+                     palette.lo == 0u && palette.hi >= 4u)
             {
                 // Rigid materials (e.g. the sword) keep their base mesh in
                 // model space. Transform only the inputs to the UV formula.

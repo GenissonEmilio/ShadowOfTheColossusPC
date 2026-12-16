@@ -268,7 +268,7 @@ namespace {
         constexpr uint32_t call = 0x7000u;
         put(packets + 0x1Cu, call);
         put(call + 0x18u, 0x14000000u | program);
-        put(surface + 0x18u, 1u << 5);
+        put(surface + 0x18u, skin ? 1u << 5 : 0x010000B7u);
         put(surface + 0x60u, 0x44u);
         put(surface + 0x70u, 0x44u);
         put(surface + 0xf0u, 192.0f);
@@ -276,12 +276,27 @@ namespace {
         put(surface + 0xf8u, 64.0f);
         put(textureHeaders + 0x200u + 0x100u, 0x80402010u);
         put(0x0118BA60u, 0.3f);
-        if (program == 0x20u)
+        if (program == 0x20u || !skin)
         {
             auto tiltedBone = bone;
             tiltedBone[8] = 0.5f;
             tiltedBone[9] = -0.25f;
-            put(ret + 12, tiltedBone);
+            if (skin)
+                put(ret + 12, tiltedBone);
+            else
+            {
+                // The sword's five-qword RET unpacks the rigid matrix at
+                // relative offset zero before invoking MSCAL 6.
+                put(0x01186290u, 2u);
+                put(ret, 0x60000005u);
+                put(ret + 8u, 0x01000101u);
+                put(ret + 12u, 0x6C048000u);
+                put(ret + 16u, tiltedBone);
+                put(ret + 0x50u, 0u);
+                put(ret + 0x54u, 0x14000006u);
+                put(ret + 0x58u, 0u);
+                put(ret + 0x5Cu, 0u);
+            }
         }
         R5900Context ctx{};
         SET_GPR_U32(&ctx, 4, instance);
@@ -309,8 +324,8 @@ namespace {
             check(near(v.u, (1.0f + viewZ) * 0.5f) && near(v.v, (1.0f + 4.0f * viewZ) * 0.5f),
                   "MSCAL 0x26 maps the camera vector and posed normal to UV");
         }
-        else if (program == 0x20u)
-            check(near(v.u, 0.75f) && near(v.v, 0.375f), "MSCAL 0x20 uses the posed normal XY");
+        else if (program == 0x20u || !skin)
+            check(near(v.u, 0.75f) && near(v.v, 0.375f), "highlight UVs use the camera-space normal XY");
         else
             check(near(v.u, 0.5f) && near(v.v, 0.5f), "MSCAL 0x28 maps the posed normal XY to UV");
 
