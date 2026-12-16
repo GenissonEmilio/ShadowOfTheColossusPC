@@ -1,4 +1,5 @@
 """Persist the selected texture pack and optional PNG export."""
+from os import linesep
 from pathlib import Path
 import hashlib
 import json
@@ -7,7 +8,7 @@ import struct
 import tempfile
 
 from language import translate as tr
-from texture_pack_import import encode_map, prepare_manifest, prepare_pcsx2, report_text
+from texture_pack_import import MAP_HEADER, MAX_MAP_BYTES, encode_map, prepare_manifest, prepare_pcsx2, report_text
 
 TEXTURE_NAME = re.compile(r"[0-9a-f]{16}\.(?:png|dds)")
 PNG_HEADER = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
@@ -99,8 +100,8 @@ class TextureMods:
             raise ValueError(tr("Selecione a pasta que contém os arquivos de textura."))
         mapped = False
         if (folder / "texture-map.json").is_file():
-            matches, report = prepare_manifest(folder, self.dimensions)
-            cache = self.write_map(folder, matches, report, "manifest")
+            matches, report, alpha = prepare_manifest(folder, self.dimensions)
+            cache = self.write_map(folder, matches, report, "manifest", alpha=alpha)
             mapped = True
         else:
             named = False
@@ -150,6 +151,37 @@ class TextureMods:
         cache = state.get("cache") if state.get("mapped") is True else None
         return cache if isinstance(cache, dict) and cache.get("folder") == state.get("pack") else None
 
+    def exportable_map(self, state):
+        cache = self.active_cache(state)
+        if cache and cache.get("format") == "pcsx2":
+            path = self.map_path(cache)
+            if path is not None and path.is_file():
+                return path
+        return None
+
+    def export_map(self, destination):
+        state = self.state()
+        path = self.exportable_map(state)
+        invalid = tr("O mapa do PCSX2 está indisponível. Importe o pacote novamente.")
+        if path is None:
+            raise ValueError(invalid)
+        with path.open("rb") as stream:
+            payload = stream.read(MAX_MAP_BYTES + 1)
+        header = MAP_HEADER.encode("utf-8")
+        if (len(payload) > MAX_MAP_BYTES or not payload.startswith(header)
+                or hashlib.sha256(payload).hexdigest() != path.stem):
+            raise ValueError(invalid)
+        textures = {}
+        for line in payload[len(header):].decode("utf-8").split("\n")[:-1]:
+            native_id, relative = line.split("\t", 1)
+            textures.setdefault(native_id, []).append(relative)
+        document = dict(version=2, serial="SCUS-97472", alpha="gs", textures=textures)
+        encoded = json.dumps(document, ensure_ascii=False, indent=2) + "\n"
+        if len(encoded.replace("\n", linesep).encode("utf-8")) > MAX_MAP_BYTES:
+            raise ValueError(tr("O manifesto de texturas é grande demais."))
+        from model import atomic_text
+        atomic_text(Path(destination), encoded)
+
     def set_export(self, enabled):
         state = self.state()
         if enabled:
@@ -175,6 +207,6 @@ class TextureMods:
         return {
             "SOTC_TEXTURE_MOD_DIR": str(pack) if active else "",
             "SOTC_TEXTURE_MOD_MAP": str(map_path) if active and map_path else "",
-            "SOTC_TEXTURE_MOD_ALPHA": "gs" if active and cache and cache.get("format") == "pcsx2" else "",
+            "SOTC_TEXTURE_MOD_ALPHA": "gs" if active and cache and (cache.get("format") == "pcsx2" or cache.get("alpha") == "gs") else "",
             "SOTC_TEXTURE_EXPORT_DIR": str(self.exports) if export else "",
         }

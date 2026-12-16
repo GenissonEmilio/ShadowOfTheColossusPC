@@ -265,10 +265,13 @@ def prepare_manifest(folder, dimensions):
         return fields
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
-    if (not isinstance(manifest, dict) or manifest.get("version") != 1
+    if (not isinstance(manifest, dict) or manifest.get("version") not in (1, 2)
             or serial_id(str(manifest.get("serial", ""))) != USA
             or not isinstance(manifest.get("textures"), dict) or len(manifest["textures"]) > MAX_ENTRIES):
-        raise ValueError(tr("Use um texture-map.json versão 1 para a edição USA (SCUS-97472)."))
+        raise ValueError(tr("Use um texture-map.json versão 1 ou 2 para a edição USA (SCUS-97472)."))
+    alpha = manifest.get("alpha") if manifest["version"] == 2 else "standard"
+    if alpha not in ("standard", "gs"):
+        raise ValueError(tr("O manifesto de texturas declara um formato de transparência inválido."))
     matches = {}
     stats = Counter(matched=0, unmatched=0, ambiguous=0, ignored=0)
     for native_id, entries in manifest["textures"].items():
@@ -300,7 +303,7 @@ def prepare_manifest(folder, dimensions):
         if variants:
             matches[native_id] = list(variants.values())
     stats["matched"] = len(matches)
-    return matches, dict(stats)
+    return matches, dict(stats), alpha
 
 
 def safe_relative(value):

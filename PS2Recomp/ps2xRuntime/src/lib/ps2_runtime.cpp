@@ -28,6 +28,7 @@
 #include "rlgl.h"
 #if !defined(__ANDROID__)
 #include "desktop_benchmark.h"
+#include <future>
 #include <optional>
 #if defined(PS2X_HAVE_VULKAN)
 #include "desktop_vulkan_output.h"
@@ -495,6 +496,94 @@ static GLFWwindow *g_nativeUnsharedGlContext = nullptr;
 #if defined(PS2X_HAVE_VULKAN)
 static std::unique_ptr<native_renderer::vulkan::DesktopVulkanOutput> g_desktopVulkanOutput;
 #endif
+
+class DesktopGlScreenshots
+{
+public:
+    explicit DesktopGlScreenshots(GLFWwindow *window) : m_window(window)
+    {
+        if (m_window)
+        {
+            s_active = this;
+            m_previous = glfwSetKeyCallback(m_window, onKey);
+        }
+    }
+
+    ~DesktopGlScreenshots()
+    {
+        if (m_window)
+        {
+            glfwSetKeyCallback(m_window, m_previous);
+            s_active = nullptr;
+        }
+        // The async task owns the pixels. Its future waits for the last write at shutdown.
+    }
+
+    bool captureRequested()
+    {
+        if (!std::exchange(m_requested, false))
+            return false;
+        if (m_save.valid() && m_save.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        {
+            std::fprintf(stderr, "[screenshot] Previous screenshot is still being saved\n");
+            return false;
+        }
+
+        int width = 0, height = 0;
+        glfwGetFramebufferSize(m_window, &width, &height);
+        if (width <= 0 || height <= 0)
+            return false;
+        // F12 arrived while polling at the end of the previous draw. Read this
+        // frame's back buffer while it still contains the picture and overlays.
+        const auto started = native_renderer::nowUs();
+        rlDrawRenderBatchActive();
+        std::unique_ptr<void, decltype(&MemFree)> pixels(rlReadScreenPixels(width, height), MemFree);
+        if (!pixels)
+        {
+            std::fprintf(stderr, "[screenshot] Could not read the framebuffer\n");
+            return true;
+        }
+        char name[32];
+        std::snprintf(name, sizeof(name), "screenshot%03u.png", m_count++);
+        std::fprintf(stderr, "[screenshot] t=%.3f steadyUs=%llu file=%s readbackMs=%.2f\n", GetTime(),
+                     static_cast<unsigned long long>(started), name,
+                     (native_renderer::nowUs() - started) / 1000.0);
+        try
+        {
+            m_save = std::async(std::launch::async, [image = std::move(pixels), path = std::string(name), width, height]() mutable {
+                const auto started = native_renderer::nowUs();
+                const bool saved = ExportImage({image.get(), width, height, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8}, path.c_str());
+                image.reset();
+                std::fprintf(stderr, "[screenshot] file=%s saved=%d exportMs=%.2f\n", path.c_str(), saved ? 1 : 0,
+                             (native_renderer::nowUs() - started) / 1000.0);
+            });
+        }
+        catch (const std::system_error &e)
+        {
+            std::fprintf(stderr, "[screenshot] Could not start PNG export: %s\n", e.what());
+        }
+        return true;
+    }
+
+private:
+    static void onKey(GLFWwindow *window, int key, int scancode, int action, int mods)
+    {
+        auto &capture = *s_active;
+        // Raylib's plain F12 handler encodes and writes a PNG during EndDrawing.
+        // Leave Ctrl+F12 and all other keyboard events with raylib.
+        if (key == GLFW_KEY_F12 && action == GLFW_PRESS && glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) != GLFW_PRESS)
+            capture.m_requested = true;
+        else if (capture.m_previous)
+            capture.m_previous(window, key, scancode, action, mods);
+    }
+
+    inline static DesktopGlScreenshots *s_active = nullptr;
+    GLFWwindow *m_window;
+    GLFWkeyfun m_previous = nullptr;
+    bool m_requested = false;
+    unsigned m_count = 0;
+    std::future<void> m_save;
+};
 
 static void shutdownNativeDesktopGl()
 {
@@ -3254,6 +3343,9 @@ void PS2Runtime::run()
 #endif
     if (!directVulkan && std::getenv("SOTC_BENCHMARK_TRACE"))
         glBenchmark.emplace("opengl");
+    std::optional<DesktopGlScreenshots> screenshots;
+    if (!directVulkan && !m_debugUiInitialized)
+        screenshots.emplace(glfwGetCurrentContext());
 #endif
     const char *presentationStallTrace = std::getenv("SOTC_PRESENT_STALL_TRACE");
     const bool tracePresentationStalls = presentationStallTrace != nullptr;
@@ -3396,7 +3488,11 @@ void PS2Runtime::run()
                 }
 #endif
 #ifdef PS2X_DESKTOP_VIDEO
-            const auto swapStart = tracePresentation("overlays", overlayStart);
+            auto swapStart = tracePresentation("overlays", overlayStart);
+#if !defined(__ANDROID__)
+            if (screenshots && screenshots->captureRequested())
+                swapStart = tracePresentation("screenshot-readback", swapStart);
+#endif
 #endif
 #if defined(PS2X_DESKTOP_VIDEO) && defined(_WIN32) && !defined(__linux__)
             const bool gamePicture = hostFrame.source == desktop_video::FrameSource::Native ||
@@ -4547,7 +4643,7 @@ void PS2Runtime::run()
                     };
                     std::fprintf(stderr, "[present-gap] t=%.3f ms=%.2f source=%s->%s hostSwaps=%llu submissions=%llu "
                                          "guestVBlank=%llu->%llu mpegActiveNow=%d repeatedSwaps=%llu generatedSwaps=%llu "
-                                         "revision=%llu->%llu cap30=%d\n",
+                                         "revision=%llu->%llu cap30=%d steadyUs=%llu\n",
                                  GetTime(), gap / 1000.0, source(lastRealTrace.picture.source), source(current.picture.source),
                                  static_cast<unsigned long long>(current.hostFrame - lastRealTrace.hostFrame),
                                  static_cast<unsigned long long>(current.submissions - lastRealTrace.submissions),
@@ -4557,7 +4653,8 @@ void PS2Runtime::run()
                                  static_cast<unsigned long long>(current.repeated - lastRealTrace.repeated),
                                  static_cast<unsigned long long>(current.generated - lastRealTrace.generated),
                                  static_cast<unsigned long long>(lastRealTrace.picture.revision),
-                                 static_cast<unsigned long long>(current.picture.revision), frameCap30 ? 1 : 0);
+                                 static_cast<unsigned long long>(current.picture.revision), frameCap30 ? 1 : 0,
+                                 static_cast<unsigned long long>(current.atUs));
                 }
                 lastRealTrace = current;
             }
@@ -4625,6 +4722,7 @@ void PS2Runtime::run()
 #if defined(__ANDROID__)
     ps2x::android::shutdownRenderer();
 #else
+    screenshots.reset();
     shutdownNativeDesktopGl();
 #endif
 #endif

@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import sys
 import tempfile
@@ -497,6 +498,59 @@ class GraphicsTests(unittest.TestCase):
             mods.set_pack(right)
         mods.set_pack(right, pcsx2_dumps=separate)
         self.assertEqual(mods.state()["cache"]["report"]["matched"], 1)
+
+    def test_exported_pcsx2_map_loads_on_a_fresh_profile_without_dumps(self):
+        mods = TextureMods(self.library)
+        pack = self.folder / "Original" / "SCUS-97472"
+        replacements = pack / "replacements" / "Cenário"
+        originals = self.folder / "Original PNGs"
+        for folder in (replacements, originals, mods.exports):
+            folder.mkdir(parents=True)
+        stem = "abcd-1234-00000114"
+        native_id = "0400123456789abc"
+        self.write_texture_png(originals / f"{stem}.png", 64)
+        self.write_texture_png(mods.exports / f"{native_id}.png", 128)
+        self.write_texture_png(replacements / f"{stem}.PNG", 96, color=200, width=4, height=4)
+        dds = bytearray(128 + 8)
+        dds[:4] = b"DDS "
+        struct.pack_into("<7I", dds, 4, 124, 0x81007, 4, 4, 8, 0, 1)
+        struct.pack_into("<II4s", dds, 76, 32, 4, b"DXT1")
+        (replacements / f"{stem}.dds").write_bytes(dds)
+        self.write_texture_png(replacements / "babe-00000214.png", 32)
+        mods.set_pack(pack, pcsx2_dumps=originals)
+
+        other_pack = self.folder / "Other computer" / "SCUS-97472"
+        shutil.copytree(pack, other_pack)
+        destination = other_pack / "texture-map.json"
+        mods.export_map(destination)
+        document = json.loads(destination.read_text(encoding="utf-8"))
+        self.assertEqual(document, {"version": 2, "serial": "SCUS-97472", "alpha": "gs", "textures": {
+            native_id: [f"replacements/Cenário/{stem}.PNG", f"replacements/Cenário/{stem}.dds"],
+        }})
+        with patch("texture_mods.MAX_MAP_BYTES", destination.stat().st_size - 1):
+            with self.assertRaisesRegex(ValueError, "grande demais|too large"):
+                mods.export_map(destination)
+        source_table = Path(mods.environment()["SOTC_TEXTURE_MOD_MAP"])
+        other_library = Library(self.folder / "fresh-profile", self.folder / "program")
+        other_mods = TextureMods(other_library)
+        self.assertFalse(other_mods.exports.exists())
+        self.assertFalse((other_pack / "dumps").exists())
+        other_mods.set_pack(other_pack)
+        environment = other_mods.environment()
+        self.assertEqual(environment["SOTC_TEXTURE_MOD_ALPHA"], "gs")
+        self.assertEqual(environment["SOTC_TEXTURE_MOD_DIR"], str(other_pack.resolve()))
+        self.assertEqual(Path(environment["SOTC_TEXTURE_MOD_MAP"]).read_bytes(), source_table.read_bytes())
+
+        document["alpha"] = "invalid"
+        destination.write_text(json.dumps(document), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "transparência|transparency"):
+            other_mods.set_pack(other_pack)
+        self.assertEqual(other_mods.environment(), environment)
+
+        source_table.write_bytes(source_table.read_bytes() + b"\n")
+        with self.assertRaisesRegex(ValueError, "indisponível|unavailable"):
+            mods.export_map(destination)
+        self.assertEqual(json.loads(destination.read_text(encoding="utf-8")), document)
 
     def test_pcsx2_cache_detects_texture_changes_with_preserved_metadata(self):
         mods = TextureMods(self.library)

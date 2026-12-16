@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mkdir -p artifacts/keyboard-mouse-check
-g++ -std=c++20 -O1 -ffunction-sections -fdata-sections \
-  -IPS2Recomp/ps2xRuntime/include -Iartifacts/compiler/source/raylib \
+g++ -std=c++20 -O1 -msse4.1 -ffunction-sections -fdata-sections \
+  -IPS2Recomp/ps2xRuntime/include -IPS2Recomp/ps2xIOP/include -Iartifacts/compiler/source/raylib \
   -Ibuild/cmake/_deps/raylib-src/src/external/glfw/include \
   tests/native/desktop_input.cpp -Wl,--gc-sections -pthread \
   -o artifacts/keyboard-mouse-check/packets

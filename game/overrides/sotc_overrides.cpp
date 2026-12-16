@@ -26,6 +26,9 @@ namespace sotc_widescreen { void install(PS2Runtime &runtime); }
 #include "decomp_ground_support.h"
 #include "sotc_assists.h"
 #include "sotc_achievements.h"
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+#include "sotc_bow_aim.h"
+#endif
 
 namespace
 {
@@ -884,6 +887,9 @@ namespace
         installCensus(runtime);
         if (!std::getenv("PS2X_MODULE_CAPTURE"))
         {
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+            sotc_bow_aim::install<sotc_bow_aim::usa>(runtime);
+#endif
             installSotcNative(runtime);
             sotc_widescreen::install(runtime);
         }
