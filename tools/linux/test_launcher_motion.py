@@ -69,6 +69,31 @@ def key(window, keyval, state=0):
     return window.emit('key-press-event', event)
 
 
+def respond_to_preferences_warning(window, action, response):
+    dialogs = []
+    ran = False
+
+    def respond():
+        nonlocal ran
+        ran = True
+        for dialog in Gtk.Window.list_toplevels():
+            if isinstance(dialog, Gtk.Dialog) and dialog.get_mapped():
+                dialogs.append((isinstance(dialog, Gtk.MessageDialog), dialog.get_modal(),
+                                dialog.get_transient_for() == window,
+                                dialog.get_widget_for_response(response) is not None))
+                dialog.response(response)
+        return False
+
+    # The user action blocks in Gtk.Dialog.run until the nested loop handles the response.
+    source = GLib.idle_add(respond)
+    try:
+        action()
+    finally:
+        if not ran:
+            GLib.source_remove(source)
+    assert dialogs == [(True, True, True, True)], 'Expected a modal unsaved settings warning'
+
+
 def pointer(widget, kind):
     window = widget.get_event_window() if isinstance(widget, Gtk.Button) else widget.get_window()
     event = Gdk.Event.new(kind)
@@ -280,6 +305,8 @@ def probe(out):
         assert app.stack.get_visible_child_name() == 'home'
         assert app.menu_page[0] == 'settings'
         assert app.health_choice.is_ancestor(app.menu_popup)
+        assert not app.health_choice.get_active() and not app.grip_choice.get_active()
+        assert not app.health_choice.is_sensitive() and not app.grip_choice.is_sensitive()
         assert not app.menu_revealer.get_mapped()
         assert window.get_focus() == app.menu_page_back
         assert key(window, Gdk.KEY_ISO_Left_Tab, Gdk.ModifierType.SHIFT_MASK)
@@ -310,6 +337,9 @@ def probe(out):
         assert app.more_open and app.stack.get_visible_child_name() == 'settings'
         assert key(window, Gdk.KEY_Escape)
         assert app.stack.get_visible_child_name() == 'settings'
+        (data / BOOT).touch()
+        app.library.state['disc'] = BOOT
+        app.refresh_prepare_controls()
         assert key(window, Gdk.KEY_F1)
         assert key(window, Gdk.KEY_Return)
         assert app.menu_page[0] == 'settings'
@@ -322,12 +352,57 @@ def probe(out):
         assert 'L1/R1' in app.controller_hint_text()
         key(window, Gdk.KEY_Shift_L)
         assert 'Enter' in app.controller_hint_text()
-        assert not app.health_choice.get_active() and not app.grip_choice.get_active()
-        assert not app.health_choice.is_sensitive() and not app.grip_choice.is_sensitive()
-        (data / BOOT).touch()
-        app.library.state['disc'] = BOOT
-        app.refresh_prepare_controls()
         assert app.health_choice.is_sensitive() and app.grip_choice.is_sensitive()
+        preferences_path = data / 'launcher-preferences.json'
+        saved_preferences = preferences_path.read_bytes()
+        saved_volume = app.volume_choice.get_active()
+        changed_volume = saved_volume - 1 if saved_volume > 0 else 1
+        saved_campaign = app.graphics.campaign_language()
+        assert app.prompts_choice.set_active_id('xbox')
+        app.volume_choice.set_active(changed_volume)
+        assert int(app.graphics.game_settings()['volume']) == saved_volume
+        respond_to_preferences_warning(window, lambda: key(window, Gdk.KEY_Page_Down), Gtk.ResponseType.CANCEL)
+        assert app.menu_page[0] == 'settings' and app.menu_popup.get_mapped()
+        assert app.prompts_choice.get_active_id() == 'xbox'
+        assert app.volume_choice.get_active() == changed_volume
+        respond_to_preferences_warning(window, lambda: key(window, Gdk.KEY_Escape), Gtk.ResponseType.CANCEL)
+        assert app.menu_page[0] == 'settings' and app.menu_popup.get_mapped()
+        assert app.prompts_choice.get_active_id() == 'xbox'
+        respond_to_preferences_warning(window, lambda: app.gamepad_action(window, 'back'), Gtk.ResponseType.REJECT)
+        settle(lambda: app.menu_page is None and not app.menu_popup.get_mapped(),
+               'Discarding changes did not close Settings')
+        assert preferences_path.read_bytes() == saved_preferences
+        assert key(window, Gdk.KEY_Return)
+        assert app.menu_page[0] == 'settings' and app.prompts_choice.get_active_id() == 'auto'
+        assert app.volume_choice.get_active() == saved_volume
+        assert app.campaign_language_choice.get_active_id() == 'auto'
+        assert app.campaign_language_choice.set_active_id('en')
+        assert app.graphics.campaign_language() == saved_campaign
+        respond_to_preferences_warning(window, lambda: key(window, Gdk.KEY_Page_Down), Gtk.ResponseType.REJECT)
+        assert app.menu_page[0] == 'graphics' and app.menu_popup.get_mapped()
+        click(window, app.menu_tab_buttons['settings'])
+        assert app.menu_page[0] == 'settings' and app.prompts_choice.get_active_id() == 'auto'
+        assert app.campaign_language_choice.get_active_id() == 'auto'
+        assert preferences_path.read_bytes() == saved_preferences
+
+        apply = app.apply_settings_button
+        assert apply.get_mapped() and not apply.is_ancestor(app.menu_page_scroll)
+        top = settled_allocation(apply)
+        position = apply.translate_coordinates(app.menu_popup, 0, 0)
+        scroll = app.menu_page_scroll.get_vadjustment()
+        scroll.set_value(scroll.get_lower())
+        language_y = app.language_choice.translate_coordinates(app.menu_popup, 0, 0)[1]
+        bottom = scroll.get_upper() - scroll.get_page_size()
+        assert bottom > scroll.get_lower(), 'Settings did not overflow the popup viewport'
+        scroll.set_value(bottom)
+        settle(lambda: app.language_choice.translate_coordinates(app.menu_popup, 0, 0)[1] < language_y,
+               'Settings content did not move when scrolled')
+        # Keep the scrollbar position while validating that Apply remains reachable.
+        assert settled_allocation(apply) == top and apply.get_mapped()
+        assert apply.translate_coordinates(app.menu_popup, 0, 0) == position
+
+        assert app.campaign_language_choice.set_active_id('en')
+        app.volume_choice.set_active(changed_volume)
         for mode in ('auto', 'playstation', 'xbox', 'keyboard'):
             assert app.prompts_choice.set_active_id(mode), mode
         controller_focus.grab(app.health_choice)
@@ -336,11 +411,17 @@ def probe(out):
         controller_focus.grab(app.grip_choice)
         settled_allocation(app.grip_choice)
         click(window, app.grip_choice)
-        apply = next(w for w in controller_focus.focusables(app.menu_page_body)
-                     if isinstance(w, Gtk.Button) and w.get_label() == 'Apply')
-        controller_focus.grab(apply)
-        settled_allocation(apply)
         click(window, apply)
+        assert app.menu_page[0] == 'settings' and app.menu_popup.get_mapped()
+        assert not apply.is_sensitive(), 'Apply stayed enabled after saving all changes'
+        assert key(window, Gdk.KEY_Escape)
+        settle(lambda: app.menu_page is None and not app.menu_popup.get_mapped(),
+               'Settings did not close after applying changes')
+        assert window.get_focus() == app.menu_buttons['settings'], 'Closing Settings did not restore side menu focus'
+        values = json.loads(preferences_path.read_text(encoding='utf-8'))
+        assert (values['button_prompts'], values['infinite_health'], values['infinite_grip']) == ('keyboard', True, True)
+        assert int(app.graphics.game_settings()['volume']) == changed_volume
+        assert app.graphics.campaign_language() == 'en'
         env = app.library.game_environment()
         assert (env['SOTC_BUTTON_PROMPTS'], env['SOTC_INFINITE_HEALTH'], env['SOTC_INFINITE_GRIP']) == ('keyboard', '1', '1')
         assert app.last_input_style == 'keyboard'
@@ -384,4 +465,4 @@ if __name__ == '__main__':
                 if (out / log).is_file():
                     print((out / log).read_text(encoding='utf-8'), file=sys.stderr)
             raise SystemExit('Launcher focus motion and side menu smoke test failed')
-    print('Passed: focus, hover and click motion, More Options, pointer and keyboard navigation, reduced motion')
+    print('Passed: launcher motion, navigation, More Options, and Settings scroll, discard and apply')

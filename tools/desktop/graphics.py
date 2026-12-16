@@ -128,6 +128,25 @@ class Graphics:
         if choice is not None:
             self._save_settings({"campaign_language": choice}, ("campaign_language",))
 
+    def save_launcher_settings(self, *, f1_language=None, volume=None, campaign_language=None):
+        values = {}
+        if f1_language is not None:
+            if f1_language not in MENU_LANGUAGES:
+                raise ValueError("Unsupported F1 language")
+            values["language"] = f1_language
+        if volume is not None:
+            if type(volume) is not int or not 0 <= volume <= 10:
+                raise ValueError("Invalid game volume")
+            values["volume"] = volume
+        if campaign_language is not None:
+            choice = next((key for key, value in USA_CAMPAIGN_LANGUAGES.items()
+                           if value == campaign_language), None)
+            if choice is None:
+                raise ValueError("Unsupported USA campaign language")
+            values["campaign_language"] = choice
+        if values:
+            self._save_settings(values, values)
+
     def quality_profile(self):
         values = self.settings()
         profile = values.get("quality_preset")

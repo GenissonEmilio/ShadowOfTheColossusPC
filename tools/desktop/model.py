@@ -17,7 +17,7 @@ from compile_inputs import file_sha256
 from pipeline import (BOOT, CompilationError, PAL_BOOT, Pipeline, PROCESS_FLAGS, WINDOWS,
                       build_directory, compatible_build_ids, compiler_tool, executable_name, read_completion_stamp)
 
-VERSION = "1.2.37"
+VERSION = "1.2.38"
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 APPLICATION_ID = "io.github.GenissonEmilio.ShadowOfTheColossusPC"
 PORTABLE_MARKER_NAME = "portable.ini"
@@ -344,6 +344,38 @@ class Library:
                 **selected_preferences["campaign_languages"], serial: selected}
             atomic_json(self.directory / PREFERENCES, selected_preferences)
         return selected_preferences
+
+    def apply_launcher_settings(self, changes):
+        from graphics import Graphics
+
+        path = self.directory / PREFERENCES
+        values = preferences(self.directory)
+        requested = dict(changes)
+        game_settings = {key: requested.pop(key) for key in ("f1_language", "volume") if key in requested}
+        campaign = requested.pop("campaign_language", None)
+        if campaign is not None:
+            if campaign not in self.campaign_language_options():
+                raise ValueError("Unsupported campaign language for this disc")
+            if self.is_pal:
+                requested["campaign_languages"] = {**values["campaign_languages"],
+                                                   SERIAL_BY_BOOT[self.disc.name]: campaign}
+            else:
+                game_settings["campaign_language"] = campaign
+        if requested:
+            try:
+                original = path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                original = None
+            atomic_json(path, {**values, **requested})
+        try:
+            Graphics(self).save_launcher_settings(**game_settings)
+        except (OSError, ValueError):
+            if requested:
+                if original is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    atomic_text(path, original)
+            raise
 
     def campaign_language(self, selected_preferences=None, options=None):
         if options is None:

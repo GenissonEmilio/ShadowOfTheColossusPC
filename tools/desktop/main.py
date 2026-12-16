@@ -172,6 +172,8 @@ class Launcher:
         self.menu_page = None
         self.menu_page_origin = None
         self.menu_page_direct = False
+        self.discard_settings_dialog = None
+        self.syncing_settings = False
         self.more_open = False
         self.more_restore_focus = None
         provider = Gtk.CssProvider(); provider.load_from_path(str(assets_directory() / "style.css"))
@@ -429,6 +431,10 @@ class Launcher:
         heading.pack_start(self.menu_tabs, True, True, 16)
         heading.pack_start(self.menu_page_title, True, True, 0)
         content.pack_start(heading, False, False, 0)
+        self.settings_header.show_all()
+        self.settings_header.set_no_show_all(True)
+        self.settings_header.hide()
+        content.pack_start(self.settings_header, False, False, 0)
         self.menu_page_scroll = Gtk.ScrolledWindow()
         self.menu_page_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         self.menu_page_scroll.set_min_content_width(620)
@@ -457,11 +463,14 @@ class Launcher:
 
     def set_menu_open(self, opened):
         if opened == self.menu_open:
-            return
+            return True
         if opened:
             self.menu_restore_focus = self.window.get_focus()
         else:
-            self.close_menu_page(restore_focus=False)
+            if not self.can_leave_settings():
+                return False
+            if self.menu_page is not None:
+                self.hide_menu_page(restore_focus=False)
         self.menu_open = opened
         self.content_root.set_sensitive(not opened)
         for revealer in (self.menu_overlay, self.menu_revealer):
@@ -474,6 +483,7 @@ class Launcher:
         elif self.menu_restore_focus is not None and self.menu_restore_focus.get_mapped():
             controller_focus.grab(self.menu_restore_focus)
         self.feedback.play("confirm" if opened else "back")
+        return True
 
     def dismiss_menu(self, _widget, event):
         if event.button == 1:
@@ -482,20 +492,24 @@ class Launcher:
 
     def menu_navigate(self, page):
         if page == "home":
-            self.set_menu_open(False)
-            self.navigate(page)
-            self.focus_gamepad_page()
+            if self.set_menu_open(False):
+                self.navigate(page)
+                self.focus_gamepad_page()
             return
         switching = self.menu_page is not None
         if switching:
             if page == self.menu_page[0]:
                 controller_focus.grab(self.menu_tab_buttons[page])
                 return
+            if not self.can_leave_settings():
+                return
             self.restore_menu_page()
         else:
             self.menu_page_origin = self.menu_buttons[page]
         if page == "graphics":
             self.refresh_graphics()
+        if page == "settings":
+            self.reset_settings_form()
         if page == "achievements":
             self.achievements.refresh()
         holder = self.stack.get_child_by_name(page)
@@ -507,6 +521,7 @@ class Launcher:
             self.connect_feedback(widget)
             widget.show_all()
         self.menu_page = page, widget, holder
+        self.settings_header.set_visible(page == "settings")
         self.menu_tabs.set_visible(page in SETTINGS_PAGES)
         for name, button in self.menu_tab_buttons.items():
             context = button.get_style_context()
@@ -527,6 +542,9 @@ class Launcher:
         self.feedback.play("confirm")
 
     def open_rail_page(self, button, page):
+        if self.menu_page is not None:
+            self.menu_navigate(page)
+            return
         if page == "home":
             self.navigate(page)
             return
@@ -539,18 +557,23 @@ class Launcher:
     def restore_menu_page(self):
         _, widget, holder = self.menu_page
         self.menu_page = None
+        self.settings_header.hide()
         self.menu_page_body.remove(widget)
         if holder is not None:
             holder.pack_start(widget, True, True, 0)
         else:
             widget.destroy()
 
-    def close_menu_page(self, *, restore_focus=True):
+    def close_menu_page(self):
         if self.menu_page is None:
             return False
-        if restore_focus and self.menu_page_direct:
+        if self.menu_page_direct:
             self.set_menu_open(False)
-            return True
+        elif self.can_leave_settings():
+            self.hide_menu_page(restore_focus=True)
+        return True
+
+    def hide_menu_page(self, *, restore_focus):
         self.menu_page_direct = False
         self.menu_popup.hide()
         self.restore_menu_page()
@@ -559,7 +582,6 @@ class Launcher:
             controller_focus.grab(self.menu_page_origin)
             self.feedback.play("back")
         self.menu_page_origin = None
-        return True
 
     def toggle_presentation(self, *_):
         enabled = not self.presentation_fullscreen
@@ -1019,7 +1041,8 @@ class Launcher:
         if opened == self.more_open:
             return
         if opened:
-            self.set_menu_open(False)
+            if not self.set_menu_open(False):
+                return
             self.more_restore_focus = self.window.get_focus() or self.more_button
         self.more_open = opened
         self.content_root.set_sensitive(not opened)
@@ -1381,7 +1404,7 @@ class Launcher:
             values = self.graphics.game_settings()
             for key, widget in self.game_option_widgets.items():
                 self.sync_game_option(key, values[key])
-                available_without_native = key in ("vsync", "cap30", "fxaa", "volume", "exact_alpha")
+                available_without_native = key in ("vsync", "cap30", "fxaa", "exact_alpha")
                 widget.set_sensitive(native or available_without_native)
                 widget.set_tooltip_text(None if native or available_without_native else tr("Requer renderizador nativo"))
             self.quality_profile.set_active_id(self.graphics.quality_profile())
@@ -1570,15 +1593,18 @@ class Launcher:
 
     def settings_page(self):
         page = box(spacing=18)
+        self.settings_header = box(spacing=5, classes=("settings-header",))
         title = box(Gtk.Orientation.HORIZONTAL, spacing=12)
-        title.pack_start(label(tr("Configurações do launcher"), "section-title"), True, True, 0)
+        caption = label(tr("Configurações do launcher"), "section-title")
+        caption.set_ellipsize(Pango.EllipsizeMode.END)
+        title.pack_start(caption, True, True, 0)
         self.preferences_status = label("", "status", wrap=True)
-        title.pack_start(self.preferences_status, False, False, 0)
-        apply = style(Gtk.Button(label=tr("Aplicar")), "secondary")
-        apply.set_valign(Gtk.Align.CENTER)
-        apply.connect("clicked", self.apply_preferences)
-        title.pack_end(apply, False, False, 0)
-        page.pack_start(title, False, False, 0)
+        self.apply_settings_button = style(FocusButton(label=tr("Aplicar")), "play")
+        self.apply_settings_button.set_valign(Gtk.Align.CENTER)
+        self.apply_settings_button.connect("clicked", self.apply_preferences)
+        title.pack_end(self.apply_settings_button, False, False, 0)
+        self.settings_header.pack_start(title, False, False, 0)
+        self.settings_header.pack_start(self.preferences_status, False, False, 0)
         page.pack_start(self.portable_settings(), False, False, 0)
         preferences_panel = box(spacing=12, classes=("panel", "graphics-panel"))
         preferences_panel.pack_start(label(tr("Idioma do launcher"), "panel-title"), False, False, 0)
@@ -1595,8 +1621,6 @@ class Launcher:
         preferences_panel.pack_start(self.menu_language_choice, False, False, 0)
         preferences_panel.pack_start(label(tr("Idioma da campanha"), "panel-title"), False, False, 0)
         self.campaign_language_choice = style(Gtk.ComboBoxText(), "graphics-select")
-        self.campaign_language_choice.connect("changed", self.save_campaign_language)
-        self.refresh_campaign_languages()
         preferences_panel.pack_start(self.campaign_language_choice, False, False, 0)
         preferences_panel.pack_start(label(tr("A edição importada determina os idiomas. A escolha vale na próxima abertura do jogo."), "muted", wrap=True), False, False, 0)
         preferences_panel.pack_start(label(tr("Ícones dos botões no jogo"), "panel-title"), False, False, 0)
@@ -1621,15 +1645,18 @@ class Launcher:
         self.sound_choice = style(Gtk.CheckButton(label=tr("Sons da interface")), "sound-option")
         self.sound_choice.set_active(self.preferences["ui_sounds"])
         preferences_panel.pack_start(self.sound_choice, False, False, 0)
-        preferences_panel.pack_start(self.game_option("volume", "Volume do jogo",
-                                                      choices=tuple(f"{i * 10}%" for i in range(11))),
-                                     False, False, 0)
-        self.syncing_display = True
-        try:
-            self.sync_game_option("volume", self.graphics.game_settings()["volume"])
-        finally:
-            self.syncing_display = False
+        preferences_panel.pack_start(label(tr("Volume do jogo"), "panel-title"), False, False, 0)
+        self.volume_choice = style(Gtk.ComboBoxText(), "graphics-select")
+        for index in range(11):
+            self.volume_choice.append_text(f"{index * 10}%")
+        preferences_panel.pack_start(self.volume_choice, False, False, 0)
         page.pack_start(preferences_panel, False, False, 0)
+        for control in (self.language_choice, self.menu_language_choice, self.campaign_language_choice,
+                        self.prompts_choice, self.volume_choice):
+            control.connect("changed", self.settings_changed)
+        for control in (self.health_choice, self.grip_choice, self.sound_choice):
+            control.connect("toggled", self.settings_changed)
+        self.reset_settings_form()
         return page
 
     def portable_settings(self):
@@ -1661,6 +1688,8 @@ class Launcher:
     def toggle_portable(self, *_):
         if self.busy or self.process or self.controller_process:
             self.error(tr("Feche o jogo"), tr("Feche o jogo ou termine a preparação antes de aplicar."))
+            return
+        if not self.can_leave_settings():
             return
         try:
             self.library.set_portable(not self.library.portable)
@@ -1703,24 +1732,84 @@ class Launcher:
         panel.pack_start(self.update_progress, False, False, 0)
         return panel
 
+    def settings_values(self):
+        return {"language": self.language_choice.get_active_id(),
+                "button_prompts": self.prompts_choice.get_active_id(),
+                "infinite_health": self.health_choice.get_active(),
+                "infinite_grip": self.grip_choice.get_active(),
+                "ui_sounds": self.sound_choice.get_active(),
+                "f1_language": self.menu_language_choice.get_active_id(),
+                "volume": self.volume_choice.get_active(),
+                "campaign_language": (self.campaign_language_choice.get_active_id()
+                                      if self.campaign_language_choice.get_sensitive() else None)}
+
+    def reset_settings_form(self):
+        self.syncing_settings = True
+        try:
+            self.preferences = preferences(self.library.directory)
+            self.language_choice.set_active_id(self.preferences["language"])
+            self.prompts_choice.set_active_id(self.preferences["button_prompts"])
+            self.health_choice.set_active(self.preferences["infinite_health"])
+            self.grip_choice.set_active(self.preferences["infinite_grip"])
+            self.sound_choice.set_active(self.preferences["ui_sounds"])
+            self.menu_language_choice.set_active_id(self.graphics.menu_language())
+            self.volume_choice.set_active(int(self.graphics.game_settings()["volume"]))
+            self.refresh_campaign_languages()
+            self.saved_settings = self.settings_values()
+        finally:
+            self.syncing_settings = False
+        self.settings_changed()
+
+    def settings_changed(self, *_):
+        if self.syncing_settings:
+            return
+        dirty = self.settings_values() != self.saved_settings
+        self.apply_settings_button.set_sensitive(dirty)
+        self.preferences_status.set_text(tr("Alterações não salvas") if dirty else "")
+
+    def can_leave_settings(self):
+        if self.discard_settings_dialog is not None:
+            return False
+        if self.menu_page is None or self.menu_page[0] != "settings" or self.settings_values() == self.saved_settings:
+            return True
+        focus = self.window.get_focus()
+        dialog = self.discard_settings_dialog = Gtk.MessageDialog(
+            transient_for=self.window, modal=True, destroy_with_parent=True,
+            message_type=Gtk.MessageType.WARNING, buttons=Gtk.ButtonsType.NONE,
+            text=tr("Alterações não salvas"))
+        dialog.format_secondary_text(tr("Deseja sair das configurações sem salvar suas alterações?"))
+        dialog.add_button(tr("Cancelar"), Gtk.ResponseType.CANCEL)
+        dialog.add_button(tr("Descartar alterações"), Gtk.ResponseType.REJECT)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        self.connect_dialog_feedback(dialog)
+        try:
+            discard = dialog.run() == Gtk.ResponseType.REJECT
+        finally:
+            dialog.destroy()
+            self.discard_settings_dialog = None
+        if discard:
+            self.reset_settings_form()
+        elif focus is not None and focus.get_mapped():
+            controller_focus.grab(focus)
+        return discard
+
     def apply_preferences(self, *_):
         if self.busy or self.process or self.controller_process:
             self.error(tr("Feche o jogo"), tr("Feche o jogo ou termine a preparação antes de aplicar."))
             return
-        values = {**preferences(self.library.directory), "language": self.language_choice.get_active_id(),
-                  "button_prompts": self.prompts_choice.get_active_id(),
-                  "infinite_health": self.health_choice.get_active(),
-                  "infinite_grip": self.grip_choice.get_active(),
-                  "ui_sounds": self.sound_choice.get_active()}
+        changes = {key: value for key, value in self.settings_values().items()
+                   if self.saved_settings[key] != value}
+        if not changes:
+            return
+        language_changed = "language" in changes
         try:
-            self.graphics.save_menu_language(self.menu_language_choice.get_active_id())
-            atomic_json(self.library.directory / PREFERENCES, values)
-        except OSError as exc:
+            self.library.apply_launcher_settings(changes)
+        except (OSError, ValueError) as exc:
             self.error(tr("Não foi possível salvar as configurações"), str(exc))
             return
-        self.restart_settings = values["language"] != self.preferences["language"]
-        self.preferences = values
-        self.feedback.set_enabled(values["ui_sounds"])
+        self.reset_settings_form()
+        self.restart_settings = language_changed
+        self.feedback.set_enabled(self.preferences["ui_sounds"])
         if self.restart_settings:
             Gtk.main_quit()
         else:
@@ -1941,7 +2030,8 @@ class Launcher:
         page.pack_start(label(tr("SUA ROM"), "eyebrow"),False,False,0)
         page.pack_start(label(tr("Compatível com SCUS-97472 (USA) e SCES-53326 (PAL). A primeira preparação compila seu disco localmente. Os próximos acessos reutilizam o cache da edição."),"muted",wrap=True),False,False,0)
         page.pack_start(label(tr("CRÉDITOS"), "eyebrow"),False,False,0)
-        page.pack_start(label(tr("Interface: GenissonEmilio, baseada no launcher de ForbiddenMemoriesPC.\nBase nativa: HenryKun55 / Celosia (GPL-3.0).\nRecompilador/runtime: ran-j / PS2Recomp e colaboradores.\nReferência PS2: Tenkaichi3Decomp; launcher: ForbiddenMemoriesPC / CrashBandicootPC.\nShadow of the Colossus pertence a seus respectivos titulares."),"muted",wrap=True),False,False,0)
+        page.pack_start(label(tr("Genisson Emilio lidera o desenvolvimento e a manutenção deste port para Windows, Linux e Android. Seu trabalho inclui a integração do runtime, melhorias de renderização e desempenho, controles, launcher, validação e distribuição."), "muted", wrap=True), False, False, 0)
+        page.pack_start(label(tr("O port se apoia no trabalho de HenryKun55 e colaboradores no Celosia (GPL-3.0) e de ran-j e colaboradores no PS2Recomp. Tenkaichi3Decomp é uma referência para o PS2. ForbiddenMemoriesPC e CrashBandicootPC são referências para o launcher. Shadow of the Colossus pertence a seus respectivos titulares."), "muted", wrap=True), False, False, 0)
         repository = self.repository_button("secondary")
         repository.set_halign(Gtk.Align.START)
         page.pack_start(repository, False, False, 0)
@@ -1992,35 +2082,32 @@ class Launcher:
             dialog.destroy()
 
     def refresh_campaign_languages(self):
+        boot = self.library.disc
         options = self.library.campaign_language_options()
         choice = self.campaign_language_choice
-        choice.handler_block_by_func(self.save_campaign_language)
+        saved = self.library.campaign_language_choice(options, self.preferences)
+        draft = choice.get_active_id()
+        syncing = self.syncing_settings
+        keep_draft = (not syncing and self.menu_page is not None and self.menu_page[0] == "settings"
+                      and self.settings_disc == boot and draft in options
+                      and draft != self.saved_settings["campaign_language"])
+        self.syncing_settings = True
         try:
             choice.remove_all()
             for key, name in options.items():
                 choice.append(key, name)
-            selected = self.library.campaign_language_choice(options, self.preferences)
-            if selected:
-                choice.set_active_id(selected)
+            if saved:
+                choice.set_active_id(draft if keep_draft else saved)
             else:
                 choice.append("no-disc", tr("Importe sua ROM"))
                 choice.set_active(0)
         finally:
-            choice.handler_unblock_by_func(self.save_campaign_language)
+            self.syncing_settings = syncing
         choice.set_sensitive(bool(options))
-
-    def save_campaign_language(self, choice):
-        boot = self.library.disc
-        selected = choice.get_active_id()
-        if not boot or selected not in self.library.campaign_language_options():
-            return
-        try:
-            values = self.library.save_campaign_language(selected)
-        except OSError as exc:
-            self.refresh_campaign_languages()
-            self.error(tr("Não foi possível salvar as configurações"), str(exc))
-        else:
-            self.preferences = values
+        self.settings_disc = boot
+        if not syncing:
+            self.saved_settings["campaign_language"] = saved
+            self.settings_changed()
 
     def dropped(self,widget,context,x,y,selection,info,time):
         uris=selection.get_uris()
@@ -2367,6 +2454,8 @@ class Launcher:
         Gtk.main_quit(); return False
 
     def close(self,*_):
+        if not self.can_leave_settings():
+            return True
         if self.busy or (self.library.appimage and self.process):
             self.closing=True; self.window.hide(); return True
         Gtk.main_quit(); return False
