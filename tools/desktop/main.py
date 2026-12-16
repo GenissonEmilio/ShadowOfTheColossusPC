@@ -28,12 +28,13 @@ from model import Library, SAVE_STATES_AVAILABLE, VERSION, assets_directory, ato
 from graphics import (GRAPHICS_PROFILES, LEGACY_PROFILES, MENU_LANGUAGES, VULKAN_FALLBACK,
                       WINDOW_RESOLUTIONS, GameGraphics, Graphics)
 from gamepad import Gamepad
-from language import GRAPHICS_APIS, LANGUAGES, PAL_RENDERERS, PREFERENCES, PROMPTS, activate, preferences, translate as tr
+from language import (GRAPHICS_APIS, LANGUAGES, PAL_RENDERERS, PREFERENCES, PROMPTS, SCAN_MODES,
+                      activate, preferences, translate as tr)
 from launcher_audio import LauncherAudio
 from pipeline import CompilationError, PreparationProgress
 from texture_mods import TextureMods
 from texture_pack_import import MissingTextureDumps, report_text
-from updates import RateLimitedError, check_for_update, confirm_startup, restart_with_update, stage_update
+from updates import REPOSITORY, RateLimitedError, check_for_update, confirm_startup, restart_with_update, stage_update
 
 if sys.platform.startswith("linux"):
     if getattr(sys, "frozen", False):
@@ -859,6 +860,7 @@ class Launcher:
             self.nav[key] = button
         self.check_button = self.rail_action("Verificar agora", "↻", self.check_updates)
         rail.pack_start(self.check_button, False, False, 0)
+        rail.pack_start(self.repository_button("nav"), False, False, 0)
         self.exit_button = self.rail_action("Sair", "↪", self.close)
         rail.pack_start(self.exit_button, False, False, 0)
         self.compile_button = style(FocusButton(label=tr("Compilar / atualizar")), "secondary")
@@ -884,6 +886,30 @@ class Launcher:
         button.get_accessible().set_name(tr(title))
         button.connect("clicked", callback)
         return button
+
+    def repository_button(self, appearance):
+        button = style(FocusButton(), appearance)
+        row = box(Gtk.Orientation.HORIZONTAL, 4 if appearance == "nav" else 10)
+        pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+            str(assets_directory() / "github-colossus.png"), 28, 28, True)
+        row.pack_start(Gtk.Image.new_from_pixbuf(pixbuf), False, False, 0)
+        row.pack_start(label("GitHub", "rail-label"), True, True, 0)
+        button.add(row)
+        button.get_accessible().set_name(tr("Repositório no GitHub"))
+        button.set_tooltip_text(tr("Abrir o repositório do projeto no GitHub"))
+        button.connect("clicked", lambda *_: self.open_browser(f"https://github.com/{REPOSITORY}"))
+        return button
+
+    def open_browser(self, url):
+        from desktop_services import open_url
+
+        def worker():
+            try:
+                open_url(url)
+            except OSError as exc:
+                GLib.idle_add(self.error, tr("Não foi possível abrir o aplicativo padrão"), str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def build_status_strip(self):
         strip = self.status_strip = box(Gtk.Orientation.HORIZONTAL, 12, classes=("status-strip",))
@@ -1148,6 +1174,14 @@ class Launcher:
                      tr("Tela larga adaptável")):
             aspect_options.append([text, True])
         panel.pack_start(self.aspect,False,False,0)
+        scan_row = box(spacing=6)
+        scan_row.pack_start(label(tr("Modo de varredura do jogo"), "muted"), False, False, 0)
+        self.scan_mode = style(Gtk.ComboBoxText(), "graphics-select")
+        for mode, description in zip(SCAN_MODES, ("Padrão do jogo", "Entrelaçado", "Progressivo")):
+            self.scan_mode.append(mode, tr(description))
+        self.scan_mode.connect("changed", self.save_renderer, "scan_mode", SCAN_MODES)
+        scan_row.pack_start(self.scan_mode, False, False, 0)
+        panel.pack_start(scan_row, False, False, 0)
         panel.pack_start(label(tr("Resolução da janela"), "muted"), False, False, 0)
         self.window_resolution = style(Gtk.ComboBoxText(), "graphics-select")
         self.window_resolution.append_text(tr("Automática"))
@@ -1246,6 +1280,7 @@ class Launcher:
         try:
             selected_preferences = preferences(self.library.directory)
             self.graphics_api.set_active_id(selected_preferences["graphics_api"])
+            self.scan_mode.set_active_id(selected_preferences["scan_mode"])
             pal = self.library.is_pal
             self.pal_renderer_row.set_visible(pal)
             if pal:
@@ -1639,15 +1674,7 @@ class Launcher:
             return
         update = self.update
         if self.library.appimage:
-            from desktop_services import open_url
-
-            def open_download():
-                try:
-                    open_url(update.url)
-                except OSError as exc:
-                    GLib.idle_add(self.error, tr("Não foi possível abrir o aplicativo padrão"), str(exc))
-
-            threading.Thread(target=open_download, daemon=True).start()
+            self.open_browser(update.url)
             return
         self.busy = self.updating = True
         self.refresh_prepare_controls()
@@ -1748,6 +1775,9 @@ class Launcher:
         page.pack_start(label(tr("Compatível com SCUS-97472 (USA) e SCES-53326 (PAL). A primeira preparação compila seu disco localmente. Os próximos acessos reutilizam o cache da edição."),"muted",wrap=True),False,False,0)
         page.pack_start(label(tr("CRÉDITOS"), "eyebrow"),False,False,0)
         page.pack_start(label(tr("Interface: GenissonEmilio, baseada no launcher de ForbiddenMemoriesPC.\nBase nativa: HenryKun55 / Celosia (GPL-3.0).\nRecompilador/runtime: ran-j / PS2Recomp e colaboradores.\nReferência PS2: Tenkaichi3Decomp; launcher: ForbiddenMemoriesPC / CrashBandicootPC.\nShadow of the Colossus pertence a seus respectivos titulares."),"muted",wrap=True),False,False,0)
+        repository = self.repository_button("secondary")
+        repository.set_halign(Gtk.Align.START)
+        page.pack_start(repository, False, False, 0)
         install=style(Gtk.Button(label=tr("＋  Adicionar ao menu de aplicativos")),"secondary")
         install.set_halign(Gtk.Align.START); install.connect("clicked",self.install_menu)
         page.pack_start(install,False,False,0)
@@ -1868,6 +1898,7 @@ class Launcher:
         self.texture_panel.set_sensitive(idle and not self.library.is_pal)
         self.refresh_texture_pack()
         self.campaign_language_choice.set_sensitive(idle and bool(self.library.disc))
+        self.scan_mode.set_sensitive(idle)
         assists_available = idle and bool(self.library.disc) and not self.library.is_pal
         self.health_choice.set_sensitive(assists_available)
         self.grip_choice.set_sensitive(assists_available)

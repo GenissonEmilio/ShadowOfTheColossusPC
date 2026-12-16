@@ -487,6 +487,11 @@ class Library:
         graphics.save_display(*graphics.display())
         environment = self.game_environment(test)
         selected_preferences = preferences(self.directory)
+        scan_mode = selected_preferences["scan_mode"]
+        if scan_mode != "game":
+            environment["SOTC_PROGRESSIVE_SCAN"] = "1" if scan_mode == "progressive" else "0"
+        else:
+            environment.pop("SOTC_PROGRESSIVE_SCAN", None)
         if environment.get("SOTC_GRAPHICS_API") not in GRAPHICS_APIS:
             environment["SOTC_GRAPHICS_API"] = selected_preferences["graphics_api"]
         if boot.name != PAL_BOOT and environment["SOTC_GRAPHICS_API"] == "vulkan":
@@ -544,7 +549,8 @@ class Library:
             print(f"[launcher] version={VERSION} disc={SERIAL_BY_BOOT[boot.name]} "
                   f"prompts={environment['SOTC_BUTTON_PROMPTS']} f1Language={graphics.menu_language()} "
                   f"campaignLanguage={campaign_language} launcherLanguage={selected_preferences['language']} "
-                  f"campaignChoice={campaign_choice} graphicsApiRequested={environment['SOTC_GRAPHICS_API']}",
+                  f"campaignChoice={campaign_choice} scanMode={scan_mode} "
+                  f"graphicsApiRequested={environment['SOTC_GRAPHICS_API']}",
                   file=output, flush=True)
             if boot.name == PAL_BOOT:
                 print(f"[launcher] pal_renderer={pal_renderer}", file=output, flush=True)

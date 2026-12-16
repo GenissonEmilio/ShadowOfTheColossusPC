@@ -2600,8 +2600,9 @@ namespace native_renderer::detail
                 {
                     params.mode = FullscreenMode::Downsample;
                     params.values = {1.0f / reduced.extent.width, 1.0f / reduced.extent.height, 0.0f, 0.0f};
-                    params.count = std::min(extent.width / reduced.extent.width,
-                                            extent.height / reduced.extent.height) >= 4u ? 4u : 2u;
+                    // Keep coverage when either axis exceeds two bilinear samples.
+                    params.count = extent.width > 4u * reduced.extent.width ||
+                                   extent.height > 4u * reduced.extent.height ? 4u : 2u;
                 }
                 if (!check(m_effects.draw(m_cmd, reduced.framebuffer, reduced.extent, target.shadowMask->view, params),
                            "sample the shadow mask") ||

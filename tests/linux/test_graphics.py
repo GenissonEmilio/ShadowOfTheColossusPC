@@ -11,7 +11,7 @@ import zlib
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"tools/desktop"))
 from graphics import Graphics
 from gpu import amd_environment, amd_is_integrated, nvidia_environment, prefer_discrete_gpu, prefer_windows_gpu, switcheroo_environment
-from model import BOOT, PAL_BOOT, Library
+from model import BOOT, PAL_BOOT, PREFERENCES, Library, atomic_json
 from texture_mods import TextureMods
 from texture_pack_import import MissingTextureDumps, pcsx2_id
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"tools/linux"))
@@ -46,6 +46,20 @@ class GraphicsTests(unittest.TestCase):
         graphics.save_display(True, 3)
         self.assertEqual(graphics.display(), (True, 3))
         self.assertEqual(graphics.upscaling(), (4, True))
+
+    def test_scan_mode_is_forwarded_on_desktop_launch(self):
+        with patch.object(self.library, "prepare_game", return_value=self.folder / "game"), \
+             patch("gpu.prefer_discrete_gpu"), patch("gpu.prefer_windows_gpu"), patch("model.subprocess.Popen") as launch, \
+             patch.dict(os.environ, {"SOTC_PROGRESSIVE_SCAN": "1"}):
+            for boot in (BOOT, PAL_BOOT):
+                disc = self.folder / boot
+                disc.touch()
+                self.library.state["disc"] = str(disc)
+                for mode, expected in (("game", None), ("progressive", "1"), ("interlaced", "0"), ("invalid", None)):
+                    with self.subTest(boot=boot, mode=mode):
+                        atomic_json(self.library.directory / PREFERENCES, {"scan_mode": mode, "language": "en"})
+                        self.library.launch()
+                        self.assertEqual(launch.call_args.kwargs["env"].get("SOTC_PROGRESSIVE_SCAN"), expected)
 
     def test_menu_language_round_trips_without_overwriting_video_settings(self):
         self.assertEqual(self.graphics.menu_language(), "0")

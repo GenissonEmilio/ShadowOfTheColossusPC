@@ -3799,9 +3799,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 // GS's 256 -> 128 -> 256 footprint at every render scale.
                 if (shadowMask.width >= 2u * filtered->width && shadowMask.height >= 2u * filtered->height)
                 {
-                    const float taps = std::min(shadowMask.width / filtered->width,
-                                                shadowMask.height / filtered->height) >= 4u ? 4.0f : 2.0f;
-                    const float offsets[4] = {1.0f / filtered->width, 1.0f / filtered->height, taps, 0.0f};
+                    // Two bilinear samples can skip coverage once either axis spans more than four source pixels.
+                    const bool wideFootprint = shadowMask.width > 4u * filtered->width ||
+                                               shadowMask.height > 4u * filtered->height;
+                    const float offsets[4] = {1.0f / filtered->width, 1.0f / filtered->height, wideFootprint ? 4.0f : 2.0f, 0.0f};
                     bindTexture(0, shadowMask.texture);
                     quad(glowSmall[0], 19, QuadBlend::None, offsets);
                 }

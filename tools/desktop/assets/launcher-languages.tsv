@@ -414,3 +414,9 @@ O manifesto de texturas declara um formato de transparência inválido.	The text
 {matched} adaptadas · {unmatched} sem correspondência · {ambiguous} ambíguas · {ignored} ignoradas	{matched} mapped · {unmatched} unmatched · {ambiguous} ambiguous · {ignored} skipped	{matched} adaptadas · {unmatched} sin coincidencia · {ambiguous} ambiguas · {ignored} omitidas	変換 {matched} 件 · 未一致 {unmatched} 件 · 曖昧 {ambiguous} 件 · スキップ {ignored} 件
 Nenhuma textura foi adaptada. {report}	No textures were mapped. {report}	No se adaptó ninguna textura. {report}	変換できたテクスチャはありません。{report}
 O manifesto de texturas contém chaves duplicadas.	The texture manifest contains duplicate keys.	El manifiesto de texturas tiene claves duplicadas.	テクスチャマニフェストに重複したキーがあります。
+Repositório no GitHub	Repository on GitHub	Repositorio en GitHub	GitHub リポジトリ
+Abrir o repositório do projeto no GitHub	Open the project repository on GitHub	Abrir el repositorio del proyecto en GitHub	GitHub でプロジェクトのリポジトリを開く
+Modo de varredura do jogo	Game scan mode	Modo de escaneo del juego	ゲームの走査方式
+Padrão do jogo	Game default	Predeterminado del juego	ゲームの既定値
+Entrelaçado	Interlaced	Entrelazado	インターレース
+Progressivo	Progressive	Progresivo	プログレッシブ
