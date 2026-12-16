@@ -28,6 +28,7 @@
 #include "rlgl.h"
 #if !defined(__ANDROID__)
 #include "desktop_benchmark.h"
+#include "external/glad.h" // raylib loads the desktop GL entry points
 #include <future>
 #include <optional>
 #if defined(PS2X_HAVE_VULKAN)
@@ -511,6 +512,8 @@ public:
 
     ~DesktopGlScreenshots()
     {
+        if (m_fence)
+            finishReadback(true);
         if (m_window)
         {
             glfwSetKeyCallback(m_window, m_previous);
@@ -521,51 +524,203 @@ public:
 
     bool captureRequested()
     {
+        const bool reading = m_fence != nullptr;
+        if (reading)
+            finishReadback(false);
         if (!std::exchange(m_requested, false))
-            return false;
-        if (m_save.valid() && m_save.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return reading;
+        if (reading || (m_save.valid() && m_save.wait_for(std::chrono::seconds(0)) != std::future_status::ready))
         {
             std::fprintf(stderr, "[screenshot] Previous screenshot is still being saved\n");
-            return false;
+            return reading;
         }
 
         int width = 0, height = 0;
         glfwGetFramebufferSize(m_window, &width, &height);
-        if (width <= 0 || height <= 0)
+        if (width <= 0 || height <= 0 || width > std::numeric_limits<int>::max() / 4 / height)
             return false;
         // F12 arrived while polling at the end of the previous draw. Read this
         // frame's back buffer while it still contains the picture and overlays.
-        const auto started = native_renderer::nowUs();
+        m_capture = {width, height, GetTime(), native_renderer::nowUs(), 0};
         rlDrawRenderBatchActive();
-        std::unique_ptr<void, decltype(&MemFree)> pixels(rlReadScreenPixels(width, height), MemFree);
-        if (!pixels)
+        Pixels pixels(nullptr, MemFree);
+        if (canSetPackState())
         {
-            std::fprintf(stderr, "[screenshot] Could not read the framebuffer\n");
-            return true;
+            const PackState state;
+            if (!canReadAsync() || !beginReadback())
+            {
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+                pixels.reset(rlReadScreenPixels(width, height));
+            }
         }
-        char name[32];
-        std::snprintf(name, sizeof(name), "screenshot%03u.png", m_count++);
-        std::fprintf(stderr, "[screenshot] t=%.3f steadyUs=%llu file=%s readbackMs=%.2f\n", GetTime(),
-                     static_cast<unsigned long long>(started), name,
-                     (native_renderer::nowUs() - started) / 1000.0);
-        try
-        {
-            m_save = std::async(std::launch::async, [image = std::move(pixels), path = std::string(name), width, height]() mutable {
-                const auto started = native_renderer::nowUs();
-                const bool saved = ExportImage({image.get(), width, height, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8}, path.c_str());
-                image.reset();
-                std::fprintf(stderr, "[screenshot] file=%s saved=%d exportMs=%.2f\n", path.c_str(), saved ? 1 : 0,
-                             (native_renderer::nowUs() - started) / 1000.0);
-            });
-        }
-        catch (const std::system_error &e)
-        {
-            std::fprintf(stderr, "[screenshot] Could not start PNG export: %s\n", e.what());
-        }
+        else
+            pixels.reset(rlReadScreenPixels(width, height));
+        m_capture.submitUs = native_renderer::nowUs() - m_capture.started;
+        // EndDrawing swaps the window immediately afterward and submits the commands.
+        if (!m_fence)
+            savePixels(std::move(pixels), false, 0, 0);
         return true;
     }
 
 private:
+    using Pixels = std::unique_ptr<void, decltype(&MemFree)>;
+
+    struct Capture
+    {
+        int width, height;
+        double time;
+        uint64_t started, submitUs;
+        int bytes() const { return width * height * 4; }
+    };
+
+    // Capture the window's back buffer into tightly packed RGBA pixels without
+    // changing the read framebuffer or pixel-pack state for the next GL call.
+    struct PackState
+    {
+        PackState()
+        {
+            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &framebuffer);
+            if (framebuffer)
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+            glGetIntegerv(GL_READ_BUFFER, &readBuffer);
+            if (readBuffer != GL_BACK)
+                glReadBuffer(GL_BACK);
+            glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &buffer);
+            for (size_t i = 0; i < parameters.size(); ++i)
+            {
+                glGetIntegerv(parameters[i], &values[i]);
+                glPixelStorei(parameters[i], i == 0 ? 1 : 0);
+            }
+        }
+
+        ~PackState()
+        {
+            for (size_t i = 0; i < parameters.size(); ++i)
+                glPixelStorei(parameters[i], values[i]);
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer);
+            if (readBuffer != GL_BACK)
+                glReadBuffer(readBuffer);
+            if (framebuffer)
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+        }
+
+        static constexpr std::array<GLenum, 4> parameters{GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS};
+        std::array<GLint, parameters.size()> values{};
+        GLint framebuffer = 0, readBuffer = 0, buffer = 0;
+    };
+
+    static bool canSetPackState()
+    {
+        return GLAD_GL_VERSION_3_0 && glGetIntegerv && glBindFramebuffer && glReadBuffer && glBindBuffer && glPixelStorei;
+    }
+
+    static bool canReadAsync()
+    {
+        return GLAD_GL_VERSION_3_3 && glGenBuffers && glBufferData && glDeleteBuffers && glGetBufferParameteriv &&
+               glReadPixels && glGetError && glFenceSync && glClientWaitSync && glDeleteSync && glMapBufferRange && glUnmapBuffer;
+    }
+
+    bool beginReadback()
+    {
+        glGenBuffers(1, &m_buffer);
+        if (!m_buffer)
+            return false;
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, m_buffer);
+        glBufferData(GL_PIXEL_PACK_BUFFER, m_capture.bytes(), nullptr, GL_STREAM_READ);
+        GLint size = 0;
+        glGetBufferParameteriv(GL_PIXEL_PACK_BUFFER, GL_BUFFER_SIZE, &size);
+        if (size == m_capture.bytes())
+        {
+            glReadPixels(0, 0, m_capture.width, m_capture.height, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            if (glGetError() == GL_NO_ERROR)
+                m_fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        }
+        if (m_fence)
+            return true;
+        glDeleteBuffers(1, &m_buffer);
+        m_buffer = 0;
+        return false;
+    }
+
+    void finishReadback(bool closing)
+    {
+        const auto started = native_renderer::nowUs();
+        // A request should still be saved on exit. Only shutdown waits for GL.
+        constexpr GLuint64 shutdownTimeoutNs = 500'000'000;
+        const GLenum status = glClientWaitSync(m_fence, closing ? GL_SYNC_FLUSH_COMMANDS_BIT : 0,
+                                               closing ? shutdownTimeoutNs : 0);
+        if (status == GL_TIMEOUT_EXPIRED && !closing)
+            return;
+        const uint64_t fenceUs = native_renderer::nowUs() - m_capture.started - m_capture.submitUs;
+        Pixels pixels(nullptr, MemFree);
+        if (status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED)
+        {
+            pixels.reset(MemAlloc(m_capture.bytes()));
+            if (pixels)
+            {
+                GLint previous = 0;
+                glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &previous);
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, m_buffer);
+                const void *mapped = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, m_capture.bytes(), GL_MAP_READ_BIT);
+                if (mapped)
+                    std::memcpy(pixels.get(), mapped, m_capture.bytes());
+                if (!mapped || !glUnmapBuffer(GL_PIXEL_PACK_BUFFER))
+                    pixels.reset();
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, previous);
+            }
+        }
+        glDeleteSync(std::exchange(m_fence, nullptr));
+        glDeleteBuffers(1, &m_buffer);
+        m_buffer = 0;
+        if (status == GL_TIMEOUT_EXPIRED)
+            std::fprintf(stderr, "[screenshot] Framebuffer readback timed out during shutdown\n");
+        else
+            savePixels(std::move(pixels), true, native_renderer::nowUs() - started, fenceUs);
+    }
+
+    void savePixels(Pixels pixels, bool fromPbo, uint64_t harvestUs, uint64_t fenceUs)
+    {
+        if (!pixels)
+        {
+            std::fprintf(stderr, "[screenshot] Could not read the framebuffer\n");
+            return;
+        }
+        char name[32];
+        std::snprintf(name, sizeof(name), "screenshot%03u.png", m_count++);
+        try
+        {
+            m_save = std::async(std::launch::async, [image = std::move(pixels), path = std::string(name),
+                                                   capture = m_capture, fromPbo, harvestUs, fenceUs]() mutable {
+                const auto [width, height, time, started, submitUs] = capture;
+                std::fprintf(stderr, "[screenshot] t=%.3f steadyUs=%llu file=%s readbackMs=%.2f mode=%s submitMs=%.2f harvestMs=%.2f fenceMs=%.2f\n",
+                             time, static_cast<unsigned long long>(started), path.c_str(), (submitUs + harvestUs) / 1000.0,
+                             fromPbo ? "pbo" : "sync", submitUs / 1000.0, harvestUs / 1000.0, fenceUs / 1000.0);
+                const auto exportStarted = native_renderer::nowUs();
+                if (fromPbo)
+                {
+                    auto *data = static_cast<uint8_t *>(image.get());
+                    const size_t rowBytes = static_cast<size_t>(width) * 4;
+                    // Match rlReadScreenPixels: top-down rows and opaque alpha.
+                    for (int y = 0; y < height / 2; ++y)
+                    {
+                        auto *row = data + y * rowBytes;
+                        std::swap_ranges(row, row + rowBytes, data + (height - 1 - y) * rowBytes);
+                    }
+                    for (size_t i = 3; i < rowBytes * height; i += 4)
+                        data[i] = 255;
+                }
+                const bool saved = ExportImage({image.get(), width, height, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8}, path.c_str());
+                image.reset();
+                std::fprintf(stderr, "[screenshot] file=%s saved=%d exportMs=%.2f\n", path.c_str(), saved ? 1 : 0,
+                             (native_renderer::nowUs() - exportStarted) / 1000.0);
+            });
+        }
+        catch (const std::exception &e)
+        {
+            std::fprintf(stderr, "[screenshot] Could not start PNG export: %s\n", e.what());
+        }
+    }
+
     static void onKey(GLFWwindow *window, int key, int scancode, int action, int mods)
     {
         auto &capture = *s_active;
@@ -582,6 +737,9 @@ private:
     GLFWkeyfun m_previous = nullptr;
     bool m_requested = false;
     unsigned m_count = 0;
+    Capture m_capture{};
+    GLuint m_buffer = 0;
+    GLsync m_fence = nullptr;
     std::future<void> m_save;
 };
 
