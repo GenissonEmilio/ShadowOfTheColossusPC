@@ -2079,7 +2079,9 @@ namespace native_renderer::detail
             }
             uniforms.state[0] = textureMode;
             uniforms.state[1] = state.fresnel ? kLightFresnel : (state.lit ? kLightDiffuse : kLightNone);
-            uniforms.state[2] = m_fog.vertexFog && !state.screen && (!state.background || state.backgroundVertexFog) ? 1u : 0u;
+            const bool suppressMaterialFog = !state.background && state.order == 18u && state.backgroundVertexFog;
+            uniforms.state[2] = m_fog.vertexFog && !state.screen && !suppressMaterialFog &&
+                (!state.background || state.backgroundVertexFog) ? 1u : 0u;
             uniforms.state[3] = alphaMode;
             uniforms.alphaReference = state.alphaReference;
             uniforms.paletteOffset = paletteOffset;

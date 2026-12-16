@@ -1264,6 +1264,9 @@ fragment float4 bloomComposite(Quad in [[stage_in]], texture2d<float> src [[text
                                 [encoder setFragmentSamplerState:samplers[drawFilter][c] atIndex:c];
                             boundFilter = drawFilter;
                         }
+                        const bool suppressMaterialFog = !d.state.background && d.state.order == 18u && d.state.backgroundVertexFog;
+                        const bool vertexFog = fog.vertexFog && !d.state.screen && !suppressMaterialFog &&
+                            (!d.state.background || bgFog) && !(d.state.overlay && noOverlayFog);
                         struct
                         {
                             float start, width, steps;
@@ -1281,7 +1284,7 @@ fragment float4 bloomComposite(Quad in [[stage_in]], texture2d<float> src [[text
                             float padding[3];
                         } fp = {fog.start, fog.width, (showFog && !d.state.screen) ? -1.0f : static_cast<float>(fog.steps), (!backgroundOnly && fogOn && d.state.fogged) ? 1 : 0,
                                 {static_cast<float>(w), static_cast<float>(h)},
-                                (fog.vertexFog && !d.state.screen && (!d.state.background || bgFog) && !(d.state.overlay && noOverlayFog)) ? 1 : 0, fog.base, fog.scale,
+                                vertexFog ? 1 : 0, fog.base, fog.scale,
                                 d.state.lodK, d.state.lodScale, d.state.maxLod,
                                 {fog.colour[0], fog.colour[1], fog.colour[2], 0},
                                 {static_cast<float>(d.state.debugColour & 0xFFu) / 255.0f, static_cast<float>((d.state.debugColour >> 8) & 0xFFu) / 255.0f,

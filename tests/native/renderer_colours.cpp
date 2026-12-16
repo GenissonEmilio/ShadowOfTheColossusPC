@@ -186,6 +186,66 @@ namespace {
         check(render(true, 0, true, &cloud) == sharp,
               "layer 1 still discards transparent cutouts");
 
+        // Defeated-colossus shaft colours and alpha, across both kinds of terrain.
+        std::vector<Vertex> beamBackdrop, beamWorld, beamMesh, lateWorld;
+        appendQuad(beamBackdrop, -1.0f, 1.0f, blue, 128);
+        appendQuad(beamWorld, -1.0f, -0.35f, green, 128);
+        appendQuad(beamMesh, -1.0f, 1.0f, {254, 240, 203}, 32);
+        appendQuad(lateWorld, 0.35f, 1.0f, green, 128);
+        native_renderer::uploadMesh(10, beamBackdrop.data(), static_cast<uint32_t>(beamBackdrop.size()));
+        native_renderer::uploadMesh(11, beamWorld.data(), static_cast<uint32_t>(beamWorld.size()));
+        native_renderer::uploadMesh(12, beamMesh.data(), static_cast<uint32_t>(beamMesh.size()));
+        native_renderer::uploadMesh(13, lateWorld.data(), static_cast<uint32_t>(lateWorld.size()));
+        constexpr uint8_t beamTexel[] = {255, 255, 255, 128};
+        native_renderer::uploadTexture(3, 1, 1, beamTexel);
+        float lateMatrix[16];
+        std::copy_n(nearMatrix, 16, lateMatrix);
+        lateMatrix[0] = lateMatrix[5] = lateMatrix[15] = 8.0f;
+
+        for (const bool suppressFog : {false, true}) {
+            native_renderer::beginFrame();
+            native_renderer::Fog beamFog;
+            beamFog.vertexFog = true;
+            beamFog.base = 0.0f;
+            beamFog.colour[1] = 1.0f;
+            native_renderer::setFog(beamFog);
+            native_renderer::DrawState terrain;
+            terrain.blend = native_renderer::Blend::Opaque;
+            terrain.order = 1;
+            terrain.background = true;
+            native_renderer::draw(10, backgroundMatrix, terrain);
+            terrain.order = 2;
+            terrain.background = false;
+            native_renderer::draw(11, nearMatrix, terrain);
+            native_renderer::DrawState shaft;
+            shaft.order = 18;
+            shaft.texture = 3;
+            shaft.blend = native_renderer::Blend::Additive;
+            shaft.framebufferOnlyAlphaFail = true;
+            shaft.alphaReference = 64;
+            shaft.backgroundVertexFog = suppressFog;
+            native_renderer::draw(12, farMatrix, shaft);
+            terrain.order = 19;
+            native_renderer::draw(13, lateMatrix, terrain);
+            native_renderer::endFrame(side, side);
+
+            std::vector<uint8_t> pixels;
+            uint32_t width = 0, height = 0;
+            check(native_renderer::latestFrame(pixels, width, height) && width == side && height == side,
+                  "layer-18 beam frame readback");
+            const auto pixel = [&](uint32_t x) {
+                const uint8_t *p = pixels.data() + (side / 2u * side + x) * 4u;
+                return RGB{p[0], p[1], p[2]};
+            };
+            check(pixel(side / 4u) == green, "the beam is occluded by nearer world terrain");
+            check(pixel(side * 3u / 4u) == green, "the beam leaves depth unwritten for farther late geometry");
+            const RGB visible = pixel(side / 2u);
+            check(visible[1] >= 63 && visible[1] <= 65 && visible[2] == 255,
+                  "the beam stays visible over terrain from the separate backdrop pass");
+            check(suppressFog ? visible[0] >= 63 && visible[0] <= 65 : visible[0] == 0,
+                  "layer 18 blends the beam's authored colour when FGE is off");
+        }
+
         constexpr uint32_t wide = 1024, pillarX = 128;
         const float pillarLeft = -1.0f + 2.0f * pillarX / wide;
         std::vector<Vertex> pillar;

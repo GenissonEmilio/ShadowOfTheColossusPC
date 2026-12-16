@@ -3257,7 +3257,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     }
                 }
                 const float misc[4] = {d.state.fresnel ? -1.0f : (d.state.lit ? 1.0f : 0.0f), d.state.opacity, d.state.uvOffset[0], d.state.uvOffset[1]};
-                const bool vertexFog = fog.vertexFog && !d.state.screen && (!d.state.background || d.state.backgroundVertexFog || bgFog);
+                const bool suppressMaterialFog = !d.state.background && d.state.order == 18u && d.state.backgroundVertexFog;
+                const bool vertexFog = fog.vertexFog && !d.state.screen && !suppressMaterialFog &&
+                    (!d.state.background || d.state.backgroundVertexFog || bgFog);
 #if defined(PS2X_NATIVE_VITA)
                 // No depth texture for the zFog pass: the world before its layer
                 // blends to the background by its own depth here, slice for slice.

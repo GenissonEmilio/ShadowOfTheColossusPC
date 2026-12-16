@@ -549,6 +549,24 @@ namespace {
               "foreground geometry keeps the usual near plane");
     }
 
+    void verifyLayer18VertexFog() {
+        setup(false, false, false, false);
+        put(surface + 0x18u, 1u << 15u);
+        R5900Context ctx{};
+        SET_GPR_U32(&ctx, 4, instance);
+        SET_GPR_U32(&ctx, 5, matrix);
+        const auto verify = [&](uint32_t gifTag, bool suppressFog, const char *message) {
+            draws.clear();
+            put(surface + 0xD4u, gifTag);
+            sotc_native::modelDispHook(ram.data(), &ctx, nullptr);
+            check(draws.size() == 1 && draws[0].state.order == 18u && !draws[0].state.background &&
+                  draws[0].state.backgroundVertexFog == suppressFog, message);
+        };
+        verify(0x302EC000u, true, "layer-18 boss cloud material leaves vertex fog disabled");
+        verify(0x303EC000u, false, "layer-18 material with FGE keeps vertex fog");
+        verify(0x302E8000u, false, "layer-18 material without PRE keeps default vertex fog");
+    }
+
     void verifySceneryTrace() {
         using namespace sotc_native;
         setup(false, false, false, false);
@@ -751,6 +769,7 @@ int main(){
     verifyModelDetail(2, 3, {{0, false, true}, {3}}, 0u, 3, "maximum detail keeps coverage of the world pass as well");
     verifyAlphaMetadata();
     verifyBackdropNearClip();
+    verifyLayer18VertexFog();
     verifySceneryTrace();
     verifyClothMaterial();
     std::printf("%s: %u checks; %u failures (synthetic skinned, rigid and cloth materials, no GPU)\n",failures?"FAIL":"PASS",checks,failures);

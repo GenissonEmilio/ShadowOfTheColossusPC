@@ -2094,9 +2094,8 @@ namespace sotc_native
             return;
         logSceneryTrace();
         flush2D();
-        // The GS vertex fog (every world batch has FGE): F = base + scale / w
-        // from getFogFactor0/1 (0x1089b70/bb0), the colour as
-        // graphSetFogParam last set FOGCOL (0x118b8dc/e0/e4).
+        // GS PRIM.FGE uses F = base + scale / w from getFogFactor0/1
+        // (0x1089b70/bb0), with the last FOGCOL set by graphSetFogParam.
         {
             const float nearD = real(0x12147DCu), farD = real(0x12147E0u), nearR = real(0x12147E4u), farR = real(0x12147E8u), k = real(0x12147ECu);
             applyVertexFog(nearD, farD, nearR, farR, k, 0x0118B8DCu, fogAmount);
@@ -5538,12 +5537,16 @@ namespace sotc_native
                                  static_cast<int>(surfaceBlend(s)), static_cast<unsigned long long>(state.texture), surface, word(s + 0x18u));
             }
             state.background = state.order == 1u;
-            if (state.background && !g_palNativeCompare)
+            if (!g_palNativeCompare && (state.background || layer == 18u))
             {
-                // The layer-1 GIF tag's PRE bit enables PRIM. Its FGE
-                // bit fogs distant scenery without tinting the sky.
-                constexpr uint32_t preAndFge = (1u << 14) | (1u << 20);
-                state.backgroundVertexFog = (word(s + 0xD4u) & preAndFge) == preAndFge;
+                constexpr uint32_t pre = 1u << 14, fge = 1u << 20;
+                const uint32_t tag = word(s + 0xD4u);
+                // Layer 1 opts in for fogged scenery. Layer 18 opts out for
+                // materials such as the defeated-colossus beams. Other layer-18
+                // submitters keep default fog because they do not set the flag.
+                state.backgroundVertexFog = state.background
+                    ? (tag & (pre | fge)) == (pre | fge)
+                    : (tag & (pre | fge)) == pre;
             }
             const float nearClip = state.background && !g_palNativeCompare ?
                 usaBackdropNearClip() : native_renderer::detail::kDefaultNearClip;
