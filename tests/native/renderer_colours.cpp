@@ -17,6 +17,50 @@ namespace {
         if (!value) {std::fprintf(stderr,"FAIL: %s\n",message);std::fflush(nullptr);std::_Exit(1);}
     }
 
+    void verifyMirrorRipple(const float matrix[16]) {
+        constexpr uint32_t side = 512;
+        const auto uploadQuad = [](uint64_t mesh, float left, float right, uint8_t red, uint8_t green, uint8_t blue) {
+            const auto vertex = [=](float x, float y) {
+                return native_renderer::Vertex{x, y, 0, 0, 0, 1, 0, 0, red, green, blue, 128};
+            };
+            const std::array quad{vertex(left, -1), vertex(right, -1), vertex(right, 1),
+                                  vertex(left, -1), vertex(right, 1), vertex(left, 1)};
+            native_renderer::uploadMesh(mesh, quad.data(), quad.size());
+        };
+        uploadQuad(12, -1, 0, 255, 0, 0);
+        uploadQuad(13, 0, 1, 0, 0, 255);
+        uploadQuad(14, -1, 1, 128, 128, 128);
+        auto &tuning = native_renderer::tuning();
+        const float effectDetail = tuning.effectDetail;
+        tuning.effectDetail = 0.0f;
+        native_renderer::beginFrame();
+        native_renderer::DrawState source;
+        source.order = 12;
+        source.reflectionSource = true;
+        source.blend = native_renderer::Blend::Opaque;
+        native_renderer::draw(12, matrix, source);
+        native_renderer::draw(13, matrix, source);
+        native_renderer::DrawState mirror;
+        mirror.order = 15;
+        mirror.reflectionSample = true;
+        mirror.blend = native_renderer::Blend::Opaque;
+        // This phase shifts band 15 to blue and leaves band 16 on red at x=253.
+        mirror.mirrorRipple[0] = 2.0f;
+        mirror.mirrorRipple[1] = 64.0f;
+        native_renderer::draw(14, matrix, mirror);
+        native_renderer::endFrame(side, side);
+        tuning.effectDetail = effectDetail;
+
+        std::vector<uint8_t> pixels;
+        uint32_t width = 0, height = 0;
+        check(native_renderer::latestFrame(pixels, width, height) && width == side && height == side,
+              "ripple frame readback");
+        const auto redAtRow = [&](uint32_t y) { return pixels[(y * side + 253u) * 4u]; };
+        check(redAtRow(254) <= 1 && redAtRow(257) >= 254, "the mirror still shifts each strip");
+        check(redAtRow(255) >= 63 && redAtRow(255) <= 65 &&
+              redAtRow(256) >= 190 && redAtRow(256) <= 192, "the mirror filters between shifted rows at the strip seam");
+    }
+
     void verifyScreenFade(const float matrix[16]) {
         constexpr uint32_t side = 64;
         using Vertex = native_renderer::Vertex;
@@ -345,6 +389,7 @@ int main() {
     const auto red = [&](uint32_t x) { return rgba[(32u * w + x) * 4u]; };
     check(red(16) == 0 && red(48) >= 239, "GPU renders the pose written after draw submission");
     check(red(32) >= 239, "rewriting the palette leaves the next draw's palette intact");
+    verifyMirrorRipple(matrix);
     verifyBackdrop(matrix);
     verifyScreenFade(matrix);
     std::puts("PASS: GS colour, alpha, GPU pose and backdrop cases");std::fflush(nullptr);std::_Exit(0);

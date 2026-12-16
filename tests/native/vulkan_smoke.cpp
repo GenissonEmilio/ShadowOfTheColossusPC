@@ -28,7 +28,8 @@ enum : uint64_t
     texture = 1, halfAlphaTexture, mipAlphaTexture, lateTexture,
     textured, nearRed, farBlue, farGreen, halfAlphaRed, transparentRed, farBlendBackground, overlap, transient, skinned,
     skyTop, skyBottom, fogNear, fogMiddle, fogFar, fogLate, focusLeft, focusRight, glowLayer, bloomNear, bloomLeft, bloomLate,
-    drawPreparationMesh, eyeRigid, eyeSkinned, phaseOverlap, phaseProbe, phaseFirstTriangle, skyCloud, skyAlphaTexture, skyPillar
+    drawPreparationMesh, eyeRigid, eyeSkinned, phaseOverlap, phaseProbe, phaseFirstTriangle, skyCloud, skyAlphaTexture, skyPillar,
+    mirrorLeft, mirrorRight, mirrorQuad
 };
 
 struct Image
@@ -112,6 +113,32 @@ void publish(Backend &backend, Image &image, uint32_t w = width, uint32_t h = he
     backend.endFrame(w, h);
     require(image.read(backend) == FrameRead::Updated && image.w == w && image.h == h,
             "new frame published at the requested size");
+}
+
+void testMirrorRipple(Backend &backend, Image &image)
+{
+    uploadRect(backend, mirrorLeft, 1, red, -1, 0);
+    uploadRect(backend, mirrorRight, 1, blue, 0, 1);
+    uploadRect(backend, mirrorQuad, 1, {128, 128, 128, 128}, -1, 1);
+    DrawState source;
+    source.reflectionSource = true;
+    source.blend = Blend::Opaque;
+    DrawState mirror;
+    mirror.reflectionSample = true;
+    mirror.blend = Blend::Opaque;
+    // This phase shifts band 15 to blue and leaves band 16 on red at x=253.
+    mirror.mirrorRipple[0] = 2.0f;
+    mirror.mirrorRipple[1] = 64.0f;
+    backend.beginFrame();
+    draw(backend, mirrorLeft, 12, source);
+    draw(backend, mirrorRight, 12, source);
+    draw(backend, mirrorQuad, 15, mirror);
+    publish(backend, image, 512, 512);
+
+    pixel(image, 253, 254, blue, "the mirror keeps the upper strip shifted");
+    pixel(image, 253, 255, {64, 0, 191, 255}, "the mirror filters toward the lower strip");
+    pixel(image, 253, 256, {191, 0, 64, 255}, "the mirror filters toward the upper strip");
+    pixel(image, 253, 257, red, "the mirror keeps the lower strip shifted");
 }
 
 void testDrawPreparation(Backend &backend, Image &image)
@@ -519,6 +546,7 @@ int main()
     publish(*backend, image);
     pixel(image, 31, 23, red, "the first frame can bind the transient reflection descriptor");
 
+    testMirrorRipple(*backend, image);
     testSkinning(*backend, image);
     testEyeClipping(*backend, image);
     testDrawPreparation(*backend, image);

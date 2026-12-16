@@ -104,6 +104,33 @@ vertex VOut nativeVertex(VIn in [[stage_in]], constant float4x4 &clip [[buffer(1
     return out;
 }
 
+float rippleOffset(float band, float2 ripple)
+{
+    return (sin(2.0 * (12.0 * band + ripple.x) * 75.39822 / ripple.y) + 1.0)
+         * (6.4 * band / ripple.y + 0.2) / 256.0;
+}
+
+float3 sampleMirror(texture2d<float> mirror, float2 uv, float2 ripple)
+{
+    constexpr sampler clampLinear(address::clamp_to_edge, filter::linear);
+    if (ripple.y <= 0.0)
+        return mirror.sample(clampLinear, uv, level(0.0)).rgb;
+
+    // The GS shifts eight-row strips in its 256-row copy, then samples
+    // that copy linearly. Interpolate the shifted colors across a strip seam.
+    float row = clamp(uv.y * 256.0 - 0.5, 0.0, 255.0);
+    float upperRow = floor(row);
+    float band = floor(upperRow / 8.0);
+    float nextBand = floor(min(upperRow + 1.0, 255.0) / 8.0);
+    float x = uv.x + rippleOffset(band, ripple);
+    if (band == nextBand)
+        return mirror.sample(clampLinear, float2(x, uv.y), level(0.0)).rgb;
+    float3 upper = mirror.sample(clampLinear, float2(x, (upperRow + 0.5) / 256.0), level(0.0)).rgb;
+    float3 lower = mirror.sample(clampLinear, float2(uv.x + rippleOffset(nextBand, ripple),
+                                                   (upperRow + 1.5) / 256.0), level(0.0)).rgb;
+    return mix(upper, lower, row - upperRow);
+}
+
 fragment float4 nativeFragment(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> background [[texture(1)]],
                                texture2d<float> reflection [[texture(2)]], texture2d<float> refraction [[texture(3)]],
                                constant int &textured [[buffer(0)]], constant FogParams &fog [[buffer(1)]],
@@ -135,20 +162,10 @@ fragment float4 nativeFragment(VOut in [[stage_in]], texture2d<float> tex [[text
     }
     if (textured == 2)
     {
-        // The mirrored world at this pixel, tinted (debug.w < 0: the tint's alpha).
-        constexpr sampler clampLinear(address::clamp_to_edge, filter::linear);
         // reflectionBegin's layer 15 TEX0 is PSMCT24 with TCC 0: the mirror
         // image's alpha is never read; ALPHA 0x44 blends by the vertex alpha
-        // (microcode 1's, x VU 0x3f3 w in debug.w). The mirror as reflectionBegin
-        // ripples it: band i of 32 (8 rows of its 256) shifted right by
-        // (sin(2 (12 i + t) 24 pi / H) + 1) (0.8 x 8 i / H + 0.2) texels.
-        float2 uv = in.position.xy / fog.size;
-        if (fog.ripple.y > 0.0)
-        {
-            const float band = floor(saturate(uv.y) * 32.0);
-            uv.x += (sin(2.0 * (12.0 * band + fog.ripple.x) * 75.39822 / fog.ripple.y) + 1.0) * (0.8 * 8.0 * band / fog.ripple.y + 0.2) / 256.0;
-        }
-        float3 r = reflection.sample(clampLinear, uv).rgb;
+        // (microcode 1's, x VU 0x3f3 w in debug.w).
+        float3 r = sampleMirror(reflection, in.position.xy / fog.size, fog.ripple);
         return float4(saturate(r * fog.debug.rgb * in.color.rgb), saturate(in.color.a * -fog.debug.w));
     }
     const float lod = fog.maxLod > 0.0 ? clamp(log2(max(in.depth, 1e-3)) * fog.lodScale + fog.lodK, 0.0, fog.maxLod) : 0.0;

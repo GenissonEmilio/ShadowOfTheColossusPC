@@ -290,6 +290,33 @@ uniform vec4 uFogColour; // rgb, textured mode
 uniform vec4 uDebug;
 uniform vec4 uAlphaTest; // FB_ONLY enabled, GS byte reference, depth-only phase
 out vec4 oColor;
+
+float rippleOffset(float band, vec2 ripple)
+{
+    return (sin(2.0 * (12.0 * band + ripple.x) * 75.39822 / ripple.y) + 1.0)
+         * (6.4 * band / ripple.y + 0.2) / 256.0;
+}
+
+vec3 sampleMirror(vec2 uv, vec2 ripple)
+{
+    if (ripple.y <= 0.0)
+        return textureLod(uReflection, uv, 0.0).rgb;
+
+    // The GS shifts eight-row strips in its 256-row copy, then samples
+    // that copy linearly. Interpolate the shifted colors across a strip seam.
+    float row = clamp((1.0 - uv.y) * 256.0 - 0.5, 0.0, 255.0);
+    float upperRow = floor(row);
+    float band = floor(upperRow / 8.0);
+    float nextBand = floor(min(upperRow + 1.0, 255.0) / 8.0);
+    float x = uv.x + rippleOffset(band, ripple);
+    if (band == nextBand)
+        return textureLod(uReflection, vec2(x, uv.y), 0.0).rgb;
+    vec3 upper = textureLod(uReflection, vec2(x, 1.0 - (upperRow + 0.5) / 256.0), 0.0).rgb;
+    vec3 lower = textureLod(uReflection, vec2(uv.x + rippleOffset(nextBand, ripple),
+                                            1.0 - (upperRow + 1.5) / 256.0), 0.0).rgb;
+    return mix(upper, lower, row - upperRow);
+}
+
 void main()
 {
     float textured = uFogColour.w;
@@ -318,14 +345,8 @@ void main()
     if (textured > 1.5)
     {
         // TEX0 TCC 0: the mirror's alpha is not read; the vertex alpha (microcode 1) x VU 0x3f3 w.
-        // reflectionBegin's ripple: band i of 32 (from the top) shifted by (sin(2 (12 i + t) 24 pi / H) + 1) (6.4 i / H + 0.2) texels.
-        vec2 uv = screen;
-        if (uFogC.z > 0.0)
-        {
-            float band = floor(clamp(1.0 - uv.y, 0.0, 0.999) * 32.0);
-            uv.x += (sin(2.0 * (12.0 * band + uFogC.y) * 75.39822 / uFogC.z) + 1.0) * (6.4 * band / uFogC.z + 0.2) / 256.0;
-        }
-        oColor = vec4(clamp(texture(uReflection, uv).rgb * uDebug.rgb * vColor.rgb, 0.0, 1.0), clamp(vColor.a * -uDebug.w, 0.0, 1.0));
+        vec3 mirror = sampleMirror(screen, uFogC.yz);
+        oColor = vec4(clamp(mirror * uDebug.rgb * vColor.rgb, 0.0, 1.0), clamp(vColor.a * -uDebug.w, 0.0, 1.0));
         return;
     }
     float lod = uFogC.w > 0.0 ? clamp(log2(max(depth, 1e-3)) * uFogC.z + uFogC.y, 0.0, uFogC.w) : 0.0;
