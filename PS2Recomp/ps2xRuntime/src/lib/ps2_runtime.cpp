@@ -524,23 +524,22 @@ public:
 
     bool captureRequested()
     {
-        const bool reading = m_fence != nullptr;
-        if (reading)
-            finishReadback(false);
-        if (!std::exchange(m_requested, false))
-            return reading;
-        if (reading || (m_save.valid() && m_save.wait_for(std::chrono::seconds(0)) != std::future_status::ready))
+        if (m_fence)
         {
-            std::fprintf(stderr, "[screenshot] Previous screenshot is still being saved\n");
-            return reading;
+            finishReadback(false);
+            return true;
         }
+        if (!m_pendingRequests ||
+            (m_save.valid() && m_save.wait_for(std::chrono::seconds(0)) != std::future_status::ready))
+            return false;
 
         int width = 0, height = 0;
         glfwGetFramebufferSize(m_window, &width, &height);
         if (width <= 0 || height <= 0 || width > std::numeric_limits<int>::max() / 4 / height)
             return false;
-        // F12 arrived while polling at the end of the previous draw. Read this
-        // frame's back buffer while it still contains the picture and overlays.
+        --m_pendingRequests;
+        // Read the next available back buffer while it contains the picture
+        // and overlays. Keep only one readback or PNG export in flight.
         m_capture = {width, height, GetTime(), native_renderer::nowUs(), 0};
         rlDrawRenderBatchActive();
         Pixels pixels(nullptr, MemFree);
@@ -727,7 +726,13 @@ private:
         // Raylib's plain F12 handler encodes and writes a PNG during EndDrawing.
         // Leave Ctrl+F12 and all other keyboard events with raylib.
         if (key == GLFW_KEY_F12 && action == GLFW_PRESS && glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) != GLFW_PRESS)
-            capture.m_requested = true;
+        {
+            constexpr unsigned maxPendingRequests = 2;
+            if (capture.m_pendingRequests < maxPendingRequests)
+                ++capture.m_pendingRequests;
+            else
+                std::fprintf(stderr, "[screenshot] Capture queue is full\n");
+        }
         else if (capture.m_previous)
             capture.m_previous(window, key, scancode, action, mods);
     }
@@ -735,7 +740,7 @@ private:
     inline static DesktopGlScreenshots *s_active = nullptr;
     GLFWwindow *m_window;
     GLFWkeyfun m_previous = nullptr;
-    bool m_requested = false;
+    unsigned m_pendingRequests = 0;
     unsigned m_count = 0;
     Capture m_capture{};
     GLuint m_buffer = 0;
