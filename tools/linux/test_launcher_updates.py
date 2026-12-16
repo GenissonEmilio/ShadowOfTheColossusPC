@@ -21,7 +21,9 @@ data = out / 'profile'
 data.mkdir(exist_ok=True)
 (data / 'launcher-preferences.json').write_text(json.dumps({'language': 'pt'}))
 
-release = Update('0.4.2', 'linux-x86_64', 'fixture', 'https://github.com/fixture', 1, 'a' * 64)
+release = Update('0.4.2', 'linux-x86_64', 'fixture.tar.gz',
+                 f'https://github.com/{main.REPOSITORY}/releases/download/v0.4.2/fixture.tar.gz',
+                 1, 'a' * 64)
 responses = iter((release, None, OSError('TLS test failure')))
 calls = []
 
@@ -43,6 +45,7 @@ def settle(predicate):
     raise AssertionError('Launcher did not reach the expected update state')
 
 main.check_for_update = check
+main.fetch_release_notes = lambda update: '# Novidades\n- Ajustes.' if update == release else ''
 args = argparse.Namespace(data_dir=data, page='home', rom=None, test_game=False, screenshot=None)
 app = Launcher(args)
 try:
@@ -56,16 +59,29 @@ try:
     assert calls == [main.VERSION], calls
     assert app.update_button.get_label() == 'Atualizar para 0.4.2'
     assert app.update_status_label.get_text() == 'Versão 0.4.2 disponível.'
-    assert app.check_button.is_ancestor(app.navigation_rail) and app.check_button.is_visible()
+    assert app.check_button.get_parent() == app.update_status_label.get_parent().get_parent()
+    assert app.check_button.is_ancestor(app.status_strip) and app.check_button.is_visible()
+    assert app.more_button.is_ancestor(app.navigation_rail)
     assert app.update_button.is_ancestor(app.status_strip)
     app.set_more_options_open(True)
     assert app.stack.get_visible_child_name() == 'home' and not app.update_button.is_sensitive()
     app.set_more_options_open(False)
     assert app.check_button.is_visible() and app.update_button.is_sensitive()
+    assert app.notes_button.is_visible()
+    app.notes_button.clicked()
+    dialog = next(window for window in Gtk.Window.list_toplevels()
+                  if isinstance(window, Gtk.Dialog) and window.get_title() == 'Notas da versão 0.4.2')
+    from main import controller_focus
+    view = next(widget for widget in controller_focus.widgets(dialog) if isinstance(widget, Gtk.TextView))
+    buffer = view.get_buffer()
+    settle(lambda: buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False)
+           == 'Novidades\n• Ajustes.')
+    dialog.response(Gtk.ResponseType.CLOSE)
 
     app.check_button.clicked()
     settle(lambda: app.update_status_label.get_text() == 'O launcher já está atualizado.')
     assert not app.update_button.get_visible()
+    assert not app.notes_button.get_visible()
     assert app.check_button.get_sensitive()
 
     app.check_button.clicked()

@@ -45,7 +45,8 @@ def launcher_only_path(path, system):
     if path.startswith(("tests/", "docs/", ".github/workflows/")):
         return True
     if path in {"README.md", ".recomp.json", "recomplauncher.json", "tools/linux/reuse_compiler.py",
-                "tools/linux/test_launcher_gamepad.py", "tools/linux/test_launcher_motion.py"}:
+                "tools/linux/test_launcher_gamepad.py", "tools/linux/test_launcher_motion.py",
+                "tools/linux/test_launcher_updates.py"}:
         return True
     if system == "linux-x86_64" and path.startswith("tools/windows/"):
         return True
