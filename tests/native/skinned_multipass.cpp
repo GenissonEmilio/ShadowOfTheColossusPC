@@ -204,6 +204,38 @@ namespace {
                       "CPU pose applies the signed weight without adding a full matrix contribution");
         }
     }
+    void verifyTitleFog()
+    {
+        setup(false, false, true, false);
+        using namespace sotc_native;
+        const auto previousGsReg = std::exchange(g_gsReg, originalModel);
+        auto &tuning = native_renderer::tuning();
+        constexpr float defaultAmount = native_renderer::Tuning{}.vertexFogAmount;
+        const float previousAmount = std::exchange(tuning.vertexFogAmount, defaultAmount);
+        const auto writeGsReg = [&](uint32_t caller, uint32_t reg, uint64_t value) {
+            R5900Context ctx{};
+            SET_GPR_U32(&ctx, 31, caller);
+            SET_GPR_U32(&ctx, 4, reg);
+            SET_GPR_U64(&ctx, 5, value);
+            gsRegHook(ram.data(), &ctx, nullptr);
+        };
+
+        writeGsReg(0x010A4290u, 0x47u, 0x31001u);
+        writeGsReg(0x01403470u, 0x47u, 0x31000u);
+        check(near(consumeUsaVertexFogAmount(), defaultAmount), "ordinary GS writes keep the gameplay fog strength");
+
+        writeGsReg(0x01403470u, 0x47u, 0x31001u);
+        const float expectedTitleAmount = std::getenv("SOTC_FOG_AMOUNT") ? defaultAmount : 1.0f;
+        check(near(consumeUsaVertexFogAmount(), expectedTitleAmount), "the title backdrop uses full guest fog by default");
+        check(near(consumeUsaVertexFogAmount(), defaultAmount), "the title backdrop marker lasts one frame");
+
+        tuning.vertexFogAmount = 0.25f;
+        writeGsReg(0x01403470u, 0x47u, 0x31001u);
+        check(near(consumeUsaVertexFogAmount(), 0.25f), "a custom fog strength still applies at the title");
+        tuning.vertexFogAmount = previousAmount;
+        g_gsReg = previousGsReg;
+    }
+
     void verifyPortalBackdrop()
     {
         setup(false, false, true, false);
@@ -668,6 +700,7 @@ int main(){
     verifySignedSkinWeight(true, true);
     verifySignedSkinWeight(true, false);
     verifySignedSkinWeight(false, false);
+    verifyTitleFog();
     verifyPortalBackdrop();
     verifySpecular(true, true, 0x26);
     verifySpecular(true, false, 0x26);

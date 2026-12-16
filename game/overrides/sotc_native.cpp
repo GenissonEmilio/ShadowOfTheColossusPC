@@ -1944,6 +1944,7 @@ namespace sotc_native
     constexpr uint32_t kZFog = 0x010AC0A8u;
     PS2Runtime::RecompiledFunction g_zFog = nullptr;
     native_renderer::Fog g_fog;
+    bool g_titleBackdropDrawn = false;
 
     // The bloom chain (0x109e2a0, layer 0x14; it runs in pieces, so it is
     // seen through gsReg): a mask of what lies beyond GS Z 0x118c094 (0:
@@ -2017,7 +2018,20 @@ namespace sotc_native
             g_zFog(rdram, ctx, runtime);
     }
 
-    void applyVertexFog(float nearD, float farD, float nearR, float farR, float k, uint32_t colour)
+    float consumeUsaVertexFogAmount()
+    {
+        const float amount = native_renderer::tuning().vertexFogAmount;
+        constexpr float defaultAmount = native_renderer::Tuning{}.vertexFogAmount;
+        if (!std::exchange(g_titleBackdropDrawn, false) || amount != defaultAmount)
+            return amount;
+
+        // The reduced default was tuned for gameplay. The title backdrop
+        // uses the full fog from the guest unless the player chose an amount.
+        static const bool explicitAmount = std::getenv("SOTC_FOG_AMOUNT") != nullptr;
+        return explicitAmount ? amount : 1.0f;
+    }
+
+    void applyVertexFog(float nearD, float farD, float nearR, float farR, float k, uint32_t colour, float strength)
     {
         const native_renderer::Tuning &tune = native_renderer::tuning();
         if (!tune.vertexFog || farD == nearD)
@@ -2027,7 +2041,7 @@ namespace sotc_native
         g_fog.scale = farD * nearD * (nearR - farR) / (farD - nearD);
         // The camera packet carries two values for the microcode: F = factor1 + factor0 / w.
         g_fog.base = ((farR - nearR) * (farD + nearD) / (farD - nearD) + farR + nearR) * k * baseScale;
-        const float amount = std::max(0.0f, tune.vertexFogAmount);
+        const float amount = std::max(0.0f, strength);
         g_fog.base = 255.0f - (255.0f - g_fog.base) * amount;
         g_fog.scale *= amount;
         for (uint32_t i = 0; i < 3; ++i)
@@ -2064,13 +2078,14 @@ namespace sotc_native
         // next scene or camera can update them for its own frame.
         const uint32_t factors = kPalFogFactors;
         applyVertexFog(real(factors), real(factors + 4u), real(factors + 8u),
-                       real(factors + 12u), real(factors + 16u), kPalFogColour);
+                       real(factors + 12u), real(factors + 16u), kPalFogColour, native_renderer::tuning().vertexFogAmount);
         if (g_bloomRan && palComparisonSpan(g_cameraContext, 0x4DCu))
             g_palBloom = bloomParams(kPalBloomParams);
     }
 
     void endFrame()
     {
+        const float fogAmount = consumeUsaVertexFogAmount();
         if (g_frame == 0)
             return;
         logSceneryTrace();
@@ -2080,7 +2095,7 @@ namespace sotc_native
         // graphSetFogParam last set FOGCOL (0x118b8dc/e0/e4).
         {
             const float nearD = real(0x12147DCu), farD = real(0x12147E0u), nearR = real(0x12147E4u), farR = real(0x12147E8u), k = real(0x12147ECu);
-            applyVertexFog(nearD, farD, nearR, farR, k, 0x0118B8DCu);
+            applyVertexFog(nearD, farD, nearR, farR, k, 0x0118B8DCu, fogAmount);
             static const bool log = std::getenv("SOTC_NATIVE_LOG") != nullptr;
             static uint64_t logged = 0;
             if (log && g_frame >= logged + 300u)
@@ -3562,6 +3577,10 @@ namespace sotc_native
             syncFrame(rdram);
             const uint32_t reg = GPR_U32(ctx, 4) & 0xFFu;
             const uint64_t value = GPR_U64(ctx, 5);
+            // The SCUS title menu and title options open their layer-25
+            // backdrop packet with this TEST write.
+            if (ra == 0x01403470u && reg == 0x47u && value == 0x31001u)
+                g_titleBackdropDrawn = true;
             if (reg == 0x08u)
                 captureLifeBarClamp(ra, GPR_U32(ctx, 29), value);
             // The verified sprite's PRIM immediately follows its CLAMP.
@@ -5762,6 +5781,7 @@ namespace sotc_native {
             g_ram=runtime.memory().getRDRAM(); g_cameraContext=s.camera; g_frame=s.frame; g_frameDraws=s.frameDraws; g_modelDraws=s.modelDraws;
             g_skinnedDraws=s.skinnedDraws; g_bloomRan=s.bloom; g_requested=s.requested; g_haveViewLights=s.haveLights;
             g_meshMaterial = {};
+            g_titleBackdropDrawn = false;
             std::memcpy(g_viewLights,s.lights,sizeof(g_viewLights)); g_ptclEnvState=s.particles; g_ptclBlend=s.blend; g_ptclClamp=s.clamp;
             g_fog=s.fog; g_layers.swap(s.layers); g_2d=std::move(s.assembler); g_volume.swap(s.volume);
             native_renderer::noteFrontendMemory(0);
