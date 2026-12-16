@@ -104,6 +104,33 @@ vertex VOut nativeVertex(VIn in [[stage_in]], constant float4x4 &clip [[buffer(1
     return out;
 }
 
+float rippleOffset(float band, float2 ripple)
+{
+    return (sin(2.0 * (12.0 * band + ripple.x) * 75.39822 / ripple.y) + 1.0)
+         * (6.4 * band / ripple.y + 0.2) / 256.0;
+}
+
+float3 sampleMirror(texture2d<float> mirror, float2 uv, float2 ripple)
+{
+    constexpr sampler clampLinear(address::clamp_to_edge, filter::linear);
+    if (ripple.y <= 0.0)
+        return mirror.sample(clampLinear, uv, level(0.0)).rgb;
+
+    // The GS shifts eight-row strips in its 256-row copy, then samples
+    // that copy linearly. Interpolate the shifted colors across a strip seam.
+    float row = clamp(uv.y * 256.0 - 0.5, 0.0, 255.0);
+    float upperRow = floor(row);
+    float band = floor(upperRow / 8.0);
+    float nextBand = floor(min(upperRow + 1.0, 255.0) / 8.0);
+    float x = uv.x + rippleOffset(band, ripple);
+    if (band == nextBand)
+        return mirror.sample(clampLinear, float2(x, uv.y), level(0.0)).rgb;
+    float3 upper = mirror.sample(clampLinear, float2(x, (upperRow + 0.5) / 256.0), level(0.0)).rgb;
+    float3 lower = mirror.sample(clampLinear, float2(uv.x + rippleOffset(nextBand, ripple),
+                                                   (upperRow + 1.5) / 256.0), level(0.0)).rgb;
+    return mix(upper, lower, row - upperRow);
+}
+
 fragment float4 nativeFragment(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]], texture2d<float> background [[texture(1)]],
                                texture2d<float> reflection [[texture(2)]], texture2d<float> refraction [[texture(3)]],
                                constant int &textured [[buffer(0)]], constant FogParams &fog [[buffer(1)]],
@@ -135,20 +162,10 @@ fragment float4 nativeFragment(VOut in [[stage_in]], texture2d<float> tex [[text
     }
     if (textured == 2)
     {
-        // The mirrored world at this pixel, tinted (debug.w < 0: the tint's alpha).
-        constexpr sampler clampLinear(address::clamp_to_edge, filter::linear);
         // reflectionBegin's layer 15 TEX0 is PSMCT24 with TCC 0: the mirror
         // image's alpha is never read; ALPHA 0x44 blends by the vertex alpha
-        // (microcode 1's, x VU 0x3f3 w in debug.w). The mirror as reflectionBegin
-        // ripples it: band i of 32 (8 rows of its 256) shifted right by
-        // (sin(2 (12 i + t) 24 pi / H) + 1) (0.8 x 8 i / H + 0.2) texels.
-        float2 uv = in.position.xy / fog.size;
-        if (fog.ripple.y > 0.0)
-        {
-            const float band = floor(saturate(uv.y) * 32.0);
-            uv.x += (sin(2.0 * (12.0 * band + fog.ripple.x) * 75.39822 / fog.ripple.y) + 1.0) * (0.8 * 8.0 * band / fog.ripple.y + 0.2) / 256.0;
-        }
-        float3 r = reflection.sample(clampLinear, uv).rgb;
+        // (microcode 1's, x VU 0x3f3 w in debug.w).
+        float3 r = sampleMirror(reflection, in.position.xy / fog.size, fog.ripple);
         return float4(saturate(r * fog.debug.rgb * in.color.rgb), saturate(in.color.a * -fog.debug.w));
     }
     const float lod = fog.maxLod > 0.0 ? clamp(log2(max(in.depth, 1e-3)) * fog.lodScale + fog.lodK, 0.0, fog.maxLod) : 0.0;
@@ -1264,6 +1281,9 @@ fragment float4 bloomComposite(Quad in [[stage_in]], texture2d<float> src [[text
                                 [encoder setFragmentSamplerState:samplers[drawFilter][c] atIndex:c];
                             boundFilter = drawFilter;
                         }
+                        const bool suppressMaterialFog = !d.state.background && d.state.order == 18u && d.state.backgroundVertexFog;
+                        const bool vertexFog = fog.vertexFog && !d.state.screen && !suppressMaterialFog &&
+                            (!d.state.background || bgFog) && !(d.state.overlay && noOverlayFog);
                         struct
                         {
                             float start, width, steps;
@@ -1281,7 +1301,7 @@ fragment float4 bloomComposite(Quad in [[stage_in]], texture2d<float> src [[text
                             float padding[3];
                         } fp = {fog.start, fog.width, (showFog && !d.state.screen) ? -1.0f : static_cast<float>(fog.steps), (!backgroundOnly && fogOn && d.state.fogged) ? 1 : 0,
                                 {static_cast<float>(w), static_cast<float>(h)},
-                                (fog.vertexFog && !d.state.screen && (!d.state.background || bgFog) && !(d.state.overlay && noOverlayFog)) ? 1 : 0, fog.base, fog.scale,
+                                vertexFog ? 1 : 0, fog.base, fog.scale,
                                 d.state.lodK, d.state.lodScale, d.state.maxLod,
                                 {fog.colour[0], fog.colour[1], fog.colour[2], 0},
                                 {static_cast<float>(d.state.debugColour & 0xFFu) / 255.0f, static_cast<float>((d.state.debugColour >> 8) & 0xFFu) / 255.0f,
@@ -1359,23 +1379,28 @@ fragment float4 bloomComposite(Quad in [[stage_in]], texture2d<float> src [[text
                         });
                         quad(gsBloom[1], copySmall, false, [&](id<MTLRenderCommandEncoder> e) { [e setFragmentTexture:gsBloom[0] atIndex:0]; });
                         quad(gsBloom[2], copySmall, false, [&](id<MTLRenderCommandEncoder> e) { [e setFragmentTexture:gsBloom[1] atIndex:0]; });
-                        const float alpha = gsBloomHistory ? bloom.temporal : 0.0f;
-                        quad(gsBloom[3], temporalGsPipeline, false, [&](id<MTLRenderCommandEncoder> e)
+                        const bool temporal = bloom.temporal > 0.0f;
+                        if (temporal)
                         {
-                            [e setFragmentTexture:gsBloom[2] atIndex:0];
-                            [e setFragmentTexture:gsBloom[4] atIndex:1];
-                            [e setFragmentBytes:&alpha length:sizeof(alpha) atIndex:0];
-                        });
-                        const float r64 = 64.0f, r128 = 128.0f;
-                        quad(gsBloom[4], blur12Pipeline, false, [&](id<MTLRenderCommandEncoder> e)
-                        {
-                            [e setFragmentTexture:gsBloom[3] atIndex:0];
-                            [e setFragmentBytes:&r64 length:sizeof(r64) atIndex:0];
-                        });
-                        gsBloomHistory = true;
+                            const float alpha = gsBloomHistory ? bloom.temporal : 0.0f;
+                            quad(gsBloom[3], temporalGsPipeline, false, [&](id<MTLRenderCommandEncoder> e)
+                            {
+                                [e setFragmentTexture:gsBloom[2] atIndex:0];
+                                [e setFragmentTexture:gsBloom[4] atIndex:1];
+                                [e setFragmentBytes:&alpha length:sizeof(alpha) atIndex:0];
+                            });
+                            const float r64 = 64.0f;
+                            quad(gsBloom[4], blur12Pipeline, false, [&](id<MTLRenderCommandEncoder> e)
+                            {
+                                [e setFragmentTexture:gsBloom[3] atIndex:0];
+                                [e setFragmentBytes:&r64 length:sizeof(r64) atIndex:0];
+                            });
+                            gsBloomHistory = true;
+                        }
+                        const float r128 = 128.0f;
                         quad(gsBloom[5], blur12Pipeline, false, [&](id<MTLRenderCommandEncoder> e)
                         {
-                            [e setFragmentTexture:gsBloom[3] atIndex:0];
+                            [e setFragmentTexture:gsBloom[temporal ? 3 : 2] atIndex:0];
                             [e setFragmentBytes:&r128 length:sizeof(r128) atIndex:0];
                         });
                         quad(gsBloom[6], copySmall, false, [&](id<MTLRenderCommandEncoder> e) { [e setFragmentTexture:gsBloom[5] atIndex:0]; });

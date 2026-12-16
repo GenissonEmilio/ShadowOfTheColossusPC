@@ -200,9 +200,20 @@ namespace ps2x::iop::detail
         if (now - m_streamStatsTime < std::chrono::seconds(1))
             return;
         const int count = std::popcount(m_streamVoices[0]) + std::popcount(m_streamVoices[1]);
-        std::fprintf(stderr, "[audio-stream] mode=%s voices=%d pcm=%d mixedFrames=%llu heldFrames=%llu\n",
+        const auto steadyUs = [](const auto time) {
+            return static_cast<unsigned long long>(
+                std::chrono::duration_cast<std::chrono::microseconds>(time.time_since_epoch()).count());
+        };
+        const bool haveClock = m_streamLastCycle != kNoStreamTime;
+        const auto guestSample = haveClock ? static_cast<long long>(m_streamLastCycle / CyclesPerSample) : -1ll;
+        const auto budgetSample = haveClock ? static_cast<long long>(m_streamSample) : -1ll;
+        // The budget cursor can jump when it discards old credit. Mixed frames
+        // count the stream frames actually rendered within this time window.
+        std::fprintf(stderr, "[audio-stream] mode=%s voices=%d pcm=%d mixedFrames=%llu heldFrames=%llu "
+                             "startUs=%llu steadyUs=%llu guestSample=%lld budgetSample=%lld\n",
                      guestStreamClock() ? "guest" : "pull", count, static_cast<bool>(m_inputRefill),
-                     static_cast<unsigned long long>(m_streamFramesMixed), static_cast<unsigned long long>(m_streamFramesHeld));
+                     static_cast<unsigned long long>(m_streamFramesMixed), static_cast<unsigned long long>(m_streamFramesHeld),
+                     steadyUs(m_streamStatsTime), steadyUs(now), guestSample, budgetSample);
         m_streamFramesMixed = m_streamFramesHeld = 0u;
         m_streamStatsTime = now;
     }

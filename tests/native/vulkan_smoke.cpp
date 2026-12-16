@@ -28,7 +28,8 @@ enum : uint64_t
     texture = 1, halfAlphaTexture, mipAlphaTexture, lateTexture,
     textured, nearRed, farBlue, farGreen, halfAlphaRed, transparentRed, farBlendBackground, overlap, transient, skinned,
     skyTop, skyBottom, fogNear, fogMiddle, fogFar, fogLate, focusLeft, focusRight, glowLayer, bloomNear, bloomLeft, bloomLate,
-    drawPreparationMesh, eyeRigid, eyeSkinned, phaseOverlap, phaseProbe, phaseFirstTriangle, skyCloud, skyAlphaTexture
+    drawPreparationMesh, eyeRigid, eyeSkinned, phaseOverlap, phaseProbe, phaseFirstTriangle, skyCloud, skyAlphaTexture, skyPillar,
+    mirrorLeft, mirrorRight, mirrorQuad
 };
 
 struct Image
@@ -112,6 +113,32 @@ void publish(Backend &backend, Image &image, uint32_t w = width, uint32_t h = he
     backend.endFrame(w, h);
     require(image.read(backend) == FrameRead::Updated && image.w == w && image.h == h,
             "new frame published at the requested size");
+}
+
+void testMirrorRipple(Backend &backend, Image &image)
+{
+    uploadRect(backend, mirrorLeft, 1, red, -1, 0);
+    uploadRect(backend, mirrorRight, 1, blue, 0, 1);
+    uploadRect(backend, mirrorQuad, 1, {128, 128, 128, 128}, -1, 1);
+    DrawState source;
+    source.reflectionSource = true;
+    source.blend = Blend::Opaque;
+    DrawState mirror;
+    mirror.reflectionSample = true;
+    mirror.blend = Blend::Opaque;
+    // This phase shifts band 15 to blue and leaves band 16 on red at x=253.
+    mirror.mirrorRipple[0] = 2.0f;
+    mirror.mirrorRipple[1] = 64.0f;
+    backend.beginFrame();
+    draw(backend, mirrorLeft, 12, source);
+    draw(backend, mirrorRight, 12, source);
+    draw(backend, mirrorQuad, 15, mirror);
+    publish(backend, image, 512, 512);
+
+    pixel(image, 253, 254, blue, "the mirror keeps the upper strip shifted");
+    pixel(image, 253, 255, {64, 0, 191, 255}, "the mirror filters toward the lower strip");
+    pixel(image, 253, 256, {191, 0, 64, 255}, "the mirror filters toward the upper strip");
+    pixel(image, 253, 257, red, "the mirror keeps the lower strip shifted");
 }
 
 void testDrawPreparation(Backend &backend, Image &image)
@@ -519,6 +546,7 @@ int main()
     publish(*backend, image);
     pixel(image, 31, 23, red, "the first frame can bind the transient reflection descriptor");
 
+    testMirrorRipple(*backend, image);
     testSkinning(*backend, image);
     testEyeClipping(*backend, image);
     testDrawPreparation(*backend, image);
@@ -802,6 +830,19 @@ int main()
     pixel(image, 56, 6, blue, "far geometry fades into the nearest layer-1 surface, even when a farther one is drawn later");
     pixel(image, 56, 38, green, "backdrop sampling preserves the native top-row-first coordinates");
 
+#if !defined(__ANDROID__)
+    constexpr uint32_t wide = 1024, pillarX = 128;
+    const float pillarLeft = -1.0f + 2.0f * pillarX / wide;
+    // This pillar lies outside the two source pixels read by the old center sample.
+    uploadRect(*backend, skyPillar, 1.0f, {255, 0, 0, 128}, pillarLeft, pillarLeft + 2.0f / wide);
+    backend->beginFrame();
+    backend->setFog(fog);
+    draw(*backend, skyPillar, 1, backdrop);
+    publish(*backend, image, wide, 512);
+    pixel(image, pillarX + 1u, 256, {56, 0, 0, 255}, "the reduced wide fog backdrop retains thin pillar coverage");
+    pixel(image, pillarX - 8u, 256, {0, 0, 0, 255}, "the filtered backdrop keeps the adjacent sky clear");
+#endif
+
     auto noFog = fog;
     noFog.enabled = false;
     backend->beginFrame();
@@ -963,6 +1004,34 @@ int main()
     pixel(image, 118, 58, bloomed, "restored history participates in temporal bloom");
     drawBloom(false, 132);
     pixel(image, 118, 58, blue, "resizing discards history even when the GS bloom extent is unchanged");
+
+    if (!legacy)
+    {
+        require(backend->restoreState(savedBloom, error), "restore GS bloom before zero-alpha frames");
+        bloom.temporal = 0.0f;
+        drawBloom(false);
+        pixel(image, 118, 58, blue, "zero temporal alpha displays the current mask immediately");
+        drawBloom(true);
+        pixel(image, 118, 58, bloomed, "zero temporal alpha preserves the current frame's glow");
+        require(image.pixels[(58u * image.w + 61u) * 4u + 1u] > 0,
+                "zero temporal alpha still spreads the glow past the mask");
+        bloom.temporal = -0.5f;
+        drawBloom(false);
+        pixel(image, 118, 58, blue, "negative renderer alpha also bypasses GS bloom history");
+        std::vector<uint8_t> bypassed;
+        native_renderer::detail::HistoryState bypassedHistory;
+        require(backend->captureState(bypassed, error) &&
+                native_renderer::detail::decodeHistoryState(bypassed, bypassedHistory, error) &&
+                bypassedHistory.gsBloomPixels == history.gsBloomPixels, "zero temporal alpha keeps the last valid history");
+        bloom.temporal = 1.0f;
+        drawBloom(false);
+        pixel(image, 118, 58, bloomed, "positive temporal alpha resumes the preserved history");
+        bloom.temporal = 0.0f;
+        drawBloom(true, 132);
+        require(backend->captureState(bypassed, error) &&
+                native_renderer::detail::decodeHistoryState(bypassed, bypassedHistory, error) &&
+                !bypassedHistory.gsBloom, "zero temporal alpha does not create a history after resizing");
+    }
 
     std::printf("PASS: Vulkan geometry, frame output, depth fog, depth of field, glow and %s bloom\n",
                 legacy ? "legacy" : "GS");

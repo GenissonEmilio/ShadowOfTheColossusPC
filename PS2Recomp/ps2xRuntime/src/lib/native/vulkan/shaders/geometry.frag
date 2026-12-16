@@ -14,6 +14,32 @@ layout(location = 3) in float fogTimesW;
 
 layout(location = 0) out vec4 outColour;
 
+float rippleOffset(float band, vec2 ripple)
+{
+    return (sin(2.0 * (12.0 * band + ripple.x) * 75.39822 / ripple.y) + 1.0)
+         * (6.4 * band / ripple.y + 0.2) / 256.0;
+}
+
+vec3 sampleMirror(vec2 uv, vec2 ripple)
+{
+    if (ripple.y <= 0.0)
+        return textureLod(modelTexture, uv, 0.0).rgb;
+
+    // The GS shifts eight-row strips in its 256-row copy, then samples
+    // that copy linearly. Interpolate the shifted colors across a strip seam.
+    float row = clamp(uv.y * 256.0 - 0.5, 0.0, 255.0);
+    float upperRow = floor(row);
+    float band = floor(upperRow / 8.0);
+    float nextBand = floor(min(upperRow + 1.0, 255.0) / 8.0);
+    float x = uv.x + rippleOffset(band, ripple);
+    if (band == nextBand)
+        return textureLod(modelTexture, vec2(x, uv.y), 0.0).rgb;
+    vec3 upper = textureLod(modelTexture, vec2(x, (upperRow + 0.5) / 256.0), 0.0).rgb;
+    vec3 lower = textureLod(modelTexture, vec2(uv.x + rippleOffset(nextBand, ripple),
+                                             (upperRow + 1.5) / 256.0), 0.0).rgb;
+    return mix(upper, lower, row - upperRow);
+}
+
 void main()
 {
     uint textureMode = draw.state.x;
@@ -29,18 +55,15 @@ void main()
     {
         vec2 screen = gl_FragCoord.xy / draw.screenSize.xy;
         vec4 tint = draw.debugColour;
+        vec3 image;
         if (textureMode == TextureReflection)
         {
-            float rippleHeight = draw.textureParams.y;
-            if (rippleHeight > 0.0)
-            {
-                float band = floor(clamp(screen.y, 0.0, 0.999) * 32.0);
-                screen.x += (sin(2.0 * (12.0 * band + draw.textureParams.x) * 75.39822 / rippleHeight) + 1.0)
-                          * (6.4 * band / rippleHeight + 0.2) / 256.0;
-            }
+            image = sampleMirror(screen, draw.textureParams.xy);
             tint *= colour;
         }
-        outColour = clamp(vec4(texture(modelTexture, screen).rgb * tint.rgb, tint.a), 0.0, 1.0);
+        else
+            image = texture(modelTexture, screen).rgb;
+        outColour = clamp(vec4(image * tint.rgb, tint.a), 0.0, 1.0);
         return;
     }
 

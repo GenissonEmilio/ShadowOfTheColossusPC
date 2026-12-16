@@ -1298,7 +1298,7 @@ class Launcher:
         page.pack_start(label(tr("Mods de textura"), "section-title"), False, False, 0)
         panel = self.texture_panel = box(spacing=14, classes=("panel", "graphics-panel"))
         panel.pack_start(label(tr("Pacote de texturas"), "panel-title"), False, False, 0)
-        panel.pack_start(label(tr("Na edição USA, selecione um pacote do port, do PCSX2 ou com texture-map.json. O PCSX2 usa os PNGs originais das duas versões para conferir os IDs. As mudanças valem na próxima abertura."),
+        panel.pack_start(label(tr("Na edição USA, selecione a pasta do pacote. Para pacotes do PCSX2, use um texture-map.json pronto ou faça o pareamento com os PNGs originais das duas versões. As mudanças valem na próxima abertura."),
                                "muted", wrap=True), False, False, 0)
         self.texture_status = label("", "status", wrap=True)
         panel.pack_start(self.texture_status, False, False, 0)
@@ -1310,6 +1310,12 @@ class Launcher:
         self.texture_clear.connect("clicked", self.clear_texture_pack)
         actions.pack_start(self.texture_clear, False, False, 0)
         panel.pack_start(actions, False, False, 0)
+        self.texture_export_map = style(FocusButton(label=tr("Exportar mapa…")), "secondary")
+        self.texture_export_map.set_no_show_all(True)
+        self.texture_export_map.set_halign(Gtk.Align.START)
+        self.texture_export_map.set_tooltip_text(tr("Compartilhe o pareamento para usar o pacote sem os PNGs originais."))
+        self.texture_export_map.connect("clicked", self.export_texture_map)
+        panel.pack_start(self.texture_export_map, False, False, 0)
         panel.pack_start(Gtk.Separator(), False, False, 0)
         panel.pack_start(label(tr("Criar um mod"), "panel-title"), False, False, 0)
         panel.pack_start(label(tr("Exporte os PNGs originais, edite as imagens e mantenha os nomes e a proporção. Cada sessão exporta até 512 MiB."),
@@ -1369,7 +1375,9 @@ class Launcher:
 
     def refresh_texture_pack(self):
         folder, _ = self.texture_mods.preferences()
-        cache = self.texture_mods.active_cache(self.texture_mods.state())
+        state = self.texture_mods.state()
+        cache = self.texture_mods.active_cache(state)
+        can_export_map = bool(folder and folder.is_dir() and self.texture_mods.exportable_map(state))
         self.texture_status.set_tooltip_text(str(folder) if folder else None)
         self.texture_choose.set_sensitive(not self.texture_importing)
         self.texture_export.set_sensitive(not self.texture_importing)
@@ -1386,6 +1394,29 @@ class Launcher:
         else:
             self.texture_status.set_text(tr("Texturas originais"))
         self.texture_clear.set_sensitive(folder is not None and not self.texture_importing)
+        self.texture_export_map.set_visible(can_export_map and not self.library.is_pal)
+        self.texture_export_map.set_sensitive(not self.texture_importing)
+
+    def export_texture_map(self, *_):
+        folder, _ = self.texture_mods.preferences()
+        dialog = Gtk.FileChooserDialog(title=tr("Exportar mapa de texturas"), parent=self.window,
+                                       action=Gtk.FileChooserAction.SAVE)
+        dialog.add_buttons(tr("Cancelar"), Gtk.ResponseType.CANCEL, tr("Exportar"), Gtk.ResponseType.OK)
+        dialog.set_default_response(Gtk.ResponseType.OK)
+        dialog.set_current_folder(str(folder))
+        dialog.set_current_name("texture-map.json")
+        dialog.set_do_overwrite_confirmation(True)
+        self.configure_file_chooser(dialog)
+        destination = dialog.get_filename() if dialog.run() == Gtk.ResponseType.OK else None
+        dialog.destroy()
+        if destination:
+            try:
+                self.texture_mods.export_map(destination)
+                self.refresh_texture_pack()
+                self.texture_status.set_text(self.texture_status.get_text() + "\n" + tr(
+                    "Mapa salvo. Para reutilizá-lo, coloque o texture-map.json na mesma pasta do pacote."))
+            except (OSError, ValueError) as exc:
+                self.error(tr("Não foi possível exportar o mapa de texturas"), str(exc))
 
     def clear_texture_pack(self, *_):
         try:

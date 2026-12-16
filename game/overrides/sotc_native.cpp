@@ -100,7 +100,7 @@ namespace sotc_native
     constexpr uint32_t kPalFogFactors = 0x01223D64u, kPalFogColour = 0x0119533Cu;
     constexpr uint32_t kPalZFog = 0x010A7828u, kPalZFogParams = 0x01195ECCu;
     constexpr uint32_t kPalGsReg = 0x001C0928u, kPalTexTransRequest = 0x010A64C8u;
-    constexpr uint32_t kPalDrawFrontFog = 0x01085580u, kPalCinematicOverlaysEnd = 0x01085A78u;
+    constexpr uint32_t kPalDrawFrontFog = 0x01085580u, kPalScreenBlur = 0x01085A78u;
     constexpr uint32_t kPalBloomBegin = 0x010996F8u, kPalBloomEnd = 0x0109AF60u;
     constexpr uint32_t kPalBloomParams = 0x01195AF4u, kUsaBloomParams = 0x0118C094u;
 
@@ -1477,12 +1477,12 @@ namespace sotc_native
         const float *data() const { return vu.data(); }
         const float &operator[](size_t i) const { return vu[i]; }
     };
-    bool readChainPalette(uint32_t own, VuPalette &vu);
+    bool readChainPalette(uint32_t own, VuPalette &vu, bool allowRigid = false);
     bool readPalette(uint32_t instance, VuPalette &vu)
     {
         return readChainPalette(word(instance + 0xCu), vu);
     }
-    bool readChainPalette(uint32_t own, VuPalette &palette)
+    bool readChainPalette(uint32_t own, VuPalette &palette, bool allowRigid)
     {
         if (g_palNativeCompare && !palComparisonSpan(own, 16u))
             return false;
@@ -1492,7 +1492,11 @@ namespace sotc_native
         if (g_palNativeCompare && !palComparisonSpan(ret, 16u))
             return false;
         const uint32_t tag = word(ret), qwc = tag & 0xFFFFu;
-        if (qwc <= 5u || (g_palNativeCompare && (((tag >> 28) & 7u) != 6u || !palComparisonSpan(ret, 16u + qwc * 16u))))
+        // A rigid highlight needs the camera-space matrix from the five-qword
+        // RET. The sword unpacks four V4-32 qwords at relative offset zero.
+        if (qwc <= 5u && (!allowRigid || (tag & 0x7000FFFFu) != 0x60000005u || word(ret + 0xCu) != 0x6C048000u))
+            return false;
+        if (g_palNativeCompare && (((tag >> 28) & 7u) != 6u || !palComparisonSpan(ret, 16u + qwc * 16u)))
             return false;
         std::vector<float> &vu = palette.vu;
         if (palette.hi > palette.lo)
@@ -1677,7 +1681,8 @@ namespace sotc_native
         float opacity = 0.0f;
     };
 
-    // USA VU1 micro5: MSCAL 0x26 calls 0x0d10 and 0x28 calls 0x0ed0.
+    // USA VU1 micro5: MSCAL 0x20 and 0x28 use the posed normal's XY.
+    // MSCAL 0x26 uses the camera vector and its dot product with that normal.
     // Generate context 2's ST from the posed camera-space inputs before
     // interpolation. Its RGB comes from the material, independent of lighting.
     void shadeSpecular(native_renderer::Vertex &v, const SpecularPass &pass,
@@ -1944,6 +1949,7 @@ namespace sotc_native
     constexpr uint32_t kZFog = 0x010AC0A8u;
     PS2Runtime::RecompiledFunction g_zFog = nullptr;
     native_renderer::Fog g_fog;
+    bool g_titleBackdropDrawn = false;
 
     // The bloom chain (0x109e2a0, layer 0x14; it runs in pieces, so it is
     // seen through gsReg): a mask of what lies beyond GS Z 0x118c094 (0:
@@ -1979,9 +1985,8 @@ namespace sotc_native
         // strength; SOTC_BLOOM_SCALE overrides).
         const float scale = tune.bloomStrength;
         b.color[3] = static_cast<float>(word(params + 0xB8u) & 0xFFu) / 128.0f * scale;
-        const uint32_t temporal = word(params + 0x98u) & 0xFFu;
-        // PAL bypasses the history blend when its temporal alpha is zero.
-        b.temporal = temporal || g_palNativePreview ? static_cast<float>(temporal) / 128.0f : 1.0f;
+        // Both guest bloom chains bypass the history pass at zero temporal alpha.
+        b.temporal = static_cast<float>(word(params + 0x98u) & 0xFFu) / 128.0f;
         return b;
     }
 
@@ -2017,7 +2022,20 @@ namespace sotc_native
             g_zFog(rdram, ctx, runtime);
     }
 
-    void applyVertexFog(float nearD, float farD, float nearR, float farR, float k, uint32_t colour)
+    float consumeUsaVertexFogAmount()
+    {
+        const float amount = native_renderer::tuning().vertexFogAmount;
+        constexpr float defaultAmount = native_renderer::Tuning{}.vertexFogAmount;
+        if (!std::exchange(g_titleBackdropDrawn, false) || amount != defaultAmount)
+            return amount;
+
+        // The reduced default was tuned for gameplay. The title backdrop
+        // uses the full fog from the guest unless the player chose an amount.
+        static const bool explicitAmount = std::getenv("SOTC_FOG_AMOUNT") != nullptr;
+        return explicitAmount ? amount : 1.0f;
+    }
+
+    void applyVertexFog(float nearD, float farD, float nearR, float farR, float k, uint32_t colour, float strength)
     {
         const native_renderer::Tuning &tune = native_renderer::tuning();
         if (!tune.vertexFog || farD == nearD)
@@ -2027,7 +2045,7 @@ namespace sotc_native
         g_fog.scale = farD * nearD * (nearR - farR) / (farD - nearD);
         // The camera packet carries two values for the microcode: F = factor1 + factor0 / w.
         g_fog.base = ((farR - nearR) * (farD + nearD) / (farD - nearD) + farR + nearR) * k * baseScale;
-        const float amount = std::max(0.0f, tune.vertexFogAmount);
+        const float amount = std::max(0.0f, strength);
         g_fog.base = 255.0f - (255.0f - g_fog.base) * amount;
         g_fog.scale *= amount;
         for (uint32_t i = 0; i < 3; ++i)
@@ -2064,23 +2082,23 @@ namespace sotc_native
         // next scene or camera can update them for its own frame.
         const uint32_t factors = kPalFogFactors;
         applyVertexFog(real(factors), real(factors + 4u), real(factors + 8u),
-                       real(factors + 12u), real(factors + 16u), kPalFogColour);
+                       real(factors + 12u), real(factors + 16u), kPalFogColour, native_renderer::tuning().vertexFogAmount);
         if (g_bloomRan && palComparisonSpan(g_cameraContext, 0x4DCu))
             g_palBloom = bloomParams(kPalBloomParams);
     }
 
     void endFrame()
     {
+        const float fogAmount = consumeUsaVertexFogAmount();
         if (g_frame == 0)
             return;
         logSceneryTrace();
         flush2D();
-        // The GS vertex fog (every world batch has FGE): F = base + scale / w
-        // from getFogFactor0/1 (0x1089b70/bb0), the colour as
-        // graphSetFogParam last set FOGCOL (0x118b8dc/e0/e4).
+        // GS PRIM.FGE uses F = base + scale / w from getFogFactor0/1
+        // (0x1089b70/bb0), with the last FOGCOL set by graphSetFogParam.
         {
             const float nearD = real(0x12147DCu), farD = real(0x12147E0u), nearR = real(0x12147E4u), farR = real(0x12147E8u), k = real(0x12147ECu);
-            applyVertexFog(nearD, farD, nearR, farR, k, 0x0118B8DCu);
+            applyVertexFog(nearD, farD, nearR, farR, k, 0x0118B8DCu, fogAmount);
             static const bool log = std::getenv("SOTC_NATIVE_LOG") != nullptr;
             static uint64_t logged = 0;
             if (log && g_frame >= logged + 300u)
@@ -3092,7 +3110,7 @@ namespace sotc_native
             g_palGlyphColor = GPR_U64(ctx, 5);
         // drawFrontFog, fadeScreen and drawDemoBar build their original
         // untextured sprites, including the game-selected bar height and FIX.
-        const bool overlay = caller >= kPalDrawFrontFog && caller < kPalCinematicOverlaysEnd;
+        const bool overlay = caller >= kPalDrawFrontFog && caller < kPalScreenBlur;
         const bool bloom = caller >= kPalBloomBegin && caller < kPalBloomEnd;
         const bool ui = std::ranges::any_of(kPalPreviewUi, [caller](Range range) {
             return caller >= range.start && caller < range.end;
@@ -3562,6 +3580,10 @@ namespace sotc_native
             syncFrame(rdram);
             const uint32_t reg = GPR_U32(ctx, 4) & 0xFFu;
             const uint64_t value = GPR_U64(ctx, 5);
+            // The SCUS title menu and title options open their layer-25
+            // backdrop packet with this TEST write.
+            if (ra == 0x01403470u && reg == 0x47u && value == 0x31001u)
+                g_titleBackdropDrawn = true;
             if (reg == 0x08u)
                 captureLifeBarClamp(ra, GPR_U32(ctx, 29), value);
             // The verified sprite's PRIM immediately follows its CLAMP.
@@ -4440,6 +4462,52 @@ namespace sotc_native
         g_screenBlur(rdram, ctx, runtime);
     }
 
+    PS2Runtime::RecompiledFunction g_palScreenBlur = nullptr;
+    void palScreenBlurHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        syncFrame(rdram, runtime);
+        native_renderer::ScreenBlur b;
+        b.angle = ctx->f[12];
+        b.scale = ctx->f[13];
+        b.order = GPR_U32(ctx, 4);
+        b.steps = static_cast<int32_t>(GPR_U32(ctx, 7));
+        const auto dx = static_cast<int32_t>(GPR_U32(ctx, 8));
+        const auto dy = static_cast<int32_t>(GPR_U32(ctx, 9));
+        // The guest shifts in draw pixels. The native blur expects 512 x 448 units.
+        b.dx = static_cast<float>(dx) * (512.0f / static_cast<float>(g_palViewport.drawWidth));
+        b.dy = static_cast<float>(dy) * (448.0f / static_cast<float>(g_palViewport.drawHeight));
+        // The renderers ignore turns below the guest's minimum angle.
+        constexpr float minAngle = 0.01570796f;
+        const bool identity = b.scale == 1.0f && b.dx == 0.0f && b.dy == 0.0f && std::fabs(b.angle) < minAngle;
+        const bool validSteps = b.steps > 0 && b.steps < 64;
+        static const bool log = std::getenv("SOTC_NATIVE_LOG") != nullptr;
+        if (log)
+        {
+            static int idle = 24, moving = 12;
+            int &budget = validSteps && !identity ? moving : idle;
+            if (budget > 0)
+            {
+                --budget;
+                std::fprintf(stderr, "[sblur] frame %llu angle %g scale %g layer %u w %d a1 %d steps %d a3 %d t0 %d caller %08x\n",
+                             static_cast<unsigned long long>(g_frame), b.angle, b.scale, b.order,
+                             static_cast<int32_t>(GPR_U32(ctx, 5)), static_cast<int32_t>(GPR_U32(ctx, 6)),
+                             b.steps, dx, dy, GPR_U32(ctx, 31));
+            }
+        }
+        if (native_renderer::tuning().screenBlur && validSteps && !identity)
+            native_renderer::addScreenBlur(b);
+        g_palScreenBlur(rdram, ctx, runtime);
+    }
+
+    void installPalScreenBlurHook(PS2Runtime &runtime)
+    {
+        if (runtime.hasFunction(kPalScreenBlur))
+        {
+            g_palScreenBlur = runtime.lookupFunction(kPalScreenBlur);
+            runtime.registerFunction(kPalScreenBlur, palScreenBlurHook);
+        }
+    }
+
     // A 4 x 4 inverse (column-major); false when singular.
     bool invert4(const float *m, float *out)
     {
@@ -5254,7 +5322,7 @@ namespace sotc_native
             if (textureMode == 1u && specularOpacity > 0.0f && (word(s + 0x18u) & (1u << 5)))
             {
                 const uint32_t mscal = word(word(pk + 0x1Cu) + 0x18u);
-                if (mscal == 0x14000026u || mscal == 0x14000028u)
+                if (mscal == 0x14000020u || mscal == 0x14000026u || mscal == 0x14000028u)
                 {
                     specularTexture = surfaceTexture(header, surface, 0x3Cu);
                     if (specularTexture)
@@ -5358,7 +5426,8 @@ namespace sotc_native
                     transform = projection;
                 }
             }
-            else if (specularTexture && hasPalette && palette.lo == 0u && palette.hi >= 4u)
+            else if (specularTexture && (hasPalette || readChainPalette(word(instance + 0xCu), palette, true)) &&
+                     palette.lo == 0u && palette.hi >= 4u)
             {
                 // Rigid materials (e.g. the sword) keep their base mesh in
                 // model space. Transform only the inputs to the UV formula.
@@ -5468,12 +5537,16 @@ namespace sotc_native
                                  static_cast<int>(surfaceBlend(s)), static_cast<unsigned long long>(state.texture), surface, word(s + 0x18u));
             }
             state.background = state.order == 1u;
-            if (state.background && !g_palNativeCompare)
+            if (!g_palNativeCompare && (state.background || layer == 18u))
             {
-                // The layer-1 GIF tag's PRE bit enables PRIM. Its FGE
-                // bit fogs distant scenery without tinting the sky.
-                constexpr uint32_t preAndFge = (1u << 14) | (1u << 20);
-                state.backgroundVertexFog = (word(s + 0xD4u) & preAndFge) == preAndFge;
+                constexpr uint32_t pre = 1u << 14, fge = 1u << 20;
+                const uint32_t tag = word(s + 0xD4u);
+                // Layer 1 opts in for fogged scenery. Layer 18 opts out for
+                // materials such as the defeated-colossus beams. Other layer-18
+                // submitters keep default fog because they do not set the flag.
+                state.backgroundVertexFog = state.background
+                    ? (tag & (pre | fge)) == (pre | fge)
+                    : (tag & (pre | fge)) == pre;
             }
             const float nearClip = state.background && !g_palNativeCompare ?
                 usaBackdropNearClip() : native_renderer::detail::kDefaultNearClip;
@@ -5762,6 +5835,7 @@ namespace sotc_native {
             g_ram=runtime.memory().getRDRAM(); g_cameraContext=s.camera; g_frame=s.frame; g_frameDraws=s.frameDraws; g_modelDraws=s.modelDraws;
             g_skinnedDraws=s.skinnedDraws; g_bloomRan=s.bloom; g_requested=s.requested; g_haveViewLights=s.haveLights;
             g_meshMaterial = {};
+            g_titleBackdropDrawn = false;
             std::memcpy(g_viewLights,s.lights,sizeof(g_viewLights)); g_ptclEnvState=s.particles; g_ptclBlend=s.blend; g_ptclClamp=s.clamp;
             g_fog=s.fog; g_layers.swap(s.layers); g_2d=std::move(s.assembler); g_volume.swap(s.volume);
             native_renderer::noteFrontendMemory(0);
@@ -5824,6 +5898,7 @@ bool installSotcPalNativePreview(PS2Runtime &runtime)
     installMeshHooks(runtime);
     installPalFontHooks(runtime);
     installPalShadowHook(runtime);
+    installPalScreenBlurHook(runtime);
     if (runtime.hasFunction(kPalSolarSprite))
     {
         g_palSolarSprite = runtime.lookupFunction(kPalSolarSprite);

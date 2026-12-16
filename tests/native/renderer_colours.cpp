@@ -17,6 +17,50 @@ namespace {
         if (!value) {std::fprintf(stderr,"FAIL: %s\n",message);std::fflush(nullptr);std::_Exit(1);}
     }
 
+    void verifyMirrorRipple(const float matrix[16]) {
+        constexpr uint32_t side = 512;
+        const auto uploadQuad = [](uint64_t mesh, float left, float right, uint8_t red, uint8_t green, uint8_t blue) {
+            const auto vertex = [=](float x, float y) {
+                return native_renderer::Vertex{x, y, 0, 0, 0, 1, 0, 0, red, green, blue, 128};
+            };
+            const std::array quad{vertex(left, -1), vertex(right, -1), vertex(right, 1),
+                                  vertex(left, -1), vertex(right, 1), vertex(left, 1)};
+            native_renderer::uploadMesh(mesh, quad.data(), quad.size());
+        };
+        uploadQuad(12, -1, 0, 255, 0, 0);
+        uploadQuad(13, 0, 1, 0, 0, 255);
+        uploadQuad(14, -1, 1, 128, 128, 128);
+        auto &tuning = native_renderer::tuning();
+        const float effectDetail = tuning.effectDetail;
+        tuning.effectDetail = 0.0f;
+        native_renderer::beginFrame();
+        native_renderer::DrawState source;
+        source.order = 12;
+        source.reflectionSource = true;
+        source.blend = native_renderer::Blend::Opaque;
+        native_renderer::draw(12, matrix, source);
+        native_renderer::draw(13, matrix, source);
+        native_renderer::DrawState mirror;
+        mirror.order = 15;
+        mirror.reflectionSample = true;
+        mirror.blend = native_renderer::Blend::Opaque;
+        // This phase shifts band 15 to blue and leaves band 16 on red at x=253.
+        mirror.mirrorRipple[0] = 2.0f;
+        mirror.mirrorRipple[1] = 64.0f;
+        native_renderer::draw(14, matrix, mirror);
+        native_renderer::endFrame(side, side);
+        tuning.effectDetail = effectDetail;
+
+        std::vector<uint8_t> pixels;
+        uint32_t width = 0, height = 0;
+        check(native_renderer::latestFrame(pixels, width, height) && width == side && height == side,
+              "ripple frame readback");
+        const auto redAtRow = [&](uint32_t y) { return pixels[(y * side + 253u) * 4u]; };
+        check(redAtRow(254) <= 1 && redAtRow(257) >= 254, "the mirror still shifts each strip");
+        check(redAtRow(255) >= 63 && redAtRow(255) <= 65 &&
+              redAtRow(256) >= 190 && redAtRow(256) <= 192, "the mirror filters between shifted rows at the strip seam");
+    }
+
     void verifyScreenFade(const float matrix[16]) {
         constexpr uint32_t side = 64;
         using Vertex = native_renderer::Vertex;
@@ -35,6 +79,7 @@ namespace {
         draw.screen = true;
         draw.blend = native_renderer::Blend::Opaque;
         native_renderer::beginFrame();
+        native_renderer::setFog({});
         native_renderer::draw(7, matrix, draw);
         draw.order = 25;
         draw.blend = native_renderer::Blend::Normal;
@@ -184,6 +229,93 @@ namespace {
         cloud.framebufferOnlyAlphaFail = false;
         check(render(true, 0, true, &cloud) == sharp,
               "layer 1 still discards transparent cutouts");
+
+        // Defeated-colossus shaft colours and alpha, across both kinds of terrain.
+        std::vector<Vertex> beamBackdrop, beamWorld, beamMesh, lateWorld;
+        appendQuad(beamBackdrop, -1.0f, 1.0f, blue, 128);
+        appendQuad(beamWorld, -1.0f, -0.35f, green, 128);
+        appendQuad(beamMesh, -1.0f, 1.0f, {254, 240, 203}, 32);
+        appendQuad(lateWorld, 0.35f, 1.0f, green, 128);
+        native_renderer::uploadMesh(10, beamBackdrop.data(), static_cast<uint32_t>(beamBackdrop.size()));
+        native_renderer::uploadMesh(11, beamWorld.data(), static_cast<uint32_t>(beamWorld.size()));
+        native_renderer::uploadMesh(12, beamMesh.data(), static_cast<uint32_t>(beamMesh.size()));
+        native_renderer::uploadMesh(13, lateWorld.data(), static_cast<uint32_t>(lateWorld.size()));
+        constexpr uint8_t beamTexel[] = {255, 255, 255, 128};
+        native_renderer::uploadTexture(3, 1, 1, beamTexel);
+        float lateMatrix[16];
+        std::copy_n(nearMatrix, 16, lateMatrix);
+        lateMatrix[0] = lateMatrix[5] = lateMatrix[15] = 8.0f;
+
+        for (const bool suppressFog : {false, true}) {
+            native_renderer::beginFrame();
+            native_renderer::Fog beamFog;
+            beamFog.vertexFog = true;
+            beamFog.base = 0.0f;
+            beamFog.colour[1] = 1.0f;
+            native_renderer::setFog(beamFog);
+            native_renderer::DrawState terrain;
+            terrain.blend = native_renderer::Blend::Opaque;
+            terrain.order = 1;
+            terrain.background = true;
+            native_renderer::draw(10, backgroundMatrix, terrain);
+            terrain.order = 2;
+            terrain.background = false;
+            native_renderer::draw(11, nearMatrix, terrain);
+            native_renderer::DrawState shaft;
+            shaft.order = 18;
+            shaft.texture = 3;
+            shaft.blend = native_renderer::Blend::Additive;
+            shaft.framebufferOnlyAlphaFail = true;
+            shaft.alphaReference = 64;
+            shaft.backgroundVertexFog = suppressFog;
+            native_renderer::draw(12, farMatrix, shaft);
+            terrain.order = 19;
+            native_renderer::draw(13, lateMatrix, terrain);
+            native_renderer::endFrame(side, side);
+
+            std::vector<uint8_t> pixels;
+            uint32_t width = 0, height = 0;
+            check(native_renderer::latestFrame(pixels, width, height) && width == side && height == side,
+                  "layer-18 beam frame readback");
+            const auto pixel = [&](uint32_t x) {
+                const uint8_t *p = pixels.data() + (side / 2u * side + x) * 4u;
+                return RGB{p[0], p[1], p[2]};
+            };
+            check(pixel(side / 4u) == green, "the beam is occluded by nearer world terrain");
+            check(pixel(side * 3u / 4u) == green, "the beam leaves depth unwritten for farther late geometry");
+            const RGB visible = pixel(side / 2u);
+            check(visible[1] >= 63 && visible[1] <= 65 && visible[2] == 255,
+                  "the beam stays visible over terrain from the separate backdrop pass");
+            check(suppressFog ? visible[0] >= 63 && visible[0] <= 65 : visible[0] == 0,
+                  "layer 18 blends the beam's authored colour when FGE is off");
+        }
+
+        constexpr uint32_t wide = 1024, pillarX = 128;
+        const float pillarLeft = -1.0f + 2.0f * pillarX / wide;
+        std::vector<Vertex> pillar;
+        appendQuad(pillar, pillarLeft, pillarLeft + 2.0f / wide, red, 128);
+        native_renderer::uploadMesh(9, pillar.data(), static_cast<uint32_t>(pillar.size()));
+        native_renderer::beginFrame();
+        native_renderer::Fog fog;
+        fog.enabled = true;
+        fog.start = 2.0f;
+        fog.width = 1.0f;
+        fog.steps = 2;
+        native_renderer::setFog(fog);
+        native_renderer::DrawState background;
+        background.order = 1;
+        background.background = true;
+        background.blend = native_renderer::Blend::Opaque;
+        native_renderer::draw(9, backgroundMatrix, background);
+        native_renderer::endFrame(wide, side);
+        std::vector<uint8_t> pixels;
+        uint32_t width = 0, height = 0;
+        check(native_renderer::latestFrame(pixels, width, height) && width == wide && height == side,
+              "wide fog backdrop frame readback");
+        // The one-pixel pillar sits outside the two source pixels read by the old center sample.
+        const auto redAt = [&](uint32_t x) { return pixels[(side / 2u * wide + x) * 4u]; };
+        check(redAt(pillarX + 1u) >= 50 && redAt(pillarX + 1u) <= 65 && redAt(pillarX - 8u) == 0,
+              "the reduced wide fog backdrop retains thin pillar coverage");
     }
 }
 int main() {
@@ -257,6 +389,7 @@ int main() {
     const auto red = [&](uint32_t x) { return rgba[(32u * w + x) * 4u]; };
     check(red(16) == 0 && red(48) >= 239, "GPU renders the pose written after draw submission");
     check(red(32) >= 239, "rewriting the palette leaves the next draw's palette intact");
+    verifyMirrorRipple(matrix);
     verifyBackdrop(matrix);
     verifyScreenFade(matrix);
     std::puts("PASS: GS colour, alpha, GPU pose and backdrop cases");std::fflush(nullptr);std::_Exit(0);

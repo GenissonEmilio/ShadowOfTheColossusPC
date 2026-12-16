@@ -4,6 +4,9 @@
 #include "runtime/ee_scheduler.h"
 #include "runtime/native_renderer.h"
 #include "sotc_achievements.h"
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+#include "sotc_bow_aim.h"
+#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -297,6 +300,8 @@ namespace
         g_nativePresentation = NativePresentation::Inactive;
         g_pss = {};
         g_palPssInstalled = false;
+        if (!std::getenv("PS2X_MODULE_CAPTURE"))
+            sotc_bow_aim::install<sotc_bow_aim::pal>(runtime);
 #endif
         g_gamecoreEntry = runtime.lookupFunction(kPalGamecoreEntry);
         runtime.registerFunction(kPalGamecoreEntry, enterGamecore);

@@ -8,6 +8,7 @@
 #include <cstdio>
 #include "../../PS2Recomp/ps2xRuntime/src/lib/desktop_input.cpp"
 #include "../../PS2Recomp/ps2xRuntime/src/lib/ps2_pad.cpp"
+#include "../../game/overrides/sotc_bow_aim.h"
 #include "../../game/overrides/sotc_button_prompts.h"
 
 namespace fixture {
@@ -150,6 +151,54 @@ void testPromptAtlas()
     assert(original != source);
 }
 
+template <const sotc_bow_aim::Edition &edition>
+void testBowAim(uint32_t swordConfiguration)
+{
+    using namespace fixture;
+    constexpr uint32_t sight = 32;
+    alignas(uint32_t) uint8_t ram[64]{};
+    sotc_bow_aim::original<edition> = [](uint8_t *, R5900Context *ctx, PS2Runtime *)
+    {
+        ctx->pc = GPR_U32(ctx, 31);
+    };
+    const auto check = [&](uint32_t flags, uint32_t configuration, uint32_t caller, bool mouseAims)
+    {
+        std::memcpy(ram + sight, &flags, sizeof(flags));
+        std::memcpy(ram + sight + 8, &configuration, sizeof(configuration));
+        R5900Context ctx{};
+        SET_GPR_U32(&ctx, 4, sight);
+        SET_GPR_U32(&ctx, 31, caller);
+        ctx.f[12] = 500.0f;
+        ctx.f[13] = 0.25f;
+        ctx.f[14] = -0.75f;
+        std::thread guest([&] { sotc_bow_aim::updateSight<edition>(ram, &ctx, nullptr); });
+        guest.join();
+        assert(ctx.pc == caller && ctx.f[12] == 500.0f);
+        assert(ctx.f[13] == (mouseAims ? 1.0f : 0.25f));
+        assert(ctx.f[14] == (mouseAims ? -1.0f : -0.75f));
+    };
+    neutral();
+    delta = {32.0f, -32.0f};
+    poll();
+    check(1, edition.bowConfiguration, edition.returnAddress, true);
+    check(0, edition.bowConfiguration, edition.returnAddress, false);
+    check(1, swordConfiguration, edition.returnAddress, false);
+    check(1, edition.bowConfiguration, edition.returnAddress + 4, false);
+    desktop_input::resetAfterStateLoad();
+    check(1, edition.bowConfiguration, edition.returnAddress, false);
+    neutral();
+    neutral();
+    delta = {32.0f, -32.0f};
+    poll();
+    check(1, edition.bowConfiguration, edition.returnAddress, true);
+    menu = true;
+    poll();
+    check(1, edition.bowConfiguration, edition.returnAddress, false);
+    menu = false;
+    neutral();
+    check(1, edition.bowConfiguration, edition.returnAddress, false);
+}
+
 int main(int argc, char **argv)
 {
     using namespace fixture;
@@ -187,6 +236,8 @@ int main(int argc, char **argv)
     assert(data[4] == rx && data[5] == ry); // equal velocity at 60 / 120 Hz
     delta = {-2.5f, 0}; poll(); packet(data);
     assert(data[4] > 180 && data[5] == 128);
+    testBowAim<sotc_bow_aim::usa>(0x01465880u);
+    testBowAim<sotc_bow_aim::pal>(0x014772E0u);
     // Rightward view movement is a negative guest orbit on all desktop inputs.
     for (int sign : {1, -1}) {
         neutral(); keys[sign > 0 ? KEY_RIGHT : KEY_LEFT] = true; poll(); packet(data);
@@ -237,6 +288,7 @@ int main(int argc, char **argv)
     desktop_input::initialize();
     neutral(); keys[KEY_T] = true; delta = {-8,0}; poll(); packet(data);
     assert(!cursor && data[4] == 1 && data[5] == 128);
+    assert(desktop_input::mouseMotion().x == 0.0f && desktop_input::mouseMotion().y == 0.0f);
     // Real user configuration replaces defaults for both keyboard and mouse.
     std::ofstream(argv[1]) << "attack=66\ngrab=-4\nstart=89\nsensitivity=2\ninvert_x=1\ninvert_y=1\nmove_up=84\n";
     desktop_input::initialize();
@@ -246,6 +298,8 @@ int main(int argc, char **argv)
     assert(packet(data) == (0x8000|0x0800|0x0008) && data[7] == 1);
     neutral(); delta = {3,-3}; poll(); packet(data);
     assert(data[4] > 195 && data[5] > 195);
+    const auto motion = desktop_input::mouseMotion();
+    assert(motion.x < -0.7f && motion.y > 0.7f);
     delta = {-3,0}; poll(); packet(data);
     assert(data[4] < 60 && data[5] == 128);
     // Physical pad remains usable alongside the desktop profile.
@@ -261,6 +315,10 @@ int main(int argc, char **argv)
     physical[0].axes[GAMEPAD_AXIS_LEFT_X] = 0.7f;
     poll(); assert(prompt() == PromptStyle::Xbox); // positive intent on a generic pad
     delta = {0.45f, 0.0f}; poll(); assert(prompt() == PromptStyle::Xbox);
+    ps2pad::pollGamepads();
+    desktop_input::gamepadActivity(PromptStyle::Xbox);
+    delta = {3.0f, 0.0f}; desktop_input::poll(menu);
+    assert(desktop_input::mouseMotion().x == 0.0f);
     delta = {3.0f, 0.0f}; poll(); assert(prompt() == PromptStyle::Keyboard);
     delta = {}; poll(); assert(prompt() == PromptStyle::Keyboard); // stick held, no new input
     physical[1].index = 1;

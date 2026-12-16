@@ -74,12 +74,18 @@ namespace {
 #endif
     std::mutex mutex;
     State snapshot;
+    MouseMotion mouseSnapshot;
     PromptProfile promptSnapshot;
     PromptStyle lastStyle = PromptStyle::PlayStation, pendingPadStyle = PromptStyle::Xbox;
     bool automaticPrompts = true, pendingPad = false;
     std::atomic<bool> resetPending{false};
     using Clock = std::chrono::steady_clock;
     Clock::time_point sampledAt;
+
+    bool hasFreshSample()
+    {
+        return Clock::now() - sampledAt < std::chrono::milliseconds(250);
+    }
 
     bool validCode(int code) {
         return (code >= -7 && code <= 0) ||
@@ -176,6 +182,7 @@ void poll(bool menuBlocked)
     }
 #endif
     State next;
+    MouseMotion mouse;
     bool desktopActivity = false;
     if (!active) waitingRelease = true;
     else {
@@ -200,8 +207,13 @@ void poll(bool menuBlocked)
                 const Vector2 delta = GetMouseDelta();
                 // Convert relative motion to stick velocity, independent of host FPS.
                 const float scale = sensitivity / (std::clamp(GetFrameTime(), 0.001f, 0.1f) * 600.0f);
-                if (delta.x != 0) x = delta.x * scale * (invertX ? -1 : 1);
-                if (delta.y != 0) y = delta.y * scale * (invertY ? -1 : 1);
+                const float mouseX = delta.x * scale * (invertX ? -1 : 1);
+                const float mouseY = delta.y * scale * (invertY ? -1 : 1);
+                if (delta.x != 0) x = mouseX;
+                if (delta.y != 0) y = mouseY;
+                if (!padActivity) {
+                    mouse = {std::clamp(mouseX, -1.0f, 1.0f), std::clamp(mouseY, -1.0f, 1.0f)};
+                }
                 // Subpixel motion and the capture transition leave prompts alone.
                 desktopActivity |= delta.x * delta.x + delta.y * delta.y >= 4.0f;
             }
@@ -212,6 +224,7 @@ void poll(bool menuBlocked)
     std::lock_guard<std::mutex> lock(mutex);
     if (resetPending.load()) return;
     snapshot = next;
+    mouseSnapshot = mouse;
     sampledAt = Clock::now();
     if (automaticPrompts && active) {
         // When both arrive during one host poll, a deliberate pad input wins
@@ -232,14 +245,23 @@ void poll(bool menuBlocked)
 void resetAfterStateLoad()
 {
     std::lock_guard<std::mutex> lock(mutex);
-    snapshot = {}; sampledAt = Clock::now(); resetPending.store(true);
+    snapshot = {};
+    mouseSnapshot = {};
+    sampledAt = Clock::now();
+    resetPending.store(true);
 }
 
 State read()
 {
     std::lock_guard<std::mutex> lock(mutex);
     // Do not leave a button/stick latched if the window thread stalls.
-    return Clock::now() - sampledAt < std::chrono::milliseconds(250) ? snapshot : State{};
+    return hasFreshSample() ? snapshot : State{};
+}
+
+MouseMotion mouseMotion()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return hasFreshSample() ? mouseSnapshot : MouseMotion{};
 }
 
 PromptProfile prompts()
@@ -254,6 +276,7 @@ void initialize() {}
 void poll(bool) {}
 void gamepadActivity(PromptStyle) {}
 State read() { return {}; }
+MouseMotion mouseMotion() { return {}; }
 PromptProfile prompts()
 {
     static const PromptProfile profile{manualStyle().value_or(PromptStyle::PlayStation)};
