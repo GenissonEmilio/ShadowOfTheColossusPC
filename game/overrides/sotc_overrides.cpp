@@ -1,3 +1,4 @@
+#include "sotc_rumble.h"
 #include <cstring>
 // Shadow of the Colossus (SCUS-97472) runtime overrides.
 #include <cstdio>
@@ -854,6 +855,7 @@ namespace
 
     void applySotcOverrides(PS2Runtime &runtime)
     {
+        sotc_rumble::install<sotc_rumble::usa>(runtime);
         if (runtime.hasFunction(0x001AFFD8u) && runtime.hasFunction(0x001B00F0u) && runtime.hasFunction(0x001B0328u))
         {
             g_mallocAlign = runtime.lookupFunction(0x001AFFD8u);
