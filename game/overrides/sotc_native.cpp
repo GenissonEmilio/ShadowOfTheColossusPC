@@ -100,7 +100,7 @@ namespace sotc_native
     constexpr uint32_t kPalFogFactors = 0x01223D64u, kPalFogColour = 0x0119533Cu;
     constexpr uint32_t kPalZFog = 0x010A7828u, kPalZFogParams = 0x01195ECCu;
     constexpr uint32_t kPalGsReg = 0x001C0928u, kPalTexTransRequest = 0x010A64C8u;
-    constexpr uint32_t kPalDrawFrontFog = 0x01085580u, kPalCinematicOverlaysEnd = 0x01085A78u;
+    constexpr uint32_t kPalDrawFrontFog = 0x01085580u, kPalScreenBlur = 0x01085A78u;
     constexpr uint32_t kPalBloomBegin = 0x010996F8u, kPalBloomEnd = 0x0109AF60u;
     constexpr uint32_t kPalBloomParams = 0x01195AF4u, kUsaBloomParams = 0x0118C094u;
 
@@ -3107,7 +3107,7 @@ namespace sotc_native
             g_palGlyphColor = GPR_U64(ctx, 5);
         // drawFrontFog, fadeScreen and drawDemoBar build their original
         // untextured sprites, including the game-selected bar height and FIX.
-        const bool overlay = caller >= kPalDrawFrontFog && caller < kPalCinematicOverlaysEnd;
+        const bool overlay = caller >= kPalDrawFrontFog && caller < kPalScreenBlur;
         const bool bloom = caller >= kPalBloomBegin && caller < kPalBloomEnd;
         const bool ui = std::ranges::any_of(kPalPreviewUi, [caller](Range range) {
             return caller >= range.start && caller < range.end;
@@ -4436,27 +4436,57 @@ namespace sotc_native
         ++g_frameDraws;
     }
 
-    // ---- screenBlur (0x108a780) -------------------------------------------
+    // ---- screenBlur ------------------------------------------------------
     constexpr uint32_t kScreenBlur = 0x0108A780u;
     PS2Runtime::RecompiledFunction g_screenBlur = nullptr;
     void screenBlurHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        syncFrame(rdram);
-        static int n = 0;
-        if (std::getenv("SOTC_NATIVE_LOG") && n++ < 30)
-            std::fprintf(stderr, "[sblur] frame %llu angle %g scale %g layer %u w %d a1 %d steps %d a3 %d t0 %d\n", (unsigned long long)g_frame, ctx->f[12], ctx->f[13],
-                         GPR_U32(ctx, 4), static_cast<int32_t>(GPR_U32(ctx, 5)), static_cast<int32_t>(GPR_U32(ctx, 6)), static_cast<int32_t>(GPR_U32(ctx, 7)),
-                         static_cast<int32_t>(GPR_U32(ctx, 8)), static_cast<int32_t>(GPR_U32(ctx, 9)));
+        syncFrame(rdram, runtime);
         native_renderer::ScreenBlur b;
         b.angle = ctx->f[12];
         b.scale = ctx->f[13];
         b.order = GPR_U32(ctx, 4);
         b.steps = static_cast<int32_t>(GPR_U32(ctx, 7));
-        b.dx = static_cast<float>(static_cast<int32_t>(GPR_U32(ctx, 8)));
-        b.dy = static_cast<float>(static_cast<int32_t>(GPR_U32(ctx, 9)));
-        if (native_renderer::tuning().screenBlur && b.steps > 0 && b.steps < 64)
+        const auto dx = static_cast<int32_t>(GPR_U32(ctx, 8));
+        const auto dy = static_cast<int32_t>(GPR_U32(ctx, 9));
+        b.dx = static_cast<float>(dx);
+        b.dy = static_cast<float>(dy);
+        if (g_palNativePreview)
+        {
+            // The guest shifts in draw pixels. The native blur expects 512 x 448 units.
+            b.dx *= 512.0f / static_cast<float>(g_palViewport.drawWidth);
+            b.dy *= 448.0f / static_cast<float>(g_palViewport.drawHeight);
+        }
+        // The renderers ignore turns below the guest's minimum angle.
+        constexpr float minAngle = 0.01570796f;
+        const bool identity = b.scale == 1.0f && b.dx == 0.0f && b.dy == 0.0f && std::fabs(b.angle) < minAngle;
+        const bool visible = !identity && b.steps > 0 && b.steps < 64;
+        static const bool log = std::getenv("SOTC_NATIVE_LOG") != nullptr;
+        if (log)
+        {
+            static int idle = 24, moving = 12;
+            int &budget = visible ? moving : idle;
+            if (budget > 0)
+            {
+                --budget;
+                std::fprintf(stderr, "[sblur] frame %llu angle %g scale %g layer %u w %d a1 %d steps %d a3 %d t0 %d caller %08x\n",
+                             static_cast<unsigned long long>(g_frame), b.angle, b.scale, b.order,
+                             static_cast<int32_t>(GPR_U32(ctx, 5)), static_cast<int32_t>(GPR_U32(ctx, 6)),
+                             b.steps, dx, dy, GPR_U32(ctx, 31));
+            }
+        }
+        if (visible && native_renderer::tuning().screenBlur)
             native_renderer::addScreenBlur(b);
         g_screenBlur(rdram, ctx, runtime);
+    }
+
+    void installScreenBlurHook(PS2Runtime &runtime, uint32_t address)
+    {
+        if (runtime.hasFunction(address))
+        {
+            g_screenBlur = runtime.lookupFunction(address);
+            runtime.registerFunction(address, screenBlurHook);
+        }
     }
 
     // A 4 x 4 inverse (column-major); false when singular.
@@ -5844,6 +5874,7 @@ bool installSotcPalNativePreview(PS2Runtime &runtime)
     installMeshHooks(runtime);
     installPalFontHooks(runtime);
     installPalShadowHook(runtime);
+    installScreenBlurHook(runtime, kPalScreenBlur);
     if (runtime.hasFunction(kPalSolarSprite))
     {
         g_palSolarSprite = runtime.lookupFunction(kPalSolarSprite);
@@ -5904,11 +5935,7 @@ void installSotcNative(PS2Runtime &runtime)
         g_ptclMat = runtime.lookupFunction(kPtclMat);
         runtime.registerFunction(kPtclMat, ptclMatHook);
     }
-    if (runtime.hasFunction(kScreenBlur))
-    {
-        g_screenBlur = runtime.lookupFunction(kScreenBlur);
-        runtime.registerFunction(kScreenBlur, screenBlurHook);
-    }
+    installScreenBlurHook(runtime, kScreenBlur);
     installMeshHooks(runtime);
     if (runtime.hasFunction(kZFog))
     {
