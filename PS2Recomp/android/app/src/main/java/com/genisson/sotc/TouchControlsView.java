@@ -75,6 +75,8 @@ public final class TouchControlsView extends View {
     private boolean invertCameraX;
     private boolean invertCameraY;
     private boolean gameplayControlsEnabled;
+    private boolean hideWithController;
+    private boolean physicalControllerConnected;
     private boolean editing;
     private boolean cameraIdlePosted;
     private boolean touchSequence;
@@ -111,6 +113,7 @@ public final class TouchControlsView extends View {
         invertCameraX = preferences.getBoolean("invert-camera-x", false);
         invertCameraY = preferences.getBoolean("invert-camera-y", false);
         gameplayControlsEnabled = preferences.getBoolean("gameplay-controls-enabled", true);
+        hideWithController = preferences.getBoolean("hide-with-controller", true);
         input.configureCamera(cameraSensitivity, invertCameraX, invertCameraY);
         for (Control control : controls) restoreControlPosition(control);
         restoreControlPosition(menu);
@@ -202,9 +205,38 @@ public final class TouchControlsView extends View {
 
     void setGameplayControlsEnabled(boolean enabled) {
         if (gameplayControlsEnabled == enabled) return;
-        releaseAll();
+        boolean wasVisible = gameplayControlsVisible();
         gameplayControlsEnabled = enabled;
         preferences.edit().putBoolean("gameplay-controls-enabled", enabled).apply();
+        updateGameplayControlsVisibility(wasVisible);
+    }
+
+    boolean hidesWithController() {
+        return hideWithController;
+    }
+
+    void setHideWithController(boolean enabled) {
+        if (hideWithController == enabled) return;
+        boolean wasVisible = gameplayControlsVisible();
+        hideWithController = enabled;
+        preferences.edit().putBoolean("hide-with-controller", enabled).apply();
+        updateGameplayControlsVisibility(wasVisible);
+    }
+
+    void setPhysicalControllerConnected(boolean connected) {
+        if (physicalControllerConnected == connected) return;
+        boolean wasVisible = gameplayControlsVisible();
+        physicalControllerConnected = connected;
+        updateGameplayControlsVisibility(wasVisible);
+    }
+
+    private boolean gameplayControlsVisible() {
+        return gameplayControlsEnabled && !(hideWithController && physicalControllerConnected);
+    }
+
+    private void updateGameplayControlsVisibility(boolean wasVisible) {
+        if (wasVisible == gameplayControlsVisible()) return;
+        if (!editing) releaseAll();
         invalidate();
     }
 
@@ -268,6 +300,7 @@ public final class TouchControlsView extends View {
         invertCameraX = false;
         invertCameraY = false;
         gameplayControlsEnabled = true;
+        hideWithController = true;
         applyCameraSettings();
         clearSavedLayout(preferences.edit().clear());
     }
@@ -437,7 +470,7 @@ public final class TouchControlsView extends View {
             }
             return;
         }
-        if (!editing && !gameplayControlsEnabled) return;
+        if (!editing && !gameplayControlsVisible()) return;
         Control control = controlAt(x, y);
         if (editing) {
             if (dragPointer == -1 && control != null) {
@@ -475,7 +508,7 @@ public final class TouchControlsView extends View {
             }
             return;
         }
-        if (!gameplayControlsEnabled) return;
+        if (!gameplayControlsVisible()) return;
         int cameraIndex = event.findPointerIndex(input.cameraPointerId());
         if (cameraIndex >= 0) {
             for (int sample = 0; sample < event.getHistorySize(); sample++) {
@@ -644,7 +677,7 @@ public final class TouchControlsView extends View {
         if (editing) {
             drawEditor(canvas);
         }
-        if (editing || gameplayControlsEnabled) {
+        if (editing || gameplayControlsVisible()) {
             drawDpad(canvas);
             for (Control control : controls) {
                 if (control == movement) {

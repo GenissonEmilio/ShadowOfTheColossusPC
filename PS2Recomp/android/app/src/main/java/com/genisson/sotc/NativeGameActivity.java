@@ -178,6 +178,7 @@ public final class NativeGameActivity extends NativeActivity {
                 menuAction();
             }
         });
+        controls.setPhysicalControllerConnected(controller.hasConnectedController());
         gameOverlay.setOnApplyWindowInsetsListener((view, insets) -> {
             overlayInsets = insets;
             updateOverlayBounds();
@@ -450,6 +451,7 @@ public final class NativeGameActivity extends NativeActivity {
         if (controller == null) return;
         if (lastController >= 0 && !controller.hasDevice(lastController)) nativeReleaseInput();
         lastController = controller.activeDeviceId();
+        controls.setPhysicalControllerConnected(controller.hasConnectedController());
         sendInputs();
     }
 
