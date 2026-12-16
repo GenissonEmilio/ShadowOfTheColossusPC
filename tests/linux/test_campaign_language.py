@@ -160,3 +160,31 @@ class CampaignLanguageTests(unittest.TestCase):
         self.assertEqual(self.library.campaign_language(), "es")
         self.select_disc("SCUS_974.72")
         self.assertEqual(self.library.campaign_language(), "en")
+
+    def test_apply_settings_saves_host_and_disc_fields_together(self):
+        self.select_disc("SCUS_974.72")
+        self.save_languages({"SCES-53326": "fr"})
+        graphics = Graphics(self.library)
+        graphics.save_game_setting("render_scale", 2.25)
+        self.library.apply_launcher_settings({"button_prompts": "xbox", "f1_language": "2",
+                                              "volume": 6, "campaign_language": "en"})
+        self.assertEqual(graphics.menu_language(), "2")
+        self.assertEqual(graphics.campaign_language(), "en")
+        self.assertEqual(graphics.game_settings()["volume"], 6)
+        self.assertEqual(graphics.game_settings()["render_scale"], 2.25)
+        self.assertEqual(preferences(self.library.directory)["button_prompts"], "xbox")
+        self.select_disc("SCES_533.26")
+        self.assertEqual(self.library.campaign_language(), "fr")
+        self.library.apply_launcher_settings({"campaign_language": "es"})
+        self.assertEqual(self.library.campaign_language(), "es")
+        self.assertEqual(graphics.campaign_language(), "en")
+
+    def test_apply_settings_rolls_back_launcher_preferences_on_game_write_failure(self):
+        self.save_languages({}, interface="pt")
+        path = self.library.directory / PREFERENCES
+        old = path.read_bytes()
+        with (patch.object(Graphics, "_save_settings", side_effect=OSError("unwritable config")),
+              self.assertRaisesRegex(OSError, "unwritable config")):
+            self.library.apply_launcher_settings({"button_prompts": "xbox", "volume": 6})
+        self.assertEqual(path.read_bytes(), old)
+        self.assertEqual(Graphics(self.library).game_settings()["volume"], 10)

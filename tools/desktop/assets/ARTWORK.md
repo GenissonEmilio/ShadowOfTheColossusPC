@@ -33,3 +33,9 @@ the owner's launcher mockup as a reference for composition. The artwork has
 no interface elements. GTK draws the live controls, title, and status strip.
 
 > Create a production background plate for a desktop launcher based on the attached layout reference's mood and composition, stylized-concept. Output a landscape 16:9 image, full bleed, scene artwork only. Dark weathered megalithic wall and foreground pillars on the left, shadowed and with subdued texture so cream controls can be placed over it later. A small original hooded rider with a horse at lower middle-right seen from behind, in the mossy foreground. Jagged ruined aqueduct crossing a misty ravine, and on the far right a colossal original ancient stone sentinel, half silhouette against a break in thick cloud. Design an original angular monolithic silhouette with an offset crown of eroded slabs and architectural shoulders; no known character designs. Backlit smoky olive green and warm gray limestone, desaturated cream backlight. Rich cinematic realism, fine grain, mellow contrast, dark olive-black at top left and lower edge. Preserve clear atmospheric depth, carefully avoid any bright area at far left; place highest brightness top right. Do not include any words, letters, branding, windows, menus, UI or borders. The reference is for color, image placement and scene composition only.
+
+## Desktop menu artwork
+
+The JPEGs in `menu/` are the five original illustrations supplied by the
+project maintainer for Settings, About, Achievements, Check now and Exit.
+The launcher scales them to fit the controls.
