@@ -81,6 +81,8 @@ public final class ControlsInstrumentation extends Instrumentation {
             tests++;
             verifyGameplayControlsToggle(view, preferences, probe);
             tests++;
+            verifyAutomaticGameplayControls(view, preferences, probe);
+            tests++;
             verifySimultaneousControlsAndIdle(view, probe);
             tests++;
             verifyBatchedCameraGesture(view, probe);
@@ -376,17 +378,7 @@ public final class ControlsInstrumentation extends Instrumentation {
             check(probe.isNeutral(), "hidden controls still sent a camera gesture");
             touch.send(MotionEvent.ACTION_UP, camera);
 
-            Bitmap image = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
-            try {
-                android.graphics.Canvas canvas = new android.graphics.Canvas(image);
-                view.draw(canvas);
-                check(image.getPixel((int) grip.x, (int) grip.y) == 0xff293b37,
-                        "hidden grip still drew on the HUD");
-                check(image.getPixel((int) menu.x, (int) menu.y) != 0xff293b37,
-                        "hiding gameplay controls also hid Menu");
-            } finally {
-                image.recycle();
-            }
+            verifyHiddenGameplayControls(view, grip, menu);
             view.setEditing(true);
             Contact movedGrip = grip.offset(-view.controlBounds(TouchInputState.R1).width() * .35f, 0);
             touch.send(MotionEvent.ACTION_DOWN, grip);
@@ -412,6 +404,69 @@ public final class ControlsInstrumentation extends Instrumentation {
             touch.send(MotionEvent.ACTION_UP, grip);
             check(probe.isNeutral(), "restored controls left grip pressed");
         });
+    }
+
+    private void verifyAutomaticGameplayControls(TouchControlsView view, SharedPreferences preferences,
+            Probe probe) throws Exception {
+        onMain(() -> {
+            check(view.hidesWithController(), "automatic hiding did not default to enabled");
+            TouchSequence touch = new TouchSequence(view);
+            Contact grip = Contact.at(3, view.controlBounds(TouchInputState.R1));
+            Contact menu = Contact.at(9, view.menuBounds());
+            touch.send(MotionEvent.ACTION_DOWN, grip);
+            check(probe.buttons == TouchInputState.R1, "expected grip before connecting a controller");
+            view.setPhysicalControllerConnected(true);
+            check(probe.isNeutral() && view.areGameplayControlsEnabled(),
+                    "connecting a controller left grip pressed or changed manual visibility");
+            touch.send(MotionEvent.ACTION_UP, grip);
+            touch.send(MotionEvent.ACTION_DOWN, grip);
+            check(probe.isNeutral(), "touch remained active with automatic hiding");
+            touch.send(MotionEvent.ACTION_UP, grip);
+            verifyHiddenGameplayControls(view, grip, menu);
+
+            int menus = probe.menus;
+            touch.send(MotionEvent.ACTION_DOWN, menu);
+            touch.send(MotionEvent.ACTION_UP, menu);
+            check(probe.menus == menus + 1, "touch Menu stopped opening with a controller connected");
+
+            view.setPhysicalControllerConnected(false);
+            touch.send(MotionEvent.ACTION_DOWN, grip);
+            check(probe.buttons == TouchInputState.R1, "disconnecting did not restore touch input");
+            touch.send(MotionEvent.ACTION_UP, grip);
+
+            view.setPhysicalControllerConnected(true);
+            view.setHideWithController(false);
+            touch.send(MotionEvent.ACTION_DOWN, grip);
+            view.setPhysicalControllerConnected(false);
+            view.setPhysicalControllerConnected(true);
+            check(probe.buttons == TouchInputState.R1, "controller change interrupted hybrid play");
+            touch.send(MotionEvent.ACTION_UP, grip);
+
+            view.setGameplayControlsEnabled(false);
+            view.setPhysicalControllerConnected(false);
+            touch.send(MotionEvent.ACTION_DOWN, grip);
+            check(probe.isNeutral(), "disconnecting overrode manual hiding");
+            touch.send(MotionEvent.ACTION_UP, grip);
+            TouchControlsView reloaded = new TouchControlsView(view.getContext(), preferences);
+            check(!reloaded.areGameplayControlsEnabled() && !reloaded.hidesWithController(),
+                    "manual hiding or automatic hiding opt-out did not persist");
+            view.resetSettings();
+            check(view.areGameplayControlsEnabled() && view.hidesWithController(),
+                    "reset did not restore default visibility settings");
+        });
+    }
+
+    private void verifyHiddenGameplayControls(TouchControlsView view, Contact grip, Contact menu) {
+        Bitmap image = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
+        try {
+            view.draw(new android.graphics.Canvas(image));
+            check(image.getPixel((int) grip.x, (int) grip.y) == 0xff293b37,
+                    "hidden grip still drew on the HUD");
+            check(image.getPixel((int) menu.x, (int) menu.y) != 0xff293b37,
+                    "hiding gameplay controls also hid Menu");
+        } finally {
+            image.recycle();
+        }
     }
 
     private void verifyButtonGesture(TouchControlsView view, Probe probe) throws Exception {

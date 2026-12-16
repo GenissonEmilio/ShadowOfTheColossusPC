@@ -313,6 +313,8 @@ final class GameMenu {
         });
         toggle(R.string.game_touch_controls, controls.areGameplayControlsEnabled(), true,
                 controls::setGameplayControlsEnabled);
+        toggle(R.string.game_hide_touch_with_controller, controls.hidesWithController(), true,
+                controls::setHideWithController);
         button(R.string.game_move_buttons, () -> {
             editControls.run();
             dialog.dismiss();

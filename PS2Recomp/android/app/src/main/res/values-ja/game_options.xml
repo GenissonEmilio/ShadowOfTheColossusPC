@@ -76,6 +76,7 @@
     <string name="game_follow_launcher">アプリの設定に従う</string>
     <string name="game_move_buttons">ボタンを移動</string>
     <string name="game_touch_controls">タッチ操作</string>
+    <string name="game_hide_touch_with_controller">コントローラー接続時にタッチ操作を非表示</string>
     <string name="game_control_scale">ボタンの大きさ</string>
     <string name="game_control_opacity">ボタンの不透明度</string>
     <string name="game_camera_sensitivity">カメラの感度</string>

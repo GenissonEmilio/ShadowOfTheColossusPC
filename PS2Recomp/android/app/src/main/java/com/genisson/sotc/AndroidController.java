@@ -136,6 +136,7 @@ final class AndroidController implements AutoCloseable, InputManager.InputDevice
     int activeDeviceId() { return activeDevice; }
 
     boolean hasDevice(int deviceId) { return states.containsKey(deviceId); }
+    boolean hasConnectedController() { return !states.isEmpty(); }
 
     boolean isCustom(int deviceId) {
         State state = states.get(deviceId);
