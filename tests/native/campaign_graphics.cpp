@@ -25,13 +25,14 @@ namespace {
     unsigned guestTextureRequests = 0, guestFontCalls = 0;
     unsigned guestMeshDraws = 0, guestMeshSurfaceSelections = 0;
     unsigned guestWaterModels = 0, guestWaterGsWrites = 0;
-    unsigned guestScreenBlurs = 0;
+    unsigned guestScreenBlurs = 0, guestUsaScreenBlurs = 0;
     void noop(uint8_t *, R5900Context *, PS2Runtime *) {}
     void countTextureRequest(uint8_t *, R5900Context *, PS2Runtime *) { ++guestTextureRequests; }
     void countFontCall(uint8_t *, R5900Context *, PS2Runtime *) { ++guestFontCalls; }
     void countMeshDraw(uint8_t *, R5900Context *, PS2Runtime *) { ++guestMeshDraws; }
     void countMeshSurface(uint8_t *, R5900Context *, PS2Runtime *) { ++guestMeshSurfaceSelections; }
     void countScreenBlur(uint8_t *, R5900Context *, PS2Runtime *) { ++guestScreenBlurs; }
+    void countUsaScreenBlur(uint8_t *, R5900Context *, PS2Runtime *) { ++guestUsaScreenBlurs; }
 }
 
 // Observe the public renderer boundary without creating a GPU or modifying
@@ -662,9 +663,9 @@ int main() {
     check(!g_bloomRan && !g_palBloom.enabled, "PAL bloom does not carry into a new frame without a guest pass");
 
     runtime->registerFunction(kPalScreenBlur, countScreenBlur);
-    installScreenBlurHook(*runtime, kPalScreenBlur);
+    installPalScreenBlurHook(*runtime);
     const auto palScreenBlur = runtime->lookupFunction(kPalScreenBlur);
-    check(palScreenBlur == screenBlurHook, "PAL screenBlur is intercepted at its guest entry point");
+    check(palScreenBlur == palScreenBlurHook, "PAL screenBlur is intercepted at its guest entry point");
     const auto viewportBeforeBlur = g_palViewport;
     g_palViewport = {512u, 448u, 512u, 448u};
     ctx.f[12] = 0.25f;
@@ -704,6 +705,20 @@ int main() {
     check(blurs.size() == 3u && blurs.back().dx == 13.0f && std::fabs(blurs.back().dy + 14.0f) < 0.00001f &&
           guestScreenBlurs == 6u, "PAL 50 Hz screenBlur normalizes displacement from the 416-line draw buffer");
     g_palViewport = viewportBeforeBlur;
+
+    const bool palPreviewBeforeBlur = g_palNativePreview;
+    g_palNativePreview = false;
+    g_screenBlur = countUsaScreenBlur;
+    runtime->registerFunction(kScreenBlur, screenBlurHook);
+    SET_GPR_U32(&ctx, 8, 0u);
+    SET_GPR_U32(&ctx, 9, 0u);
+    runtime->lookupFunction(kScreenBlur)(ram.data(), &ctx, runtime.get());
+    check(blurs.size() == 4u && guestUsaScreenBlurs == 1u && guestScreenBlurs == 6u,
+          "USA screenBlur retains its native submission for a valid identity pass");
+    g_palNativePreview = palPreviewBeforeBlur;
+    palScreenBlur(ram.data(), &ctx, runtime.get());
+    check(blurs.size() == 4u && guestUsaScreenBlurs == 1u && guestScreenBlurs == 7u,
+          "PAL screenBlur skips the identity pass and forwards to its own original function");
 
     const auto solarReg = [&](uint32_t caller, uint32_t reg, uint64_t value) {
         SET_GPR_U32(&ctx, 31, caller);
