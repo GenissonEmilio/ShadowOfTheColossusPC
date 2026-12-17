@@ -1,0 +1,32 @@
+name: LAN co-op transport checks
+
+on:
+  pull_request:
+    paths:
+      - 'tests/lan-coop/**'
+      - 'tests/native/lan_coop.cpp'
+      - '.github/workflows/lan-coop.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tests/lan-coop/**'
+      - 'tests/native/lan_coop.cpp'
+      - '.github/workflows/lan-coop.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  transport:
+    name: LAN transport (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S tests/lan-coop -B build/lan-coop -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build/lan-coop --config Release --parallel 2
+      - run: ctest --test-dir build/lan-coop -C Release --output-on-failure
