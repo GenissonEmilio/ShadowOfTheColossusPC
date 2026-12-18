@@ -31,3 +31,5 @@ timeout --kill-after=3s 15s artifacts/state-menu-check/linux-desktop-fullscreen
 g++ -std=c++20 -O1 -IPS2Recomp/ps2xRuntime/include -IPS2Recomp/ps2xRuntime/src/lib/native \
   tests/native/frame_output.cpp -pthread -o artifacts/state-menu-check/frame-output
 timeout --kill-after=3s 15s artifacts/state-menu-check/frame-output
+# The lightweight telemetry checks run with the existing native CI fixtures.
+bash tools/linux/test_performance_telemetry.sh

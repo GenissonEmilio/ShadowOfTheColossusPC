@@ -4,6 +4,8 @@
 #include "desktop_fsr.h"
 #include "desktop_frame_pacing.h"
 #include "desktop_interpolation.h"
+#include "gl_timer_pool.h"
+#include "runtime/ps2_stats.h"
 #include "presentation_shader_source.h"
 #include "runtime/host_menu.h"
 #include "rlgl.h"
@@ -143,6 +145,54 @@ namespace
         int fsrSharpened;
     };
     std::optional<FilterOutput> lastFilteredFrame;
+    gl_profile::Pool<> presentationTimers{"host"};
+    uintptr_t timerContext = 0;
+    uint64_t timerFrame = 0;
+
+    uintptr_t currentTimerContext()
+    {
+#if defined(__ANDROID__)
+        return reinterpret_cast<uintptr_t>(eglGetCurrentContext());
+#elif (defined(_WIN32) && !defined(__linux__)) || (defined(__linux__) && !defined(_WIN32) && __has_include("GLFW/glfw3.h"))
+        return reinterpret_cast<uintptr_t>(glfwGetCurrentContext());
+#else
+        return 0;
+#endif
+    }
+
+    void beginPresentationTimers(const PresentedFrame &frame, uint64_t hostFrameId)
+    {
+        if (!gl_profile::requested()) return;
+        const uintptr_t context = currentTimerContext();
+        if (context != timerContext)
+        {
+            // Do not delete query names belonging to a lost/replaced context.
+            presentationTimers.abandon();
+            timerContext = context;
+        }
+        if (!presentationTimers.attempted())
+        {
+            // Android's surface-generation counter is independent of the
+            // EGL context: raylib rebinds its existing context to a new
+            // surface. Query names survive that rebind.
+            if (!context) presentationTimers.initialize({});
+            else
+            {
+#if defined(__ANDROID__)
+                presentationTimers.initialize(gl_profile::loadApi(eglGetProcAddress, true));
+#elif (defined(_WIN32) && !defined(__linux__)) || (defined(__linux__) && !defined(_WIN32) && __has_include("GLFW/glfw3.h"))
+                presentationTimers.initialize(gl_profile::loadApi(glfwGetProcAddress, false));
+#else
+                presentationTimers.initialize({});
+#endif
+            }
+            std::fprintf(stderr, "[gl-timer] context=host status=%s\n", presentationTimers.available() ? "enabled" : "unsupported");
+        }
+        const char *source = frame.source == FrameSource::Native ? "native" :
+            frame.source == FrameSource::Generated ? "generated" : frame.source == FrameSource::Gs ? "gs" : "blank";
+        timerFrame = hostFrameId ? hostFrameId : timerFrame + 1;
+        presentationTimers.beginFrame({timerFrame, ps2_stats::vblanks.load(std::memory_order_relaxed), frame.revision, source});
+    }
 
     struct Target
     {
@@ -236,6 +286,12 @@ namespace
 
     void drawPass(const Pass &pass, Texture2D texture, Rectangle source, Rectangle destination)
     {
+        const char *stage = pass.program == &easu ? "fsr_easu" : pass.program == &rcas ? "fsr_rcas" :
+                            pass.program == &fxaaShader ? "fxaa" : "supersampling_resolve";
+        // Raylib batches drawing. Flush any unrelated pending vertices before
+        // the query, only when diagnosing. EndShaderMode flushes the pass.
+        if (presentationTimers.available()) rlDrawRenderBatchActive();
+        gl_profile::Scope profile(presentationTimers, stage);
         const int sourceSize[]{static_cast<int>(source.width), static_cast<int>(std::abs(source.height))};
         const int targetSize[]{pass.width, pass.height};
         const auto &program = *pass.program;
@@ -683,8 +739,9 @@ void draw(Texture2D texture, int width, int height, bool flipY, int mode, bool u
 }
 
 void draw(Texture2D texture, int width, int height, bool flipY, int mode,
-          const PresentedFrame &frame, bool upscaleFsr, bool fxaa)
+          const PresentedFrame &frame, bool upscaleFsr, bool fxaa, uint64_t hostFrameId)
 {
+    beginPresentationTimers(frame, hostFrameId);
     const int drawableWidth = std::max(1, GetRenderWidth()), drawableHeight = std::max(1, GetRenderHeight());
     const float aspect = desktop_video::widescreenAppliedAspect.load(std::memory_order_relaxed);
     const Rectangle pixels = destination(drawableWidth, drawableHeight, width, height, mode, aspect);
@@ -791,6 +848,8 @@ void draw(Texture2D texture, int width, int height, bool flipY, int mode,
     }
     else
         lastFilteredFrame.reset();
+    if (presentationTimers.available()) rlDrawRenderBatchActive();
+    const bool timer = presentationTimers.begin(shader.id ? "user_shader" : "final_blit");
     if (shader.id)
     {
         const float sourceSize[]{source.width, std::abs(source.height)};
@@ -803,10 +862,23 @@ void draw(Texture2D texture, int width, int height, bool flipY, int mode,
     }
     DrawTexturePro(texture, source, target, {0, 0}, 0, WHITE);
     if (shader.id) EndShaderMode();
+    if (timer)
+    {
+        // Without a custom shader, DrawTexturePro leaves vertices in Raylib's
+        // batch. These profiling-only flushes don't affect the normal path.
+        rlDrawRenderBatchActive();
+        presentationTimers.end();
+    }
 }
 
 void shutdown()
 {
+    if (presentationTimers.attempted() && timerContext && currentTimerContext() == timerContext)
+        presentationTimers.shutdown();
+    else
+        presentationTimers.abandon();
+    timerContext = 0;
+    timerFrame = 0;
     if (shader.id) UnloadShader(shader);
     shader = {};
     easu.release();

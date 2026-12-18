@@ -539,7 +539,7 @@ if(WIN32)
     target_link_libraries(sotc-windows-desktop-fullscreen-test PRIVATE raylib user32)
     add_executable(sotc-thread-load-test EXCLUDE_FROM_ALL
         src/lib/ps2_thread_load_windows.cpp
-        ../../tests/native/windows_thread_load.cpp)
+        ../../tests/native/thread_load.cpp)
     target_include_directories(sotc-thread-load-test PRIVATE include)
     add_executable(sotc-windows-state-file-test EXCLUDE_FROM_ALL
         src/lib/ps2_runtime_state_windows.cpp
@@ -570,6 +570,12 @@ if(WIN32)
     # types, not the vendored GLFW object library and its real implementation.
     target_include_directories(sotc-controller-profile-test PRIVATE include
         "${raylib_SOURCE_DIR}/src/external/glfw/include")
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+    add_executable(sotc-thread-load-test EXCLUDE_FROM_ALL ../../tests/native/thread_load.cpp)
+    target_include_directories(sotc-thread-load-test PRIVATE include)
+    find_package(Threads REQUIRED)
+    target_link_libraries(sotc-thread-load-test PRIVATE Threads::Threads)
 endif()
 if(WIN32 OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID))
     find_package(OpenGL REQUIRED)

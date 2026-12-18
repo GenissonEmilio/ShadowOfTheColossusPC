@@ -26,6 +26,35 @@ int main()
         return 1;
     }
 
+    if (!ps2_load::hasThreadCpuClock)
+    {
+        std::cerr << "The CPU clock fixture requires Windows or Linux/Android\n";
+        return 1;
+    }
+    for (const auto sample : ps2_load::readThreadCpu())
+        if (sample.registrationId)
+        {
+            std::cerr << "An unregistered thread slot must be unavailable\n";
+            return 1;
+        }
+    {
+        ps2_load::ScopedSlot host(ps2_load::kHost);
+        const auto first = ps2_load::readThreadCpu()[ps2_load::kHost];
+        ps2_load::setThreadSlot(ps2_load::kHost); // repeated callback registration
+        if (!first.registrationId ||
+            ps2_load::readThreadCpu()[ps2_load::kHost].registrationId != first.registrationId ||
+            !ps2_load::currentThreadCpuTicks())
+        {
+            std::cerr << "The current thread clock must be available and stable\n";
+            return 1;
+        }
+    }
+    if (ps2_load::readThreadCpu()[ps2_load::kHost].registrationId)
+    {
+        std::cerr << "A scoped host registration must be released\n";
+        return 1;
+    }
+
     std::promise<void> registered, stop;
     auto stopRequested = stop.get_future();
     std::thread worker([&] {
@@ -36,9 +65,9 @@ int main()
     registered.get_future().wait();
 
     const auto started = std::chrono::steady_clock::now();
-    const auto first = ps2_load::readWindowsThreadCpu()[ps2_load::kRender];
+    const auto first = ps2_load::readThreadCpu()[ps2_load::kRender];
     std::this_thread::sleep_for(200ms);
-    const auto last = ps2_load::readWindowsThreadCpu()[ps2_load::kRender];
+    const auto last = ps2_load::readThreadCpu()[ps2_load::kRender];
     const double elapsed = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count();
 
     stop.set_value();
@@ -50,7 +79,7 @@ int main()
         std::cerr << "A blocked render worker must register near-zero CPU time\n";
         return 1;
     }
-    if (ps2_load::readWindowsThreadCpu()[ps2_load::kRender].registrationId != 0)
+    if (ps2_load::readThreadCpu()[ps2_load::kRender].registrationId != 0)
     {
         std::cerr << "The exited render worker must be unavailable\n";
         return 1;
@@ -65,13 +94,13 @@ int main()
             work = work * 1664525 + 1013904223;
     });
     busyRegistered.get_future().wait();
-    const auto busyFirst = ps2_load::readWindowsThreadCpu()[ps2_load::kRender];
+    const auto busyFirst = ps2_load::readThreadCpu()[ps2_load::kRender];
     bool cpuAdvanced = false;
     const auto deadline = std::chrono::steady_clock::now() + 3s;
     while (std::chrono::steady_clock::now() < deadline)
     {
         std::this_thread::sleep_for(20ms);
-        const auto sample = ps2_load::readWindowsThreadCpu()[ps2_load::kRender];
+        const auto sample = ps2_load::readThreadCpu()[ps2_load::kRender];
         if (sample.registrationId == busyFirst.registrationId && sample.cpuTicks > busyFirst.cpuTicks)
         {
             cpuAdvanced = true;
@@ -81,9 +110,39 @@ int main()
     stopBusy.store(true, std::memory_order_relaxed);
     busy.join();
     if (!cpuAdvanced || busyFirst.registrationId == first.registrationId ||
-        ps2_load::readWindowsThreadCpu()[ps2_load::kRender].registrationId != 0)
+        ps2_load::readThreadCpu()[ps2_load::kRender].registrationId != 0)
     {
         std::cerr << "An active worker must accumulate CPU time under its own registration\n";
+        return 1;
+    }
+    // A replacement may bind before the old worker finishes cleanup. The
+    // older TLS destructor must not erase the new worker.
+    std::promise<void> oldReady, newReady, endOld, endNew;
+    std::thread oldWorker([&] {
+        ps2_load::setThreadSlot(ps2_load::kRender);
+        oldReady.set_value();
+        endOld.get_future().wait();
+    });
+    oldReady.get_future().wait();
+    const auto oldSample = ps2_load::readThreadCpu()[ps2_load::kRender];
+    std::thread newWorker([&] {
+        ps2_load::setThreadSlot(ps2_load::kRender);
+        newReady.set_value();
+        endNew.get_future().wait();
+    });
+    newReady.get_future().wait();
+    const auto newSample = ps2_load::readThreadCpu()[ps2_load::kRender];
+    endOld.set_value();
+    oldWorker.join();
+    const auto replacedSample = ps2_load::readThreadCpu()[ps2_load::kRender];
+    endNew.set_value();
+    newWorker.join();
+    if (!oldSample.registrationId || !newSample.registrationId ||
+        oldSample.registrationId == newSample.registrationId ||
+        replacedSample.registrationId != newSample.registrationId ||
+        ps2_load::readThreadCpu()[ps2_load::kRender].registrationId)
+    {
+        std::cerr << "A replaced thread registration must not be cleared by the old worker\n";
         return 1;
     }
     std::cout << "Blocked render worker CPU: " << *percent << "%\n";

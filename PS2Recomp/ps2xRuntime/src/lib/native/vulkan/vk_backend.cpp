@@ -18,9 +18,7 @@
 #endif
 #if defined(PS2X_HAVE_VULKAN) && (defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__)))
 #include "vk_desktop_render_worker.h"
-#if defined(_WIN32)
 #include "runtime/ps2_thread_load.h"
-#endif
 #define SOTC_DESKTOP_VULKAN_WORKER
 #endif
 
@@ -3386,15 +3384,15 @@ namespace native_renderer::detail
                 [renderer] { renderer->failDesktopWorker(); },
                 [renderer] { return renderer->desktopWorkerFailed(); }
             };
-#if defined(_WIN32)
             workerOptions.initializeThread = [] {
                 ps2_load::setThreadSlot(ps2_load::kRender);
+#if defined(_WIN32)
                 const char *priority = std::getenv("SOTC_VULKAN_WORKER_PRIORITY");
                 if (priority && std::strcmp(priority, "1") == 0 &&
                     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL))
                     std::fputs("[graphics] Vulkan worker above-normal priority enabled\n", stderr);
-            };
 #endif
+            };
             workerOptions.uploadIndexedFrameMesh = [renderer](uint64_t id, const Vertex *vertices, uint32_t count,
                                                               const uint32_t *indices, uint32_t indexCount) {
                 renderer->uploadFrameMesh(id, vertices, count, indices, indexCount);

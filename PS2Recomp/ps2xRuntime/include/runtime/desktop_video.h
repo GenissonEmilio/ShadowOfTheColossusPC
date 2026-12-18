@@ -4,6 +4,7 @@
 #define PS2X_DESKTOP_VIDEO 1
 #include "raylib.h"
 #include <array>
+#include <cstdint>
 #include <string>
 
 // Presentation only: the game picture is filtered before the menu/HUD is drawn.
@@ -30,7 +31,7 @@ namespace desktop_video
     void draw(Texture2D texture, int width, int height, bool flipY, int mode,
               bool upscaleFsr = false, bool fxaa = false);
     void draw(Texture2D texture, int width, int height, bool flipY, int mode,
-              const PresentedFrame &frame, bool upscaleFsr = false, bool fxaa = false);
+              const PresentedFrame &frame, bool upscaleFsr = false, bool fxaa = false, uint64_t hostFrameId = 0);
     void shutdown();
 }
 #endif
