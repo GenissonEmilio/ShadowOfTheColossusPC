@@ -19,6 +19,7 @@
 #include "runtime/native_tuning.h"
 #include "runtime/achievements.h"
 #include "runtime/host_menu.h"
+#include "ps2_pad_rumble.h"
 #include "runtime/state_manager.h"
 #include "runtime/desktop_input.h"
 #include "runtime/desktop_video.h"
@@ -4831,11 +4832,17 @@ void PS2Runtime::run()
 #endif
         hostmenu::update();
 #if defined(PS2X_DESKTOP_VIDEO) && defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+        const auto inputWindow = directVulkan ? g_desktopVulkanOutput->inputWindow() : nullptr;
         if (directVulkan)
-            desktop_input::pollVulkan(hostmenu::inputBlocked(), g_desktopVulkanOutput->inputWindow());
+            desktop_input::pollVulkan(hostmenu::inputBlocked(), inputWindow);
         else
 #endif
             desktop_input::poll(hostmenu::inputBlocked());
+#if defined(PS2X_DESKTOP_VIDEO) && defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+        ps2pad::pollRumble(inputWindow ? glfwGetWindowAttrib(inputWindow, GLFW_FOCUSED) != 0 : IsWindowFocused());
+#elif defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+        ps2pad::pollRumble(IsWindowFocused());
+#endif
 
         if (WindowShouldClose() || hostmenu::quitRequested()
 #if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
@@ -4889,6 +4896,7 @@ void PS2Runtime::run()
     shutdownNativeDesktopGl();
 #endif
 #endif
+    ps2pad::stopRumble();
     CloseWindow();
 
     savestates::bind(nullptr);
