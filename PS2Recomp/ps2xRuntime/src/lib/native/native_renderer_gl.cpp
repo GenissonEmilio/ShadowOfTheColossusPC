@@ -15,6 +15,9 @@
 #include "native_history_state.h"
 #include "native_pal_solar_flare.h"
 #include "runtime/native_tuning.h"
+#include "../gl_timer_pool.h"
+#include "runtime/ps2_stats.h"
+#include "runtime/ps2_thread_load.h"
 
 #if defined(_WIN32) || defined(__APPLE__) || defined(__linux__) || (defined(__vita__) && defined(PS2X_VITA_SDL2_SHIM))
 
@@ -32,7 +35,6 @@
 #include "external/glad.h" // the loader initialized by the desktop raylib window
 #define GLFW_INCLUDE_NONE
 #include "GLFW/glfw3.h"
-#include "runtime/ps2_thread_load.h"
 #elif defined(__linux__) && !defined(__ANDROID__)
 #define GL_GLEXT_PROTOTYPES 1
 #include <GL/gl.h>
@@ -86,6 +88,56 @@ extern "C" unsigned int _newlib_heap_size_user;      // ps2_vita_runtime.cpp
 namespace
 {
     constexpr float kNearW = 0.1f;
+
+    // These are CPU-side wall intervals, not GPU execution times. Queries
+    // report their own delayed GPU durations using the same production ID.
+    std::atomic<uint64_t> nextProfileFrameId{0};
+
+    void traceRender(gl_profile::Frame frame, const char *stage, uint64_t wallUs,
+                     std::optional<uint64_t> cpuTicks = {})
+    {
+        // A GPU-only capture still needs the production->image mapping to
+        // correlate delayed queries with host presentation. All other stages
+        // require the separate CPU trace flag.
+        if (!frame.id)
+            return;
+        if (!gl_profile::frameTraceRequested() &&
+            (!gl_profile::requested() || (std::strcmp(stage, "published") != 0 && std::strcmp(stage, "published_cpu") != 0)))
+            return;
+        const uint64_t now = ps2_stats::nowUs();
+        char cpuUs[32] = "n/a";
+        if (cpuTicks)
+            std::snprintf(cpuUs, sizeof(cpuUs), "%llu", static_cast<unsigned long long>(*cpuTicks / 10u));
+        std::fprintf(stderr, "[frame-trace] idKind=render id=%llu vblank=%llu source=native revision=%llu stage=%s steadyUs=%llu wallUs=%llu cpuUs=%s\n",
+                     static_cast<unsigned long long>(frame.id), static_cast<unsigned long long>(frame.vblank),
+                     static_cast<unsigned long long>(frame.revision), stage,
+                     static_cast<unsigned long long>(now), static_cast<unsigned long long>(wallUs), cpuUs);
+    }
+
+    struct ProfilePass
+    {
+        gl_profile::Pool<> &pool;
+        gl_profile::Frame frame;
+        const char *stage;
+        bool active;
+        uint64_t start;
+        std::optional<uint64_t> cpuStart;
+        ProfilePass(gl_profile::Pool<> &p, gl_profile::Frame f, const char *s)
+            : pool(p), frame(f), stage(s), active(pool.begin(stage)),
+              start(gl_profile::frameTraceRequested() ? ps2_stats::nowUs() : 0),
+              cpuStart(start ? ps2_load::currentThreadCpuTicks() : std::nullopt) {}
+        ~ProfilePass()
+        {
+            if (active) pool.end();
+            if (start)
+            {
+                const auto cpuEnd = cpuStart ? ps2_load::currentThreadCpuTicks() : std::nullopt;
+                std::optional<uint64_t> delta;
+                if (cpuEnd && *cpuEnd >= *cpuStart) delta = *cpuEnd - *cpuStart;
+                traceRender(frame, stage, ps2_stats::nowUs() - start, delta);
+            }
+        }
+    };
 #if defined(PS2X_NATIVE_GL_DESKTOP)
     using native_renderer::detail::PalSolarFlare;
     thread_local const PalSolarFlare *stagedPalSolarFlare = nullptr;
@@ -1311,6 +1363,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             uint64_t renderUs = 0, readbackUs = 0, presentUs = 0;
             uint32_t targets = 0;
         } stats;
+        gl_profile::Frame profileFrame{};
+        gl_profile::Pool<> gpuTimers{"render"};
         std::vector<native_renderer::ScreenBlur> blurs;
         native_renderer::Fog fog;
         native_renderer::Bloom bloom;
@@ -1329,6 +1383,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             uint64_t revision = 0;
             uint64_t publishedAt = 0;
             bool leased = false;
+            gl_profile::Frame profileFrame{};
         };
         // The presenter can keep the current and previous frames for
         // interpolation. Leave room for a published frame and one more write.
@@ -1969,7 +2024,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 }
             }
             if (keepLastFrame)
+            {
+                traceRender(profileFrame, "publish_held", 0);
                 return true;
+            }
 #endif
             if (index < 0)
                 return false;
@@ -1979,8 +2037,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 glDeleteSync(std::exchange(slot.ready, nullptr));
             if (slot.sampled)
             {
+                const uint64_t fenceAt = gl_profile::frameTraceRequested() ? ps2_stats::nowUs() : 0;
                 glWaitSync(slot.sampled, 0, GL_TIMEOUT_IGNORED);
                 glDeleteSync(std::exchange(slot.sampled, nullptr));
+                // glWaitSync enqueues a GPU dependency. This is only the
+                // CPU-side cost of the driver call, not time on the GPU.
+                if (fenceAt) traceRender(profileFrame, "sampled_fence_enqueue", ps2_stats::nowUs() - fenceAt);
             }
             auto &target = slot.target;
             if (target.width != w || target.height != h)
@@ -2014,6 +2076,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 output.width = w;
                 output.height = h;
                 slot.revision = ++output.revision;
+                profileFrame.revision = slot.revision;
+                slot.profileFrame = profileFrame;
                 if (bufferPresentation)
                     slot.publishedAt = native_renderer::nowUs();
             }
@@ -2802,7 +2866,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 
     void Renderer::render(uint32_t w, uint32_t h, bool timed)
     {
-        ensureTargets(w, h);
+        {
+            ProfilePass profile(gpuTimers, profileFrame, "target_prepare");
+            ensureTargets(w, h);
+        }
         uint32_t alphaSplitTriangles = 0, alphaRangeDraws = 0, alphaDepthDraws = 0, alphaCulledTriangles = 0;
         boundFbo = boundProgram = ~0u;
 #if defined(PS2X_NATIVE_GL_DESKTOP)
@@ -2824,6 +2891,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
         if (!arena.empty())
         {
+            ProfilePass profile(gpuTimers, profileFrame, "arena_upload");
             // One upload for every dynamic mesh of the frame (in place of one
             // buffer allocated and filled per mesh: 100-250 a frame).
             arenaIndex = (arenaIndex + 1) % 3;
@@ -2839,11 +2907,13 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(indexArena.size() * sizeof(uint32_t)), indexArena.data(), GL_STREAM_DRAW);
             }
         }
+        const uint64_t sortAt = gl_profile::frameTraceRequested() ? ps2_stats::nowUs() : 0;
         drawOrder.clear();
         drawOrder.reserve(draws.size());
         for (size_t i = 0; i < draws.size(); ++i)
             drawOrder.push_back((static_cast<uint64_t>(draws[i].state.order) << 32) | i);
         std::sort(drawOrder.begin(), drawOrder.end());
+        if (sortAt) traceRender(profileFrame, "draw_sort", ps2_stats::nowUs() - sortAt);
         const bool fogOn = fog.enabled && fog.width > 0.0f;
 #if defined(PS2X_NATIVE_VITA)
         constexpr float kMaxFilter = 2.0f;
@@ -2927,6 +2997,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         auto pass = [&](Target &target, bool backgroundOnly, uint32_t fromOrder = 0, uint32_t toOrder = ~0u, bool load = false, bool mirror = false,
                         bool apart = false)
         {
+            const char *stage = mirror ? "reflection_geometry" : backgroundOnly ? "backdrop_geometry" :
+                                apart ? "glow_geometry" : &target == &color ? "geometry_alpha_skin" : "prefix_geometry";
+            ProfilePass profile(gpuTimers, profileFrame, stage);
             bindTarget(target);
             if (apart) // a layer of its own over the picture's depth: colour cleared to nothing
             {
@@ -3643,6 +3716,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
         auto doBloom = [&]
         {
+            ProfilePass profile(gpuTimers, profileFrame, "bloom");
             const float a[4] = {bloom.threshold, bloom.zA, bloom.zB, 0};
             const float maskColour[4] = {bloom.maskColor[0], bloom.maskColor[1], bloom.maskColor[2], 1};
             bindTexture(2, color.depth);
@@ -3697,6 +3771,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         };
         auto doBlur = [&](const native_renderer::ScreenBlur &b, const Target *redrawn)
         {
+            ProfilePass profile(gpuTimers, profileFrame, "screen_blur");
             if (b.steps <= 0)
                 return;
             if (!redrawn)
@@ -3717,6 +3792,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         auto doGlow = [&]
         {
             pass(glowLayer, false, glow.order, glow.order + 1u, true, false, true);
+            ProfilePass profile(gpuTimers, profileFrame, "glow_composite");
             auto reduce = [&](const Target &from, const Target &to, float shift)
             {
                 const float offset[4] = {shift / static_cast<float>(from.width), shift / static_cast<float>(from.height), 0, 0};
@@ -3752,6 +3828,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         };
         auto doShadow = [&]
         {
+            ProfilePass profile(gpuTimers, profileFrame, "shadow");
             // Extract the nonzero count against the main picture's stencil.
             bindTarget(shadowMask);
             glClearColor(0, 0, 0, 0);
@@ -3842,6 +3919,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
         auto doRefraction = [&]([[maybe_unused]] uint32_t order)
         {
+            ProfilePass profile(gpuTimers, profileFrame, "refraction");
             // The copies the chosen sources need (Tuning hazeSource / waterSource).
             if (hazeFrom == 2 && waterFrom == 2)
                 return;
@@ -3879,6 +3957,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         };
         auto doFog = [&]
         {
+            ProfilePass profile(gpuTimers, profileFrame, "fog");
             const float a[4] = {fog.start, fog.width, static_cast<float>(fog.steps), 0};
             bindTexture(0, backgroundSmall.texture);
             bindTexture(2, color.depth);
@@ -3886,6 +3965,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         };
         auto doDof = [&]
         {
+            ProfilePass profile(gpuTimers, profileFrame, "dof");
             // These targets are separate from the main picture. Downsample the
             // live color directly unless a later draw reads the full-size snapshot.
             if (usesFullSizeEffectSource)
@@ -3932,6 +4012,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         // the PS2 adds it: one frame late, under the game's own 98% history).
         auto bloomMask = [&]
         {
+            ProfilePass profile(gpuTimers, profileFrame, "bloom_mask");
             if (bloomHistory)
             {
                 // Strength x 0.46: this glow is the narrow one the Mac had
@@ -4067,6 +4148,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     lastOrder = ev.order;
                 }
                 Target &pre = prefix[ev.prefix];
+                ProfilePass profile(gpuTimers, profileFrame, "prefix_copies");
                 auto small = [&](Target &to) // the PS2's: 256 x 256, blurred once through 128 x 128
                 {
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -4122,7 +4204,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 bloomMask();
 #if defined(PS2X_NATIVE_GL_DESKTOP)
             else if (ev.blur == -9)
+            {
+                ProfilePass profile(gpuTimers, profileFrame, "solar_flare");
                 drawPalSolarFlare();
+            }
 #endif
             else if (ev.blur == -6)
                 doFog();
@@ -4154,6 +4239,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         keepAlpha = false;
         if (bloomAdd)
         {
+            ProfilePass profile(gpuTimers, profileFrame, "bloom_history");
             // The mask (alpha) reduced 4 x 4 in the mask colour, blurred,
             // over last frame's at the game's temporal share (bloomTex[2]),
             // added by the next frame's bloomMask.
@@ -4174,9 +4260,14 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         }
         if (previous.fbo)
         {
+            ProfilePass profile(gpuTimers, profileFrame, "history_copy");
             copy(colorPlain, previous);
             previousReady = true;
         }
+        if (gl_profile::frameTraceRequested())
+            std::fprintf(stderr, "[frame-trace] idKind=render id=%llu vblank=%llu revision=0 stage=draw_counts drawRecords=%zu arenaVertices=%zu alphaSplitTriangles=%u alphaRangeDraws=%u alphaDepthDraws=%u alphaCulledTriangles=%u\n",
+                         static_cast<unsigned long long>(profileFrame.id), static_cast<unsigned long long>(profileFrame.vblank),
+                         draws.size(), arena.size(), alphaSplitTriangles, alphaRangeDraws, alphaDepthDraws, alphaCulledTriangles);
         static const bool alphaTrace = std::getenv("SOTC_ALPHA_DEPTH_TRACE") != nullptr;
         static uint32_t alphaTraceRows = 0;
         if (alphaTrace && arenaFrame % 60u == 0u && alphaTraceRows++ < 120u)
@@ -4200,7 +4291,14 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         if (sharePresentation)
         {
             const uint64_t start = timed ? native_renderer::nowUs() : 0;
-            const bool published = publishShared(w, h);
+            const uint64_t publishAt = profileFrame.id ? ps2_stats::nowUs() : 0;
+            bool published;
+            {
+                ProfilePass profile(gpuTimers, profileFrame, "publish_copy");
+                published = publishShared(w, h);
+            }
+            if (publishAt && profileFrame.revision)
+                traceRender(profileFrame, "published", ps2_stats::nowUs() - publishAt);
             if (timed)
                 stats.presentUs += native_renderer::nowUs() - start;
             if (published)
@@ -4215,9 +4313,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #else
         constexpr bool measureReadback = false;
 #endif
-        const uint64_t start = (timed || measureReadback) ? native_renderer::nowUs() : 0u;
-        glReadPixels(0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h), GL_RGBA, GL_UNSIGNED_BYTE, readbackPixels.data());
-        const uint64_t readback = (timed || measureReadback) ? native_renderer::nowUs() - start : 0u;
+        const uint64_t start = (timed || measureReadback || profileFrame.id) ? native_renderer::nowUs() : 0u;
+        {
+            ProfilePass profile(gpuTimers, profileFrame, "readback");
+            glReadPixels(0, 0, static_cast<GLsizei>(w), static_cast<GLsizei>(h), GL_RGBA, GL_UNSIGNED_BYTE, readbackPixels.data());
+        }
+        const uint64_t readback = start ? native_renderer::nowUs() - start : 0u;
         if (timed)
             stats.readbackUs += readback;
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -4231,7 +4332,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #ifdef PS2X_NATIVE_GL_SHARED
         sharedLatest = -1;
 #endif
-        ++output.revision;
+        profileFrame.revision = ++output.revision;
+        traceRender(profileFrame, "published_cpu", readback);
 #if defined(__ANDROID__)
         if (measureReadback)
             readbackUs += readback;
@@ -4436,7 +4538,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             m_knownTextures.insert(key);
             flushIfLarge();
         }
-        void beginFrame() override { clearFrame(); }
+        void beginFrame() override
+        {
+            if (gl_profile::frameTraceRequested())
+                m_recordAt = ps2_stats::nowUs();
+            clearFrame();
+        }
         void draw(uint64_t mesh, const float clip[16], const native_renderer::DrawState &state, float nearClip) override
         {
             m_rec.draws.emplace_back(mesh, clip, state, nearClip);
@@ -4460,9 +4567,21 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #else
             constexpr bool diagnostic = false;
 #endif
-            const uint64_t start = (measureWorker || diagnostic) ? native_renderer::nowUs() : 0u;
+            const bool trace = gl_profile::frameTraceRequested();
+            const uint64_t start = (measureWorker || diagnostic || trace) ? native_renderer::nowUs() : 0u;
+            gl_profile::Frame profile{};
+            if (trace || gl_profile::requested())
+                profile = {nextProfileFrameId.fetch_add(1, std::memory_order_relaxed) + 1, ps2_stats::vblanks.load(std::memory_order_relaxed), 0};
+            if (trace && m_recordAt)
+            {
+                traceRender(profile, "recording_interval", start - m_recordAt);
+                m_recordAt = 0;
+            }
+            const uint64_t lockStart = trace ? ps2_stats::nowUs() : 0;
             std::unique_lock<std::mutex> lock(m_mutex);
+            const uint64_t lockAt = trace ? ps2_stats::nowUs() : 0;
             waitIdle(lock);
+            const uint64_t idleAt = trace ? ps2_stats::nowUs() : 0;
             const uint64_t waitEnd = measureWorker ? native_renderer::nowUs() : 0u;
             const uint64_t waitedPrevious = waitEnd ? waitEnd - start : 0u;
             const auto previous = r->stats;
@@ -4478,6 +4597,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 c.targets += r->stats.targets;
             }
             r->stats = {};
+            r->profileFrame = profile;
             std::swap(r->draws, m_rec.draws);
             std::swap(r->arena, m_rec.arena);
             std::swap(r->indexArena, m_rec.indexArena);
@@ -4514,12 +4634,23 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             m_width = width;
             m_height = height;
             m_timed = measureWorker;
+            if (trace)
+            {
+                traceRender(profile, "handoff_mutex", lockAt - lockStart);
+                traceRender(profile, "wait_idle", idleAt - lockAt);
+                traceRender(profile, "handoff_prepare", ps2_stats::nowUs() - idleAt);
+            }
+            m_profileQueuedAt = trace ? ps2_stats::nowUs() : 0;
             m_queued = true;
             m_work.notify_one();
             const bool threaded = native_renderer::tuning().renderThread;
             const uint64_t handoff = timed ? native_renderer::nowUs() : 0u;
             if (!threaded)
+            {
+                const uint64_t syncAt = trace ? ps2_stats::nowUs() : 0;
                 waitIdle(lock);
+                if (syncAt) traceRender(profile, "wait_current", ps2_stats::nowUs() - syncAt);
+            }
             if (timed)
             {
                 native_renderer::FrameCounters &c = native_renderer::frameCounters();
@@ -4632,6 +4763,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             (void)waitForFreshFrame;
 #endif
             GLsync ready = nullptr;
+            gl_profile::Frame profile{};
             {
                 std::unique_lock lock(r->output.mutex);
                 frame = {};
@@ -4679,12 +4811,16 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 slot->leased = true;
                 ready = std::exchange(slot->ready, nullptr);
                 revision = slot->revision;
+                profile = slot->profileFrame;
             }
             if (ready)
             {
+                const uint64_t start = gl_profile::frameTraceRequested() ? ps2_stats::nowUs() : 0;
                 glWaitSync(ready, 0, GL_TIMEOUT_IGNORED);
                 glDeleteSync(ready);
+                if (start) traceRender(profile, "ready_fence_enqueue_host", ps2_stats::nowUs() - start);
             }
+            traceRender(profile, "consumed", frame.waitUs);
             return FrameRead::Updated;
         }
 
@@ -4698,7 +4834,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     // the fence is flushed. Other slots can be published while
                     // the window context is inside the driver.
                     GLsync previous = std::exchange(slot.sampled, nullptr);
+                    const auto profile = slot.profileFrame;
                     lock.unlock();
+                    const uint64_t start = gl_profile::frameTraceRequested() ? ps2_stats::nowUs() : 0;
                     GLsync sampled = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
                     if (previous)
                         glDeleteSync(previous);
@@ -4706,6 +4844,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         glFlush();
                     else
                         glFinish();
+                    if (start) traceRender(profile, "sample_fence_submit_host", ps2_stats::nowUs() - start);
                     lock.lock();
                     slot.sampled = sampled;
                     slot.leased = false;
@@ -5052,9 +5191,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         void loop(const std::function<void()> &makeCurrent, bool initThere)
         {
             ThreadNaming::SetCurrentThreadName("RenderThread");
-#if defined(_WIN32)
             ps2_load::setThreadSlot(ps2_load::kRender);
-#endif
 #if defined(PS2X_NATIVE_VITA)
             // A core of its own: the game thread keeps to the other two (ps2_runtime.cpp).
             sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_2);
@@ -5077,6 +5214,17 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             }
 #endif
             const bool ok = contextReady && (!initThere || r->init());
+            if (ok && gl_profile::requested())
+            {
+#if defined(__ANDROID__)
+                r->gpuTimers.initialize(gl_profile::loadApi(eglGetProcAddress, true));
+#elif defined(PS2X_NATIVE_GL_DESKTOP)
+                r->gpuTimers.initialize(gl_profile::loadApi(glfwGetProcAddress, false));
+#else
+                r->gpuTimers.initialize({});
+#endif
+                std::fprintf(stderr, "[gl-timer] context=render status=%s\n", r->gpuTimers.available() ? "enabled" : "unsupported");
+            }
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
                 m_started = true;
@@ -5092,8 +5240,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     waitForSignal(m_work, lock);
                 if (m_stopping)
                 {
-#ifdef PS2X_NATIVE_GL_SHARED
                     lock.unlock();
+                    r->gpuTimers.shutdown();
+#ifdef PS2X_NATIVE_GL_SHARED
                     r->destroySharedFrames();
 #endif
                     return;
@@ -5141,6 +5290,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 const bool timed = m_timed;
                 const bool uploadsOnly = m_uploadsOnly; // flushUploads (SOTC_GL_FLUSH_WAIT)
                 m_uploadsOnly = false;
+                const uint64_t queuedAt = m_profileQueuedAt;
                 lock.unlock();
 #if defined(__ANDROID__)
                 const bool diagnostic = native_renderer::detail::androidFrameStatsEnabled();
@@ -5158,10 +5308,22 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     Lock gl;
                     const uint64_t start = (timed || diagnostic) ? native_renderer::nowUs() : 0u;
                     ++r->arenaFrame;
-                    r->applyUploads();
+                    if (queuedAt) traceRender(r->profileFrame, "worker_queue", ps2_stats::nowUs() - queuedAt);
+                    const uint64_t workerAt = gl_profile::frameTraceRequested() ? ps2_stats::nowUs() : 0;
+                    r->gpuTimers.beginFrame(r->profileFrame);
+                    {
+                        ProfilePass profile(r->gpuTimers, r->profileFrame, "uploads");
+                        r->applyUploads();
+                    }
                     if (!r->hold) // held: the last picture stays on screen
                         r->render(width, height, timed);
-                    r->evictUnused();
+                    else
+                        traceRender(r->profileFrame, "held", 0);
+                    {
+                        ProfilePass profile(r->gpuTimers, r->profileFrame, "eviction");
+                        r->evictUnused();
+                    }
+                    if (workerAt) traceRender(r->profileFrame, "worker_total", ps2_stats::nowUs() - workerAt);
                     if (timed)
                         r->stats.renderUs += native_renderer::nowUs() - start - r->stats.presentUs - r->stats.readbackUs;
 #if defined(__ANDROID__)
@@ -5224,13 +5386,18 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         }
         void waitIdle(std::unique_lock<std::mutex> &lock)
         {
-            while (m_queued || m_busy || !m_side.empty() || m_stateCommand)
-                waitForSignal(m_idle, lock);
+            if (m_queued || m_busy || !m_side.empty() || m_stateCommand)
+            {
+                ps2_load::Wait waiting;
+                while (m_queued || m_busy || !m_side.empty() || m_stateCommand)
+                    waitForSignal(m_idle, lock);
+            }
         }
         std::function<void()> m_stateCommand;
         bool m_started = false, m_initOk = false, m_stopping = false;
         bool m_skipStateFrame = false;
         bool m_timed = false;
+        uint64_t m_profileQueuedAt = 0, m_recordAt = 0;
         uint64_t m_nextSlowWorkerLog = 0;
         bool m_queued = false; // a frame handed over, not started yet
         bool m_busy = false;   // the render thread drawing

@@ -1,4 +1,5 @@
 #include "runtime/state_manager.h"
+#include "runtime/ps2_thread_load.h"
 #include "runtime/ee_scheduler.h"
 #include "ps2_runtime.h"
 #if defined(__ANDROID__)
@@ -80,6 +81,7 @@ void startSaveWrite(std::function<void()> write)
     // The executor can take another request only after the previous write completed.
     saveWriter.wait();
     saveWriter.thread = std::thread([write = std::move(write)] {
+        ps2_load::setThreadSlot(ps2_load::kSave);
 #if defined(__linux__) && !defined(__ANDROID__)
         // This worker contends with the game on dual-core systems while
         // hashing and writing the archive. Keep the runtime responsive.

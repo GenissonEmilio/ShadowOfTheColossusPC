@@ -5,6 +5,7 @@
 #include "runtime/native_tuning.h"
 #include "runtime/desktop_video.h"
 #include "ThreadNaming.h"
+#include "runtime/ps2_thread_load.h"
 #if defined(PS2X_HAVE_VULKAN)
 #include "vulkan/vk_backend.h"
 #endif
@@ -1020,6 +1021,7 @@ namespace native_renderer
         void loop()
         {
             ThreadNaming::SetCurrentThreadName("BuildWorker");
+            ps2_load::setThreadSlot(ps2_load::kBuild);
 #if defined(__vita__)
             // Off core 0; the game thread keeps to cores 0-1, the render thread to 2.
             sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_1 | SCE_KERNEL_CPU_MASK_USER_2);

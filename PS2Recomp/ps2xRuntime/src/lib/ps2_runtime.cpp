@@ -1363,6 +1363,10 @@ namespace
 {
     void spu2AudioCallback(void *buffer, unsigned int frames)
     {
+        // The audio device owns its callback thread. Do not replace an
+        // existing role if a test/device invokes the callback synchronously.
+        if (ps2_load::t_slot == ps2_load::kNone)
+            ps2_load::setThreadSlot(ps2_load::kAudio);
         std::lock_guard<std::mutex> stateLock(g_stateAudioMutex);
         auto *out = static_cast<int16_t *>(buffer);
         size_t produced = 0;
@@ -1549,6 +1553,18 @@ bool PS2Runtime::initialize(const char *title)
         desktop_input::initialize();
 #ifdef PS2X_DESKTOP_VIDEO
         desktop_video::setWindowResolution(hostmenu::settings().windowResolution);
+        if (std::getenv("SOTC_BENCHMARK_TRACE"))
+        {
+            const auto &video = hostmenu::settings();
+            const auto &tuning = native_renderer::tuning();
+            std::fprintf(stderr,
+                "[benchmark-settings] render_scale=%.3f fxaa=%d upscale_fsr=%d cap30=%d vsync=%d "
+                "fullscreen=%d hidden=%d frame_generation=%d window_resolution=%d\n",
+                tuning.renderScale, static_cast<int>(tuning.fxaa), static_cast<int>(video.upscaleFsr.load()),
+                static_cast<int>(tuning.frameCap30), static_cast<int>(video.vsync.load()),
+                static_cast<int>(video.fullscreen.load()), std::getenv("PS2X_HIDDEN_WINDOW") ? 1 : 0,
+                static_cast<int>(video.frameGeneration.load()), video.windowResolution.load());
+        }
 #if !defined(__ANDROID__)
         if (IsWindowReady())
         {
@@ -3441,7 +3457,7 @@ void PS2Runtime::run()
         // Cores 0 and 1: the native renderer's render thread has core 2.
         sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), SCE_KERNEL_CPU_MASK_USER_0 | SCE_KERNEL_CPU_MASK_USER_1);
 #endif
-        ps2_load::setThreadSlot(ps2_load::kGame);
+        ps2_load::ScopedSlot loadSlot(ps2_load::kGame);
         // Guest float code runs like the EE: round toward zero, no denormals.
         ps2SetEeFloatingPointMode();
         g_ps2FpuSetcsrNearest = std::getenv("PS2X_FPU_SETCSR") != nullptr && std::atoi(std::getenv("PS2X_FPU_SETCSR")) != 0;
@@ -3489,6 +3505,7 @@ void PS2Runtime::run()
     double fpsWindowStart = GetTime();
     uint64_t lastFpsSubmissions = ps2_stats::vif1Submissions.load(std::memory_order_relaxed);
     int gameFps = 0;
+    uint64_t hostFrames = 0;
     bool sampledGameFrame = false;
 #ifdef PS2X_DESKTOP_VIDEO
     desktop_video::FrameCounts presentation;
@@ -3513,35 +3530,78 @@ void PS2Runtime::run()
     const char *presentationStallTrace = std::getenv("SOTC_PRESENT_STALL_TRACE");
     const bool tracePresentationStalls = presentationStallTrace != nullptr;
     const bool traceShortPresentationGaps = presentationStallTrace && std::strcmp(presentationStallTrace, "1") == 0;
-    const auto tracePresentation = [&](const char *stage, uint64_t start) -> uint64_t {
-        if (!tracePresentationStalls) return 0;
+    const char *frameTraceEnv = std::getenv("SOTC_FRAME_TRACE");
+    const bool traceFrameStages = frameTraceEnv && std::strcmp(frameTraceEnv, "1") == 0;
+    const auto sourceName = [](desktop_video::FrameSource source) {
+        switch (source)
+        {
+        case desktop_video::FrameSource::Native: return "native";
+        case desktop_video::FrameSource::Generated: return "generated";
+        case desktop_video::FrameSource::Gs: return "gs";
+        default: return "blank";
+        }
+    };
+    struct TraceStamp
+    {
+        uint64_t wallUs = 0;
+        std::optional<uint64_t> cpuTicks;
+    };
+    const auto tracePresentation = [&](const char *stage, TraceStamp start,
+                                       std::optional<desktop_video::PresentedFrame> picture = {}) -> TraceStamp {
+        if (!tracePresentationStalls && !traceFrameStages) return {};
         const auto now = native_renderer::nowUs();
-        if (start && desktop_video::presentationStalled(now - start))
+        const auto cpu = traceFrameStages ? ps2_load::currentThreadCpuTicks() : std::nullopt;
+        if (start.wallUs && tracePresentationStalls && desktop_video::presentationStalled(now - start.wallUs))
             std::fprintf(stderr, "[present-stall] stage=%s ms=%.2f lastSource=%d lastRevision=%llu\n", stage,
-                         (now - start) / 1000.0, static_cast<int>(hostFrame.source),
+                         (now - start.wallUs) / 1000.0, static_cast<int>(hostFrame.source),
                          static_cast<unsigned long long>(hostFrame.revision));
-        return now;
+        if (start.wallUs && traceFrameStages)
+        {
+            char cpuUs[32] = "n/a";
+            if (cpu && start.cpuTicks && *cpu >= *start.cpuTicks)
+                std::snprintf(cpuUs, sizeof(cpuUs), "%llu",
+                              static_cast<unsigned long long>((*cpu - *start.cpuTicks) / 10u));
+            const auto shown = picture.value_or(hostFrame);
+            std::fprintf(stderr, "[frame-trace] idKind=host id=%llu vblank=%llu source=%s revision=%llu stage=%s "
+                                 "startSteadyUs=%llu steadyUs=%llu wallUs=%llu cpuUs=%s\n",
+                         static_cast<unsigned long long>(hostFrames + 1),
+                         static_cast<unsigned long long>(ps2_stats::vblanks.load(std::memory_order_relaxed)),
+                         sourceName(shown.source), static_cast<unsigned long long>(shown.revision), stage,
+                         static_cast<unsigned long long>(start.wallUs), static_cast<unsigned long long>(now),
+                         static_cast<unsigned long long>(now - start.wallUs), cpuUs);
+        }
+        // For chained stages, start after logging so I/O isn't counted in
+        // the next stage. The old (stall-only) path keeps its original clock.
+        if (start.wallUs && traceFrameStages)
+            return {native_renderer::nowUs(), ps2_load::currentThreadCpuTicks()};
+        return {now, cpu};
     };
     int realFps = 0, generatedFps = 0;
 #endif
     std::function<void(const Texture2D &, uint32_t, uint32_t)> drawHostFrame = [&](const Texture2D &shown, uint32_t presentWidth, uint32_t presentHeight)
     {
+#ifdef PS2X_DESKTOP_VIDEO
+            const auto beginStart = tracePresentation(nullptr, {});
+#endif
             BeginDrawing();
             ClearBackground(BLACK);
+#ifdef PS2X_DESKTOP_VIDEO
+            tracePresentation("begin-drawing", beginStart);
+#endif
             auto &video = hostmenu::settings();
             int screenMode = video.screenMode.load(std::memory_order_relaxed);
             if (screenMode == hostmenu::kScreenWidescreen &&
                 (!video.widescreenActive.load(std::memory_order_relaxed) || ps2_stubs::mpegPlaybackActive()))
                 screenMode = hostmenu::kScreenFit;
 #ifdef PS2X_DESKTOP_VIDEO
-            const auto filterStart = tracePresentation(nullptr, 0);
+            const auto filterStart = tracePresentation(nullptr, {});
 #if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
             if (directOutputVisible)
                 DrawText("Game picture in the Vulkan window", 20, 20, 20, RAYWHITE);
             else
 #endif
                 desktop_video::draw(shown, std::max(1u, presentWidth), std::max(1u, presentHeight), hostFrameFlipY,
-                                    screenMode, hostFrame, video.upscaleFsr, native_renderer::tuning().fxaa);
+                                    screenMode, hostFrame, video.upscaleFsr, native_renderer::tuning().fxaa, hostFrames + 1);
             const auto overlayStart = tracePresentation("filters", filterStart);
 #else
             const float srcWidth = static_cast<float>(std::max<uint32_t>(1u, presentWidth));
@@ -3769,7 +3829,6 @@ void PS2Runtime::run()
 
     uint64_t tick = 0;
     uint64_t nativeFrameUploads = 0;
-    uint64_t hostFrames = 0;
     uint64_t lastHostFrames = 0;
     double lastStatsTime = 0.0;
     double nextStats = 5.0;
@@ -3814,13 +3873,15 @@ void PS2Runtime::run()
     static const bool statsEnabled = std::getenv("PS2X_STATS") != nullptr;
 #endif
     if (statsEnabled)
-        std::cerr << "[load-info] gs describes the guest GS worker on the CPU. "
-                     "Check the Renderer or selected graphics device line for the host GPU.\n";
-#if defined(_WIN32)
-    ps2_load::setThreadSlot(ps2_load::kHost);
-    auto lastThreadCpu = ps2_load::readWindowsThreadCpu();
+        std::cerr << "[load-info] CPU percentages are OS-accounted per registered thread; n/a means unavailable "
+                     "or no matching sample. gs is the guest CPU GS worker (not the GPU); iop is n/a when "
+                     "executed on another thread. gsWaitsHostGl is a wall-time wait percentage; tl is elapsed "
+                     "kick-to-VU1-done / VU1-done-to-GS-FINISH / "
+                     "FINISH-to-next-kick, not isolated CPU or GPU time.\n";
+    ps2_load::ScopedSlot hostLoadSlot(ps2_load::kHost);
+    auto lastThreadCpu = ps2_load::readThreadCpu();
     auto lastLoad = std::chrono::steady_clock::now();
-#endif
+    uint64_t lastGlWait = ps2_load::gsGlLockWaitUs.load(std::memory_order_relaxed);
 #if defined(__ANDROID__)
     bool audioPaused = false;
 #if defined(PS2X_HAVE_VULKAN)
@@ -4067,7 +4128,7 @@ void PS2Runtime::run()
         uint32_t retiredSharedTexture = 0;
         if (!nativeRequested && sharedNative.texture)
         {
-            const auto releaseStart = tracePresentation(nullptr, 0);
+            const auto releaseStart = tracePresentation(nullptr, {});
             native_renderer::releasePresentationFrame(sharedNative.texture);
             tracePresentation("release", releaseStart);
             sharedNative = {};
@@ -4087,7 +4148,8 @@ void PS2Runtime::run()
 #ifdef PS2X_DESKTOP_VIDEO
             native_renderer::PresentationFrame frame{};
             const uint64_t lastRevision = nativeRevision;
-            const uint64_t readStart = logStats || tracePresentationStalls ? native_renderer::nowUs() : 0;
+            const auto readTraceStart = tracePresentation(nullptr, {});
+            const uint64_t readStart = logStats ? native_renderer::nowUs() : 0;
             auto frameRead = native_renderer::FrameRead::Unchanged;
             if (!presentingPair)
             {
@@ -4107,7 +4169,9 @@ void PS2Runtime::run()
                     !frameGeneration && !hostmenu::isOpen() && !savestates::busy());
 #endif
             }
-            tracePresentation("read", readStart);
+            tracePresentation("read", readTraceStart, desktop_video::PresentedFrame{
+                frameRead != native_renderer::FrameRead::Missing ? desktop_video::FrameSource::Native : desktop_video::FrameSource::Blank,
+                frameRead != native_renderer::FrameRead::Missing ? nativeRevision : 0});
             if (logStats && frame.wait != native_renderer::PresentationWait::NotRequested)
             {
                 ++displayTiming.sharedWaits;
@@ -4152,6 +4216,7 @@ void PS2Runtime::run()
                 if (cpuFrame)
                 {
 #ifdef PS2X_DESKTOP_VIDEO
+                    const auto uploadTraceStart = tracePresentation(nullptr, {});
                     const uint64_t uploadStart = logStats ? native_renderer::nowUs() : 0;
 #endif
                     // The display ignores framebuffer alpha.
@@ -4174,6 +4239,8 @@ void PS2Runtime::run()
                         displayTiming.uploadUs += native_renderer::nowUs() - uploadStart;
                         ++displayTiming.uploads;
                     }
+                    tracePresentation("host-upload", uploadTraceStart,
+                                      desktop_video::PresentedFrame{desktop_video::FrameSource::Native, nativeRevision});
 #endif
                     if (nativeTex.id != 0)
                     {
@@ -4210,6 +4277,7 @@ void PS2Runtime::run()
 #endif
         )
         {
+            const auto gsTraceStart = tracePresentation(nullptr, {});
             const uint64_t start = logStats ? native_renderer::nowUs() : 0;
             if (UploadFrame(frameTex, this, presentWidth, presentHeight, softTextureSize))
                 gsPresentation = {desktop_video::FrameSource::Gs, gs().hostPresentationTick()};
@@ -4220,11 +4288,13 @@ void PS2Runtime::run()
                 displayTiming.gsMaxUs = std::max(displayTiming.gsMaxUs, elapsed);
                 ++displayTiming.gsPolls;
             }
+            tracePresentation("gs-poll", gsTraceStart, gsPresentation);
             previousNativeArrival = -1.0;
         }
         const Texture2D picture = sharedNative.texture ? viewNativeFrame(sharedNative) : nativeTex;
         if (nativeOnScreen && midpointSlots != 0)
         {
+            const auto interpolateTraceStart = tracePresentation(nullptr, {});
             const uint64_t start = logStats ? native_renderer::nowUs() : 0;
             midpoint = desktop_video::interpolate(interpolationPrevious, picture);
             if (logStats)
@@ -4232,12 +4302,14 @@ void PS2Runtime::run()
                 displayTiming.interpolationUs += native_renderer::nowUs() - start;
                 ++displayTiming.interpolations;
             }
+            tracePresentation("interpolate", interpolateTraceStart,
+                              desktop_video::PresentedFrame{desktop_video::FrameSource::Generated, nativeRevision});
             if (midpoint.id)
                 realFrameSlot = hostFrames + midpointSlots;
         }
         if (retiredSharedTexture)
         {
-            const auto releaseStart = tracePresentation(nullptr, 0);
+            const auto releaseStart = tracePresentation(nullptr, {});
             native_renderer::releasePresentationFrame(retiredSharedTexture);
             tracePresentation("release", releaseStart);
         }
@@ -4308,41 +4380,23 @@ void PS2Runtime::run()
             }
 #endif
             {
-#if defined(_WIN32)
                 const auto now = std::chrono::steady_clock::now();
                 const double windowUs = std::chrono::duration<double, std::micro>(now - lastLoad).count();
-                const auto threadCpu = ps2_load::readWindowsThreadCpu();
-                std::string line = "[load] source=thread-cpu";
+                const auto threadCpu = ps2_load::readThreadCpu();
+                std::string line = ps2_load::hasThreadCpuClock ? "[load] source=thread-cpu" : "[load] source=unavailable";
                 for (size_t i = 0; i < threadCpu.size(); ++i)
                 {
                     const auto percent = ps2_load::threadCpuPercent(lastThreadCpu[i], threadCpu[i], windowUs);
                     line += std::string(" ") + ps2_load::kNames[i] + "=" +
                         (percent ? std::to_string(*percent) + "%" : "n/a");
                 }
+                const uint64_t glWait = ps2_load::gsGlLockWaitUs.load(std::memory_order_relaxed);
+                if (windowUs > 0.0 && glWait >= lastGlWait)
+                    line += " gsWaitsHostGl=" + std::to_string(static_cast<int>(100.0 * (glWait - lastGlWait) / windowUs + 0.5)) + "%";
+                lastGlWait = glWait;
                 lastThreadCpu = threadCpu;
                 lastLoad = now;
                 std::cerr << line << std::endl;
-#else
-                // Estimate work from wall time minus completed instrumented waits.
-                static auto lastLoad = std::chrono::steady_clock::now();
-                static uint64_t lastWait[ps2_load::kSlots] = {};
-                static uint64_t lastGlWait = 0;
-                const auto now = std::chrono::steady_clock::now();
-                const double windowUs = std::max(1.0, static_cast<double>(std::chrono::duration_cast<std::chrono::microseconds>(now - lastLoad).count()));
-                lastLoad = now;
-                std::string line = "[load] source=wait-estimate";
-                for (int i = 0; i < ps2_load::kSlots; ++i)
-                {
-                    const uint64_t wait = ps2_load::waitUs[i].load(std::memory_order_relaxed);
-                    const double busy = std::clamp(100.0 * (1.0 - (wait - lastWait[i]) / windowUs), 0.0, 100.0);
-                    lastWait[i] = wait;
-                    line += std::string(" ") + ps2_load::kNames[i] + "=" + std::to_string(static_cast<int>(busy + 0.5)) + "%";
-                }
-                const uint64_t glWait = ps2_load::gsGlLockWaitUs.load(std::memory_order_relaxed);
-                line += " gsWaitsHostGl=" + std::to_string(static_cast<int>(100.0 * (glWait - lastGlWait) / windowUs + 0.5)) + "%";
-                lastGlWait = glWait;
-                std::cerr << line << std::endl;
-#endif
             }
             const uint64_t statChains = ps2_stats::vif1Chains.load(std::memory_order_relaxed);
             const uint64_t statSubmissions = ps2_stats::vif1Submissions.load(std::memory_order_relaxed);
@@ -4705,7 +4759,19 @@ void PS2Runtime::run()
 #if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
         if (!directOutputVisible)
 #endif
+        {
             presentation.submit(hostFrame);
+            if (traceFrameStages)
+                std::fprintf(stderr, "[frame-trace] idKind=host id=%llu stage=presented vblank=%llu "
+                                     "source=%s revision=%llu steadyUs=%llu real=%llu generated=%llu repeated=%llu\n",
+                             static_cast<unsigned long long>(hostFrames + 1),
+                             static_cast<unsigned long long>(ps2_stats::vblanks.load(std::memory_order_relaxed)),
+                             sourceName(hostFrame.source), static_cast<unsigned long long>(hostFrame.revision),
+                             static_cast<unsigned long long>(native_renderer::nowUs()),
+                             static_cast<unsigned long long>(presentation.real),
+                             static_cast<unsigned long long>(presentation.generated),
+                             static_cast<unsigned long long>(presentation.repeated));
+        }
 #if !defined(__ANDROID__)
         if (glBenchmark)
             glBenchmark->record(hostFrames + 1, presentation.real, presentation.generated, presentation.repeated,

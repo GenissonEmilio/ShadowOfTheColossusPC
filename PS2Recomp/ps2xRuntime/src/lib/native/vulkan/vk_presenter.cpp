@@ -1,5 +1,6 @@
 #include "vk_presenter.h"
 #include "vk_context.h"
+#include "runtime/ps2_thread_load.h"
 
 #include <algorithm>
 #include <cmath>
@@ -464,6 +465,7 @@ namespace native_renderer::vulkan
 
         void run()
         {
+            ps2_load::setThreadSlot(ps2_load::kPresent);
             std::unique_lock lock(mutex_);
 #if defined(_WIN32) && defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
             wakeEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);

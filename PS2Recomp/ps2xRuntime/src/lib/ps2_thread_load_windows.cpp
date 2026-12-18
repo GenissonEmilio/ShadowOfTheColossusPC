@@ -20,9 +20,18 @@ namespace ps2_load
             uint64_t id = 0;
         };
 
-        std::mutex threadMutex;
-        std::array<ThreadEntry, kSlots> threads{};
-        uint64_t nextId = 1;
+        struct Registry
+        {
+            std::mutex mutex;
+            std::array<ThreadEntry, kSlots> threads{};
+            uint64_t nextId = 1;
+        };
+        Registry &registry()
+        {
+            // TLS destructors may run after a detached worker's owner is gone.
+            static auto *value = new Registry;
+            return *value;
+        }
 
         struct Registration
         {
@@ -36,11 +45,12 @@ namespace ps2_load
                 if (next == slot)
                     return;
 
-                std::lock_guard lock(threadMutex);
+                auto &reg = registry();
+                std::lock_guard lock(reg.mutex);
                 if (handle)
                 {
-                    if (threads[slot].handle == handle)
-                        threads[slot] = {};
+                    if (reg.threads[slot].handle == handle)
+                        reg.threads[slot] = {};
                     CloseHandle(handle);
                 }
 
@@ -52,7 +62,7 @@ namespace ps2_load
                     // sampler can never race thread ID reuse or handle closure.
                     handle = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, GetCurrentThreadId());
                     if (handle)
-                        threads[slot] = {handle, nextId++};
+                        reg.threads[slot] = {handle, reg.nextId++};
                 }
             }
         };
@@ -71,25 +81,24 @@ namespace ps2_load
 
     ThreadCpuTimes readWindowsThreadCpu()
     {
-        std::lock_guard lock(threadMutex);
+        auto &reg = registry();
+        std::lock_guard lock(reg.mutex);
         ThreadCpuTimes result{};
-        for (size_t i = 0; i < threads.size(); ++i)
+        for (size_t i = 0; i < reg.threads.size(); ++i)
         {
             FILETIME created, exited, kernel, user;
-            const auto &entry = threads[i];
+            const auto &entry = reg.threads[i];
             if (entry.handle && GetThreadTimes(entry.handle, &created, &exited, &kernel, &user))
                 result[i] = {entry.id, ticks(kernel) + ticks(user)};
         }
         return result;
     }
 
-    std::optional<int> threadCpuPercent(ThreadCpuTime before, ThreadCpuTime after, double wallUs)
+    std::optional<uint64_t> currentThreadCpuTicks()
     {
-        if (!before.registrationId || before.registrationId != after.registrationId ||
-            before.cpuTicks > after.cpuTicks || !std::isfinite(wallUs) || wallUs <= 0.0)
+        FILETIME created, exited, kernel, user;
+        if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user))
             return std::nullopt;
-
-        const double percent = (after.cpuTicks - before.cpuTicks) * 10.0 / wallUs;
-        return static_cast<int>(std::min(percent, 100.0) + 0.5);
+        return ticks(kernel) + ticks(user);
     }
 }
