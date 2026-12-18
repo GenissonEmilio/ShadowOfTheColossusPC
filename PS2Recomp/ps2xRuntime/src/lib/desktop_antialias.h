@@ -88,7 +88,8 @@ void main()
     float darkest = min(center, min(min(left, right), min(top, bottom)));
     float brightest = max(center, max(max(left, right), max(top, bottom)));
     float contrast = brightest - darkest;
-    if (contrast < max(0.045, brightest * 0.15))
+    // Detect low-contrast silhouettes without filtering noise in flat areas.
+    if (contrast < max(0.03125, brightest * 0.125))
     {
         finalColor = color;
         return;
@@ -119,10 +120,23 @@ void main()
     bool validEdge = distanceBefore < distanceAfter ? blendBefore : blendAfter;
     float edgeBlend = validEdge ? 0.5 - min(distanceBefore, distanceAfter) / (distanceBefore + distanceAfter) : 0.0;
 
-    float average = (2.0 * (left + right + top + bottom) + tl + tr + bl + br) / 12.0;
-    float subpixel = smoothstep(0.0, 1.0, abs(average - center) / contrast);
-    // Limit the subpixel component to retain texture detail on high-contrast edges.
-    finalColor = mix(color, sourcePixel(p + normal), max(edgeBlend, 0.5 * subpixel * subpixel));
+    // The cross-edge average is biased even on a perfectly aligned edge or
+    // one-pixel stroke. Leave those pixels to the endpoint search, which can
+    // still find a staircase step farther along the edge.
+    float tangentContrast = horizontalEdge
+        ? max(max(abs(tl - top), abs(tr - top)), max(abs(bl - bottom), abs(br - bottom)))
+        : max(max(abs(tl - left), abs(bl - left)), max(abs(tr - right), abs(br - right)));
+    tangentContrast = max(tangentContrast, horizontalEdge
+        ? max(abs(left - center), abs(right - center))
+        : max(abs(top - center), abs(bottom - center)));
+    float blend = edgeBlend;
+    if (tangentContrast > contrast * 0.0625)
+    {
+        float average = (2.0 * (left + right + top + bottom) + tl + tr + bl + br) / 12.0;
+        float subpixel = smoothstep(0.0, 1.0, abs(average - center) / contrast);
+        blend = max(blend, 0.5 * subpixel * subpixel);
+    }
+    finalColor = mix(color, sourcePixel(p + normal), blend);
 }
 )GLSL";
 }

@@ -9,7 +9,7 @@ cases = {item["name"]: item for item in report["cases"]}
 assert report["valid_shader"] and report["invalid_rejected"] and report["active_preserved"]
 for check in ("window_presets", "fsr_changes_pixels", "fsr_preserves_integer", "fsr_orientation",
               "fsr_crop", "fsr_with_shader", "fsr_uniform", "ssaa_coverage", "ssaa_orientation", "ssaa_mixed",
-              "fxaa_edges", "fxaa_with_fsr", "fxaa_before_shader"):
+              "fxaa_edges", "fxaa_dim_edges", "fxaa_straight_strokes", "fxaa_with_fsr", "fxaa_before_shader"):
     assert report[check], check
 for name, item in cases.items():
     assert item["vsync"] == (name not in ("window-fit", "window-restored")), item

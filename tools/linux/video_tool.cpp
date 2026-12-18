@@ -252,6 +252,40 @@ int main(int argc, char **argv)
         }
         const bool fxaaEdges = smoothedPixels > 200 && nearColor(GetImageColor(smoothEdge, 10, 10), BLACK)
             && nearColor(GetImageColor(smoothEdge, 799, 599), WHITE);
+
+        // A dim diagonal should receive coverage even when its contrast is
+        // below the old threshold. An aligned thin stroke and its neighboring
+        // pixels should stay unchanged.
+        const Color dark{32, 32, 32, 255}, light{42, 42, 42, 255};
+        Image details = GenImageColor(800, 600, dark);
+        for (int y = 0; y < 600; ++y)
+            ImageDrawRectangle(&details, 380 + y / 3, y, 420 - y / 3, 1, light);
+        ImageDrawRectangle(&details, 120, 40, 1, 520, WHITE);
+        ImageDrawRectangle(&details, 150, 300, 180, 1, WHITE);
+        Texture2D detailsTexture = LoadTextureFromImage(details);
+        UnloadImage(details);
+        const Image smoothDetails = renderPicture(detailsTexture, 800, 600, false, false, 1, true);
+        bool fxaaStraightStrokes = true;
+        for (int i = 0; i < 120; ++i)
+        {
+            for (int offset = -1; offset <= 1; ++offset)
+            {
+                const unsigned char expected = offset == 0 ? 255 : dark.r;
+                fxaaStraightStrokes &= GetImageColor(smoothDetails, 120 + offset, 170 + i).r == expected;
+                fxaaStraightStrokes &= GetImageColor(smoothDetails, 175 + i, 300 + offset).r == expected;
+            }
+        }
+        int dimSmoothedPixels = 0;
+        for (int y = 40; y < 560; ++y)
+            for (int x = 378 + y / 3; x <= 381 + y / 3; ++x)
+            {
+                const auto value = GetImageColor(smoothDetails, x, y).r;
+                if (dark.r < value && value < light.r) ++dimSmoothedPixels;
+            }
+        const bool fxaaDimEdges = dimSmoothedPixels > 100;
+        ExportImage(smoothDetails, (out / "fxaa-fine-detail.png").string().c_str());
+        UnloadImage(smoothDetails);
+        UnloadTexture(detailsTexture);
         const auto markEdges = out / "mark-edges.frag";
         std::ofstream(markEdges) << "#version 330 core\nin vec2 fragTexCoord; uniform sampler2D texture0;"
                                   "uniform vec2 sourceSize; out vec4 finalColor;"
@@ -280,6 +314,9 @@ int main(int argc, char **argv)
                << ",\"ssaa_orientation\":" << (ssaaOrientation ? "true" : "false")
                << ",\"ssaa_mixed\":" << (ssaaMixed ? "true" : "false")
                << ",\"fxaa_edges\":" << (fxaaEdges ? "true" : "false")
+               << ",\"fxaa_dim_edges\":" << (fxaaDimEdges ? "true" : "false")
+               << ",\"fxaa_straight_strokes\":" << (fxaaStraightStrokes ? "true" : "false")
+               << ",\"fxaa_dim_smoothed_pixels\":" << dimSmoothedPixels
                << ",\"fxaa_smoothed_pixels\":" << smoothedPixels
                << ",\"fxaa_with_fsr\":" << (fxaaWithFsr ? "true" : "false")
                << ",\"fxaa_before_shader\":" << (fxaaBeforeShader ? "true" : "false")
@@ -288,7 +325,8 @@ int main(int argc, char **argv)
                << ",\"active_preserved\":" << (retained ? "true" : "false") << "}\n";
         if (!valid || !rejected || !retained || !selectedWindow || !preservedFullscreen || !restoredPreset
             || !fsrChangesPixels || !fsrPreservesInteger || !fsrOrientation || !fsrCrop || !fsrWithShader || !fsrUniform
-            || !ssaaCoverage || !ssaaOrientation || !ssaaMixed || !fxaaEdges || !fxaaWithFsr || !fxaaBeforeShader)
+            || !ssaaCoverage || !ssaaOrientation || !ssaaMixed || !fxaaEdges || !fxaaDimEdges
+            || !fxaaStraightStrokes || !fxaaWithFsr || !fxaaBeforeShader)
             code = 4;
         UnloadTexture(texture);
     }
