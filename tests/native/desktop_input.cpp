@@ -295,10 +295,41 @@ int main(int argc, char **argv)
     using namespace fixture;
     using desktop_input::PromptStyle;
     const auto prompt = [] { return desktop_input::prompts().style; };
-    assert(argc == 2);
+    assert(argc == 2 || (argc == 3 && std::strcmp(argv[2], "--stick-deadzones") == 0));
     unsetenv("PS2X_INPUT_SCRIPT");
     unsetenv("PS2X_DESKTOP_INPUT");
     unsetenv("SOTC_BUTTON_PROMPTS");
+    unsetenv("PS2X_STICK_DEADZONE");
+    unsetenv("PS2X_LEFT_STICK_DEADZONE");
+    unsetenv("PS2X_RIGHT_STICK_DEADZONE");
+    if (argc == 3) {
+        setenv("PS2X_STICK_DEADZONE", "0.32", 1);
+        setenv("PS2X_LEFT_STICK_DEADZONE", "0.10", 1);
+        for (const char *invalid : {"nan", "inf", "junk", "0.2 junk"}) {
+            setenv("PS2X_RIGHT_STICK_DEADZONE", invalid, 1);
+            assert(readDeadZone("PS2X_RIGHT_STICK_DEADZONE", readDeadZone("PS2X_STICK_DEADZONE", 0.18f)) == 0.32f);
+        }
+        setenv("PS2X_RIGHT_STICK_DEADZONE", "0.50", 1);
+        desktop_input::initialize();
+        neutral();
+        auto &pad = physical[0];
+        pad.index = 0;
+        pad.axes[GAMEPAD_AXIS_LEFT_X] = pad.axes[GAMEPAD_AXIS_LEFT_Y] = 0.29f;
+        pad.axes[GAMEPAD_AXIS_RIGHT_X] = pad.axes[GAMEPAD_AXIS_RIGHT_Y] = 0.29f;
+        uint8_t data[32];
+        poll();
+        packet(data);
+        assert(data[6] == data[7] && data[6] > 128);
+        assert(data[4] == 128 && data[5] == 128);
+        pad.axes[GAMEPAD_AXIS_LEFT_X] = pad.axes[GAMEPAD_AXIS_LEFT_Y] = 0.06f;
+        pad.axes[GAMEPAD_AXIS_RIGHT_X] = 1.0f;
+        pad.axes[GAMEPAD_AXIS_RIGHT_Y] = 0.0f;
+        poll();
+        packet(data);
+        assert(data[6] == 128 && data[7] == 128 && data[4] == 0 && data[5] == 128);
+        std::puts("PASS: independent radial stick deadzones, legacy fallback and full range");
+        return 0;
+    }
     desktop_input::initialize();
     assert(exitKey == KEY_NULL); // Escape no longer closes the window.
     neutral();
@@ -307,6 +338,12 @@ int main(int argc, char **argv)
     assert(cursor);
     assert(prompt() == PromptStyle::PlayStation);
     uint8_t data[32];
+    physical[0].index = 0;
+    physical[0].axes[GAMEPAD_AXIS_LEFT_X] = physical[0].axes[GAMEPAD_AXIS_RIGHT_X] = 0.12f;
+    poll();
+    packet(data);
+    assert(data[4] == 128 && data[6] == 128);
+    physical[0] = {};
     for (const auto &binding : desktop_input::bindings) {
         neutral();
         if (binding.code < 0) mouse[-binding.code-1] = true;

@@ -29,7 +29,8 @@ from model import Library, SAVE_STATES_AVAILABLE, VERSION, assets_directory, ato
 from graphics import (GAME_SETTINGS, GRAPHICS_PROFILES, LEGACY_PROFILES, MENU_LANGUAGES, VULKAN_FALLBACK,
                       WINDOW_RESOLUTIONS, GameGraphics, Graphics)
 from gamepad import Gamepad
-from language import (GRAPHICS_APIS, LANGUAGES, PAL_RENDERERS, PREFERENCES, PROMPTS, SCAN_MODES,
+from language import (DEFAULT_STICK_DEADZONE, GRAPHICS_APIS, LANGUAGES, MAX_STICK_DEADZONE,
+                      PAL_RENDERERS, PREFERENCES, PROMPTS, SCAN_MODES, STICK_DEADZONES,
                       activate, preferences, translate as tr)
 from launcher_audio import LauncherAudio
 from pipeline import CompilationError, PreparationProgress
@@ -81,9 +82,9 @@ def style(widget, *names):
 
 PAGES = (
     ("home", "Início", "⌂"), ("graphics", "Gráficos", "▥"), ("textures", "Texturas", "▧"),
-    ("controls", "Controles", "⌘"), ("achievements", "Conquistas", "achievements.jpg"),
-    ("settings", "Configurações", "settings.jpg"),
-    ("about", "Sobre o port", "about.jpg"),
+    ("controls", "Controles", "⌘"), ("achievements", "Conquistas", "achievements.png"),
+    ("settings", "Configurações", "settings.png"),
+    ("about", "Sobre o port", "about.png"),
 )
 SETTINGS_PAGES = ("settings", "graphics", "textures", "controls")
 
@@ -885,7 +886,7 @@ class Launcher:
         self.more_button = self.rail_action("Mais opções", "›", lambda *_: self.set_more_options_open(True))
         rail.pack_start(self.more_button, False, False, 0)
         rail.pack_start(self.repository_button("nav"), False, False, 0)
-        self.exit_button = self.rail_action("Sair", "exit.jpg", self.close)
+        self.exit_button = self.rail_action("Sair", "exit.png", self.close)
         rail.pack_start(self.exit_button, False, False, 0)
         self.compile_button = style(FocusButton(label=tr("Compilar / atualizar")), "secondary")
         self.compile_button.set_tooltip_text(tr("Prepara a compilação em segundo plano. Inicie o jogo quando quiser."))
@@ -905,7 +906,7 @@ class Launcher:
     def icon_button(self, title, icon, callback, *appearance):
         button = style(FocusButton(), *appearance)
         row = box(Gtk.Orientation.HORIZONTAL, 12)
-        if icon.endswith(".jpg"):
+        if icon.endswith(".png"):
             pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(
                 str(assets_directory() / "menu" / icon), 32, 32, True)
             symbol = Gtk.Image.new_from_pixbuf(pixbuf)
@@ -1087,6 +1088,31 @@ class Launcher:
         page.pack_start(self.controller_detection, False, False, 0)
         self.controller_status = label("", "muted", wrap=True)
         page.pack_start(self.controller_status, False, False, 0)
+        self.stick_deadzone_panel = box(spacing=8, classes=("panel", "graphics-panel"))
+        self.stick_deadzone_panel.pack_start(label(tr("Zona morta dos analógicos"), "panel-title"), False, False, 0)
+        self.stick_deadzones = {}
+        self.syncing_stick_deadzones = False
+        for key, title in (("left_stick_deadzone", "Analógico esquerdo (%)"),
+                           ("right_stick_deadzone", "Analógico direito (%)")):
+            row = box(Gtk.Orientation.HORIZONTAL, spacing=8)
+            spin = Gtk.SpinButton.new_with_range(0, MAX_STICK_DEADZONE, 1)
+            spin.set_numeric(True)
+            spin.get_accessible().set_name(tr(title))
+            spin.connect("value-changed", lambda control, name=key:
+                         self.save_stick_deadzones({name: control.get_value_as_int()}))
+            row.pack_start(label(tr(title)), False, False, 0)
+            row.pack_end(spin, False, False, 0)
+            self.stick_deadzone_panel.pack_start(row, False, False, 0)
+            self.stick_deadzones[key] = spin
+        self.reset_stick_deadzones = style(Gtk.Button(label=tr("Restaurar zonas mortas padrão")), "secondary")
+        self.reset_stick_deadzones.set_halign(Gtk.Align.START)
+        self.reset_stick_deadzones.connect("clicked", lambda *_: self.save_stick_deadzones(
+            dict.fromkeys(STICK_DEADZONES)))
+        self.stick_deadzone_panel.pack_start(self.reset_stick_deadzones, False, False, 0)
+        self.stick_deadzone_panel.pack_start(label(tr("O padrão do port é 18%. Os ajustes no controle físico valem na próxima abertura do jogo."),
+                                                 "muted", wrap=True), False, False, 0)
+        page.pack_start(self.stick_deadzone_panel, False, False, 0)
+        self.refresh_stick_deadzones()
         self.keyboard_summary = label("", "muted", wrap=True)
         page.pack_start(self.keyboard_summary,False,False,0)
         self.refresh_keyboard_summary()
@@ -1094,6 +1120,26 @@ class Launcher:
             page.pack_start(label(tr("F5 · Salvar estado rápido    /    F8 · Carregar estado rápido\nF1 · Gerenciar estados, configurações e sair    /    F11 · Tela cheia"), "small", wrap=True),False,False,0)
         page.pack_start(Gtk.Box(),True,True,0)
         return page
+
+    def refresh_stick_deadzones(self):
+        self.syncing_stick_deadzones = True
+        try:
+            values = preferences(self.library.directory)
+            for key, spin in self.stick_deadzones.items():
+                value = values.get(key)
+                spin.set_value(DEFAULT_STICK_DEADZONE if value is None else value)
+            self.reset_stick_deadzones.set_sensitive(any(key in values for key in self.stick_deadzones))
+        finally:
+            self.syncing_stick_deadzones = False
+
+    def save_stick_deadzones(self, values):
+        if self.syncing_stick_deadzones or self.busy or self.process or self.controller_process:
+            return
+        try:
+            self.library.apply_launcher_settings(values)
+        except (OSError, ValueError) as exc:
+            self.error(tr("Não foi possível salvar as configurações"), str(exc))
+        self.refresh_stick_deadzones()
 
     def refresh_keyboard_summary(self):
         from controls import Controls, binding_label
@@ -1710,7 +1756,7 @@ class Launcher:
         self.update_status_label.set_max_width_chars(28)
         info.pack_start(self.update_status_label, False, False, 0)
         row.pack_start(info, True, True, 0)
-        self.check_button = self.icon_button("Verificar agora", "check-updates.jpg", self.check_updates,
+        self.check_button = self.icon_button("Verificar agora", "check-updates.png", self.check_updates,
                                              "secondary", "strip-action")
         self.check_button.set_valign(Gtk.Align.CENTER)
         row.pack_start(self.check_button, False, False, 0)
@@ -2148,6 +2194,7 @@ class Launcher:
     def refresh_prepare_controls(self):
         idle = not (self.busy or self.process or self.controller_process)
         self.compile_button.set_sensitive(bool(self.library.disc) and idle)
+        self.stick_deadzone_panel.set_sensitive(idle)
         self.texture_panel.set_sensitive(idle and not self.library.is_pal)
         self.refresh_texture_pack()
         self.campaign_language_choice.set_sensitive(idle and bool(self.library.disc))

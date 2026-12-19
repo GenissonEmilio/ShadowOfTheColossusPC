@@ -104,6 +104,12 @@ Os ícones personalizados usam as texturas da edição americana original. A edi
 Os ícones mudam na próxima abertura do jogo.	Button icons change the next time you open the game.	Los iconos cambian al volver a abrir el juego.	ボタンアイコンはゲームの次回起動時に切り替わります。
 Aplicar	Apply	Aplicar	適用
 Configurações salvas.	Settings saved.	Ajustes guardados.	設定を保存しました。
+Zona morta dos analógicos	Analog stick deadzones	Zonas muertas de los sticks analógicos	アナログスティックのデッドゾーン
+Analógico esquerdo (%)	Left stick (%)	Stick izquierdo (%)	左スティック (%)
+Analógico direito (%)	Right stick (%)	Stick derecho (%)	右スティック (%)
+Restaurar zonas mortas padrão	Restore default deadzones	Restablecer zonas muertas	デッドゾーンを初期値に戻す
+O padrão do port é 18%. Os ajustes no controle físico valem na próxima abertura do jogo.	The port defaults to 18%. Controller changes apply the next time you launch the game.	El valor predeterminado del port es 18 %. Los cambios del mando se aplican al volver a iniciar el juego.	ポートの初期値は18%です。コントローラーの変更は次回のゲーム起動時に適用されます。
+Zona morta inválida.	Invalid deadzone.	Zona muerta no válida.	デッドゾーンの値が無効です。
 Atualizações	Updates	Actualizaciones	アップデート
 Versão instalada {version}	Installed version {version}	Versión instalada {version}	インストール済みバージョン {version}
 Verificar agora	Check now	Buscar ahora	今すぐ確認

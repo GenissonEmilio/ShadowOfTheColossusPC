@@ -7,10 +7,34 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/desktop'))
 from controls import Controls, DEFAULTS
+from language import preferences
 from model import Library
 
 
 class DesktopControlsTests(unittest.TestCase):
+    def test_stick_deadzones_are_independent_and_restore_the_environment(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"PS2X_STICK_DEADZONE": "0.21"}, clear=True):
+            library = Library(Path(tmp), Path(tmp)/'program')
+            environment = library.game_environment()
+            self.assertEqual(environment["PS2X_STICK_DEADZONE"], "0.21")
+            self.assertNotIn("PS2X_LEFT_STICK_DEADZONE", environment)
+            self.assertNotIn("PS2X_RIGHT_STICK_DEADZONE", environment)
+
+            library.apply_launcher_settings({"left_stick_deadzone": 0, "right_stick_deadzone": 53})
+            restarted = Library(Path(tmp), Path(tmp)/'program')
+            environment = restarted.game_environment()
+            self.assertEqual(environment["PS2X_LEFT_STICK_DEADZONE"], "0.00")
+            self.assertEqual(environment["PS2X_RIGHT_STICK_DEADZONE"], "0.53")
+
+            for invalid in (-1, 91, True, 12.5):
+                with self.assertRaises(ValueError):
+                    restarted.apply_launcher_settings({"left_stick_deadzone": invalid})
+            restarted.apply_launcher_settings({"left_stick_deadzone": None})
+            environment = restarted.game_environment()
+            self.assertNotIn("left_stick_deadzone", preferences(Path(tmp)))
+            self.assertNotIn("PS2X_LEFT_STICK_DEADZONE", environment)
+            self.assertEqual(environment["PS2X_RIGHT_STICK_DEADZONE"], "0.53")
+
     def test_fresh_profile_and_custom_profile_survive_launcher_restart(self):
         with tempfile.TemporaryDirectory() as tmp:
             library = Library(Path(tmp), Path(tmp)/'program')

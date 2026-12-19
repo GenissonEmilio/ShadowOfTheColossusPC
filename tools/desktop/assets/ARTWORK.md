@@ -36,6 +36,7 @@ no interface elements. GTK draws the live controls, title, and status strip.
 
 ## Desktop menu artwork
 
-The JPEGs in `menu/` are the five original illustrations supplied by the
-project maintainer for Settings, About, Achievements, Check now and Exit.
-The launcher scales them to fit the controls.
+The PNGs in `menu/` are transparent cutouts of the five illustrations supplied
+by the project maintainer for Settings, About, Achievements, Check now and Exit.
+The built-in imagegen edit isolated each stone emblem and its cyan details
+from the wall. The launcher scales the cutouts to 32 pixels.
