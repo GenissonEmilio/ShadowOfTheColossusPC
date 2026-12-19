@@ -443,6 +443,20 @@ def probe(out):
         assert not app.library.config.exists(), 'Preferences changed disc/progress state'
         (out / 'adaptive-preferences.json').write_text(json.dumps({'mouse_confirm': True, 'modes': 4,
              'health_and_grip_persisted': True, 'environment_verified': True}))
+
+        app.open_rail_page(app.nav['controls'], 'controls')
+        left = app.stick_deadzones['left_stick_deadzone']
+        right = app.stick_deadzones['right_stick_deadzone']
+        settle(lambda: left.get_mapped() and right.get_mapped(), 'Stick controls did not open')
+        assert (left.get_value_as_int(), right.get_value_as_int()) == (18, 18)
+        left.set_value(0)
+        right.set_value(47)
+        stored = json.loads(preferences_path.read_text(encoding='utf-8'))
+        assert (stored['left_stick_deadzone'], stored['right_stick_deadzone']) == (0, 47)
+        assert app.reset_stick_deadzones.is_sensitive()
+        app.reset_stick_deadzones.clicked()
+        assert (left.get_value_as_int(), right.get_value_as_int()) == (18, 18)
+        assert not app.reset_stick_deadzones.is_sensitive()
     finally:
         app.gamepad.suspend()
         app.window.destroy()

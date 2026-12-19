@@ -12,7 +12,7 @@ import sys
 import tempfile
 from achievement_data import PROGRESS_FILE
 from import_disc import PROFILES, import_disc, validate_disc
-from language import GRAPHICS_APIS, PREFERENCES, preferences, translate as tr
+from language import GRAPHICS_APIS, PREFERENCES, STICK_DEADZONES, preferences, translate as tr, valid_stick_deadzone
 from compile_inputs import file_sha256
 from pipeline import (BOOT, CompilationError, PAL_BOOT, Pipeline, PROCESS_FLAGS, WINDOWS,
                       build_directory, compatible_build_ids, compiler_tool, executable_name, read_completion_stamp)
@@ -351,6 +351,9 @@ class Library:
         path = self.directory / PREFERENCES
         values = preferences(self.directory)
         requested = dict(changes)
+        for key in STICK_DEADZONES.keys() & requested.keys():
+            if not valid_stick_deadzone(requested[key]):
+                raise ValueError(tr("Zona morta inválida."))
         game_settings = {key: requested.pop(key) for key in ("f1_language", "volume") if key in requested}
         campaign = requested.pop("campaign_language", None)
         if campaign is not None:
@@ -423,6 +426,10 @@ class Library:
                 environment.setdefault("PS2X_AUDIO_STREAM_BURST_CREDIT", "1")
         selected_preferences = preferences(self.directory)
         environment["SOTC_BUTTON_PROMPTS"] = selected_preferences["button_prompts"]
+        for key, variable in STICK_DEADZONES.items():
+            value = selected_preferences.get(key)
+            if value is not None:
+                environment[variable] = f"{value / 100:.2f}"
         environment["SOTC_INFINITE_HEALTH"] = "1" if not pal and selected_preferences["infinite_health"] else "0"
         environment["SOTC_INFINITE_GRIP"] = "1" if not pal and selected_preferences["infinite_grip"] else "0"
         environment["PS2X_GS_THREADS"] = "2"
