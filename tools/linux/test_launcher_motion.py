@@ -151,6 +151,21 @@ def probe(out):
     app = Launcher(args)
     GLib.source_remove(app.gamepad_timer)
     try:
+        for button in (app.nav['achievements'], app.nav['settings'], app.nav['about'],
+                       app.exit_button, app.check_button):
+            name = button.get_accessible().get_name()
+            image = button.get_child().get_children()[0]
+            assert isinstance(image, Gtk.Image), name
+            pixbuf = image.get_pixbuf()
+            assert pixbuf.get_has_alpha(), name
+            pixels = pixbuf.get_pixels()
+            stride = pixbuf.get_rowstride()
+            width, height = pixbuf.get_width(), pixbuf.get_height()
+            assert all(pixels[y * stride + x * 4 + 3] == 0
+                       for x in (0, width - 1) for y in (0, height - 1)), name
+            assert any(max(pixels[y * stride + 3:y * stride + width * 4:4]) > 230
+                       for y in range(height)), name
+
         window = app.window
         window.present()
         app.choose_button.grab_focus()

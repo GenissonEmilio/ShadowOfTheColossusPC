@@ -81,9 +81,9 @@ def style(widget, *names):
 
 PAGES = (
     ("home", "Início", "⌂"), ("graphics", "Gráficos", "▥"), ("textures", "Texturas", "▧"),
-    ("controls", "Controles", "⌘"), ("achievements", "Conquistas", "achievements.jpg"),
-    ("settings", "Configurações", "settings.jpg"),
-    ("about", "Sobre o port", "about.jpg"),
+    ("controls", "Controles", "⌘"), ("achievements", "Conquistas", "achievements.png"),
+    ("settings", "Configurações", "settings.png"),
+    ("about", "Sobre o port", "about.png"),
 )
 SETTINGS_PAGES = ("settings", "graphics", "textures", "controls")
 
@@ -885,7 +885,7 @@ class Launcher:
         self.more_button = self.rail_action("Mais opções", "›", lambda *_: self.set_more_options_open(True))
         rail.pack_start(self.more_button, False, False, 0)
         rail.pack_start(self.repository_button("nav"), False, False, 0)
-        self.exit_button = self.rail_action("Sair", "exit.jpg", self.close)
+        self.exit_button = self.rail_action("Sair", "exit.png", self.close)
         rail.pack_start(self.exit_button, False, False, 0)
         self.compile_button = style(FocusButton(label=tr("Compilar / atualizar")), "secondary")
         self.compile_button.set_tooltip_text(tr("Prepara a compilação em segundo plano. Inicie o jogo quando quiser."))
@@ -905,7 +905,7 @@ class Launcher:
     def icon_button(self, title, icon, callback, *appearance):
         button = style(FocusButton(), *appearance)
         row = box(Gtk.Orientation.HORIZONTAL, 12)
-        if icon.endswith(".jpg"):
+        if icon.endswith(".png"):
             pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(
                 str(assets_directory() / "menu" / icon), 32, 32, True)
             symbol = Gtk.Image.new_from_pixbuf(pixbuf)
@@ -1710,7 +1710,7 @@ class Launcher:
         self.update_status_label.set_max_width_chars(28)
         info.pack_start(self.update_status_label, False, False, 0)
         row.pack_start(info, True, True, 0)
-        self.check_button = self.icon_button("Verificar agora", "check-updates.jpg", self.check_updates,
+        self.check_button = self.icon_button("Verificar agora", "check-updates.png", self.check_updates,
                                              "secondary", "strip-action")
         self.check_button.set_valign(Gtk.Align.CENTER)
         row.pack_start(self.check_button, False, False, 0)
