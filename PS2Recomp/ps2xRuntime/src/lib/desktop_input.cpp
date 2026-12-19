@@ -75,6 +75,7 @@ namespace {
     std::mutex mutex;
     State snapshot;
     MouseMotion mouseSnapshot;
+    int cameraKeysSnapshot = 0;
     PromptProfile promptSnapshot;
     PromptStyle lastStyle = PromptStyle::PlayStation, pendingPadStyle = PromptStyle::Xbox;
     bool automaticPrompts = true, pendingPad = false;
@@ -183,6 +184,7 @@ void poll(bool menuBlocked)
 #endif
     State next;
     MouseMotion mouse;
+    int cameraKeys = 0;
     bool desktopActivity = false;
     if (!active) waitingRelease = true;
     else {
@@ -201,7 +203,9 @@ void poll(bool menuBlocked)
             const auto key = [&](Control control) { return float(current[static_cast<size_t>(control)]); };
             next.lx = axis(key(Control::MoveRight) - key(Control::MoveLeft));
             next.ly = axis(key(Control::MoveDown) - key(Control::MoveUp));
-            float x = key(Control::CameraRight) - key(Control::CameraLeft);
+            cameraKeys = current[static_cast<size_t>(Control::CameraRight)] -
+                current[static_cast<size_t>(Control::CameraLeft)];
+            float x = static_cast<float>(cameraKeys);
             float y = key(Control::CameraDown) - key(Control::CameraUp);
             if (captured && !changed) {
                 const Vector2 delta = GetMouseDelta();
@@ -225,6 +229,7 @@ void poll(bool menuBlocked)
     if (resetPending.load()) return;
     snapshot = next;
     mouseSnapshot = mouse;
+    cameraKeysSnapshot = cameraKeys;
     sampledAt = Clock::now();
     if (automaticPrompts && active) {
         // When both arrive during one host poll, a deliberate pad input wins
@@ -247,6 +252,7 @@ void resetAfterStateLoad()
     std::lock_guard<std::mutex> lock(mutex);
     snapshot = {};
     mouseSnapshot = {};
+    cameraKeysSnapshot = 0;
     sampledAt = Clock::now();
     resetPending.store(true);
 }
@@ -264,6 +270,12 @@ MouseMotion mouseMotion()
     return hasFreshSample() ? mouseSnapshot : MouseMotion{};
 }
 
+int boundCameraHorizontal()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return hasFreshSample() ? cameraKeysSnapshot : 0;
+}
+
 PromptProfile prompts()
 {
     std::lock_guard<std::mutex> lock(mutex);
@@ -277,6 +289,7 @@ void poll(bool) {}
 void gamepadActivity(PromptStyle) {}
 State read() { return {}; }
 MouseMotion mouseMotion() { return {}; }
+int boundCameraHorizontal() { return 0; }
 PromptProfile prompts()
 {
     static const PromptProfile profile{manualStyle().value_or(PromptStyle::PlayStation)};

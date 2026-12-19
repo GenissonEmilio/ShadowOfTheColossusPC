@@ -11,7 +11,7 @@ import zlib
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"tools/desktop"))
 from graphics import Graphics
 from gpu import amd_environment, amd_is_integrated, nvidia_environment, prefer_discrete_gpu, prefer_windows_gpu, switcheroo_environment
-from model import BOOT, PAL_BOOT, Library
+from model import BOOT, PAL_BOOT, PREFERENCES, Library, atomic_json
 from texture_mods import TextureMods
 from texture_pack_import import MissingTextureDumps, pcsx2_id
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"tools/linux"))
@@ -47,6 +47,20 @@ class GraphicsTests(unittest.TestCase):
         self.assertEqual(graphics.display(), (True, 3))
         self.assertEqual(graphics.upscaling(), (4, True))
 
+    def test_scan_mode_is_forwarded_on_desktop_launch(self):
+        with patch.object(self.library, "prepare_game", return_value=self.folder / "game"), \
+             patch("gpu.prefer_discrete_gpu"), patch("gpu.prefer_windows_gpu"), patch("model.subprocess.Popen") as launch, \
+             patch.dict(os.environ, {"SOTC_PROGRESSIVE_SCAN": "1"}):
+            for boot in (BOOT, PAL_BOOT):
+                disc = self.folder / boot
+                disc.touch()
+                self.library.state["disc"] = str(disc)
+                for mode, expected in (("game", None), ("progressive", "1"), ("interlaced", "0"), ("invalid", None)):
+                    with self.subTest(boot=boot, mode=mode):
+                        atomic_json(self.library.directory / PREFERENCES, {"scan_mode": mode, "language": "en"})
+                        self.library.launch()
+                        self.assertEqual(launch.call_args.kwargs["env"].get("SOTC_PROGRESSIVE_SCAN"), expected)
+
     def test_menu_language_round_trips_without_overwriting_video_settings(self):
         self.assertEqual(self.graphics.menu_language(), "0")
         self.graphics.save_display(False, 3)
@@ -71,6 +85,32 @@ class GraphicsTests(unittest.TestCase):
         })
         self.graphics.save_display(True, 1)
         self.assertEqual(self.graphics.quality_profile(), "6")
+
+    def test_individual_quality_override_starts_from_the_selected_preset(self):
+        self.graphics.save_quality_profile("6")
+        self.graphics.save_game_setting("volume", 7)
+        self.graphics.save_game_setting("render_scale", 2.25)
+        self.assertEqual(self.graphics.quality_profile(), "4")
+        current = self.graphics.game_settings()
+        self.assertEqual((current["render_scale"], current["fxaa"], current["texture_filter"],
+                          current["model_detail"], current["water_detail"], current["volume"]),
+                         (2.25, 1, 5, 1, 1, 7))
+        self.graphics.save_quality_profile("0")
+        self.assertEqual(self.graphics.game_settings()["render_scale"], 0.5)
+        self.assertEqual(self.graphics.game_settings()["volume"], 7)
+
+    def test_f1_settings_are_read_without_disturbing_unrelated_fields(self):
+        self.graphics.config.parent.mkdir(parents=True)
+        self.graphics.config.write_text("cap30=1\nvolume=3\nfog_amount=0.65\nvsync=nan\ndbg_frame_log=1\n")
+        current = self.graphics.game_settings()
+        self.assertEqual((current["cap30"], current["volume"], current["fog_amount"], current["vsync"]),
+                         (1, 3, 0.65, 1))
+        self.graphics.save_game_setting("frame_generation", 1)
+        self.assertEqual(self.graphics.settings()["dbg_frame_log"], "1")
+        before = self.graphics.config.read_bytes()
+        with self.assertRaises(ValueError):
+            self.graphics.save_game_setting("volume", 11)
+        self.assertEqual(self.graphics.config.read_bytes(), before)
 
     def test_invalid_shader_preserves_current_selection(self):
         self.library.directory.mkdir()

@@ -42,6 +42,9 @@ def open_path(path):
 
 
 def open_url(url):
+    if os.name == "nt":
+        os.startfile(url)
+        return
     errors = open_target(url, url)
     if errors is not None:
         raise OSError("\n".join((url, *filter(None, errors))))

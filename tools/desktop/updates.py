@@ -18,7 +18,7 @@ import sys
 import tarfile
 import tempfile
 import time
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 import zipfile
@@ -29,6 +29,7 @@ from model import PORTABLE_DATA_NAME, PORTABLE_MARKER_NAME
 NAME = "ShadowOfTheColossusPC"
 REPOSITORY = f"GenissonEmilio/{NAME}"
 RELEASES = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=20"
+RELEASE_BY_TAG = f"https://api.github.com/repos/{REPOSITORY}/releases/tags/"
 MANIFEST = f"https://github.com/{REPOSITORY}/releases/latest/download/update-manifest.json"
 MANIFEST_HOSTS = ("github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
 MAX_DOWNLOAD = 3 * 1024**3
@@ -54,6 +55,15 @@ class Update:
     url: str
     size: int
     sha256: str
+
+    @property
+    def tag(self):
+        # The package selector has already checked the exact GitHub asset URL.
+        return urlsplit(self.url).path.rsplit("/", 2)[1]
+
+    @property
+    def release_url(self):
+        return f"https://github.com/{REPOSITORY}/releases/tag/{quote(self.tag, safe='')}"
 
 
 class RateLimitedError(RuntimeError):
@@ -183,6 +193,18 @@ def check_for_update(current, *, appimage=False):
     if not isinstance(releases, list):
         raise ValueError("Invalid GitHub release response")
     return select_update(releases, current, system, appimage=appimage)
+
+
+def fetch_release_notes(update):
+    tag = update.tag
+    release = github_metadata(RELEASE_BY_TAG + quote(tag, safe=""), update.version,
+                              https_context(), accept="application/vnd.github+json",
+                              hosts=("api.github.com",))
+    if (not isinstance(release, dict) or release.get("tag_name") != tag
+            or release.get("draft") is not False or release.get("prerelease") is not False):
+        raise ValueError("The release notes do not match the available stable release")
+    body = release.get("body")
+    return body.strip() if isinstance(body, str) else ""
 
 
 def download(update, destination, progress):
