@@ -15,6 +15,7 @@
 namespace fixture {
     bool keys[512]{}, mouse[8]{}, focused = true, menu = false, cursor = false;
     Vector2 delta{};
+    float wheel = 0.0f;
     float dt = 1.0f/60.0f;
     ps2pad::GamepadState physical[GLFW_JOYSTICK_LAST + 1];
     const char *padNames[GLFW_JOYSTICK_LAST + 1]{
@@ -31,7 +32,7 @@ namespace fixture {
     unsigned mappingUpdates = 0;
     const auto host = std::this_thread::get_id();
     void onHost() { assert(std::this_thread::get_id() == host); }
-    void clear() { std::memset(keys, 0, sizeof(keys)); std::memset(mouse, 0, sizeof(mouse)); delta = {}; }
+    void clear() { std::memset(keys, 0, sizeof(keys)); std::memset(mouse, 0, sizeof(mouse)); delta = {}; wheel = 0.0f; }
     void poll() { ps2pad::pollGamepads(); desktop_input::poll(menu); }
     void neutral() { clear(); poll(); }
     uint16_t packet(uint8_t (&data)[32]) {
@@ -71,6 +72,7 @@ void SetExitKey(int key) { fixture::exitKey = key; }
 void DisableCursor() { fixture::onHost(); fixture::cursor = true; }
 void EnableCursor() { fixture::onHost(); fixture::cursor = false; }
 Vector2 GetMouseDelta() { fixture::onHost(); return fixture::delta; }
+float GetMouseWheelMove() { fixture::onHost(); return fixture::wheel; }
 float GetFrameTime() { fixture::onHost(); return fixture::dt; }
 double GetTime() { return 0; }
 }
@@ -327,6 +329,24 @@ int main(int argc, char **argv)
     assert(data[4] == rx && data[5] == ry); // equal velocity at 60 / 120 Hz
     delta = {-2.5f, 0}; poll(); packet(data);
     assert(data[4] > 180 && data[5] == 128);
+    // Each wheel notch is one weapon press, released before the next one.
+    const auto wheelReads = [&](float notches, std::initializer_list<uint16_t> expected) {
+        neutral(); wheel = notches; poll(); wheel = 0.0f;
+        for (const auto bits : expected) { assert(packet(data) == bits); poll(); }
+    };
+    wheelReads(1.0f, {0x0080, 0x0080, 0x0080, 0, 0, 0, 0});
+    wheelReads(-2.0f, {0x0020, 0x0020, 0x0020, 0, 0, 0, 0x0020, 0x0020, 0x0020, 0, 0, 0, 0});
+    wheelReads(0.5f, {0, 0});
+    wheelReads(0.5f, {0x0080, 0x0080, 0x0080, 0, 0, 0, 0});
+    // Reversing drops the queued notches; F1 and loading drop them too.
+    neutral(); wheel = 3.0f; poll(); assert(packet(data) == 0x0080);
+    wheel = -1.0f; poll(); wheel = 0.0f;
+    for (uint16_t bits : {0x0080, 0x0080, 0, 0, 0, 0x0020, 0x0020, 0x0020, 0, 0, 0, 0}) assert(packet(data) == bits);
+    neutral(); wheel = 2.0f; poll(); wheel = 0.0f; menu = true; poll(); menu = false; poll(); poll();
+    for (int i = 0; i < 8; ++i) assert(packet(data) == 0);
+    neutral(); wheel = 2.0f; poll(); wheel = 0.0f; desktop_input::resetAfterStateLoad();
+    for (int i = 0; i < 8; ++i) { poll(); assert(packet(data) == 0); }
+    neutral();
     testBowAim<sotc_bow_aim::usa>(0x01465880u);
     testBowAim<sotc_bow_aim::pal>(0x014772E0u);
     testOptionInput<sotc_option_input::usa>();

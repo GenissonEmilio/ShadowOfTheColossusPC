@@ -80,6 +80,13 @@ namespace {
     PromptStyle lastStyle = PromptStyle::PlayStation, pendingPadStyle = PromptStyle::Xbox;
     bool automaticPrompts = true, pendingPad = false;
     std::atomic<bool> resetPending{false};
+    // Each wheel notch becomes a short weapon press followed by a release,
+    // counted in guest pad reads so the game sees one edge per notch at any
+    // host frame rate. Up selects the previous weapon, down the next one.
+    constexpr int kWheelPressReads = 3, kWheelGapReads = 3, kWheelQueue = 3;
+    float wheelAccum = 0.0f;
+    int wheelQueue = 0, wheelPhase = 0;
+    uint16_t wheelBit = 0;
     using Clock = std::chrono::steady_clock;
     Clock::time_point sampledAt;
 
@@ -184,8 +191,9 @@ void poll(bool menuBlocked)
 #endif
     State next;
     MouseMotion mouse;
-    int cameraKeys = 0;
+    int cameraKeys = 0, notches = 0;
     bool desktopActivity = false;
+    const float wheel = GetMouseWheelMove();
     if (!active) waitingRelease = true;
     else {
         bool held = IsKeyDown(KEY_F1) || IsKeyDown(KEY_F3) || IsKeyDown(KEY_F5) || IsKeyDown(KEY_F8);
@@ -222,15 +230,29 @@ void poll(bool menuBlocked)
                 desktopActivity |= delta.x * delta.x + delta.y * delta.y >= 4.0f;
             }
             next.rx = axis(cameraStickX(x)); next.ry = axis(y);
+            if (std::isfinite(wheel)) {
+                // Touchpads report fractions; a notch is one whole unit.
+                wheelAccum = std::clamp(wheelAccum + wheel, -float(kWheelQueue), float(kWheelQueue));
+                notches = static_cast<int>(std::trunc(wheelAccum));
+                wheelAccum -= static_cast<float>(notches);
+                desktopActivity |= notches != 0;
+            }
         }
         previous = current;
     }
+    if (!active || waitingRelease) wheelAccum = 0.0f;
     std::lock_guard<std::mutex> lock(mutex);
     if (resetPending.load()) return;
     snapshot = next;
     mouseSnapshot = mouse;
     cameraKeysSnapshot = cameraKeys;
     sampledAt = Clock::now();
+    if (!active || waitingRelease) wheelQueue = 0;
+    else if (notches) {
+        // Reversing direction drops the notches still queued the other way.
+        if ((wheelQueue > 0) != (notches > 0)) wheelQueue = 0;
+        wheelQueue = std::clamp(wheelQueue + notches, -kWheelQueue, kWheelQueue);
+    }
     if (automaticPrompts && active) {
         // When both arrive during one host poll, a deliberate pad input wins
         // over a mouse delta sampled in that same interval.
@@ -253,6 +275,7 @@ void resetAfterStateLoad()
     snapshot = {};
     mouseSnapshot = {};
     cameraKeysSnapshot = 0;
+    wheelQueue = wheelPhase = 0;
     sampledAt = Clock::now();
     resetPending.store(true);
 }
@@ -261,7 +284,22 @@ State read()
 {
     std::lock_guard<std::mutex> lock(mutex);
     // Do not leave a button/stick latched if the window thread stalls.
-    return hasFreshSample() ? snapshot : State{};
+    if (!hasFreshSample()) {
+        wheelQueue = wheelPhase = 0;
+        return State{};
+    }
+    State state = snapshot;
+    if (wheelPhase == 0 && wheelQueue != 0) {
+        const auto control = wheelQueue > 0 ? Control::WeaponLeft : Control::WeaponRight;
+        wheelBit = bindings[static_cast<size_t>(control)].bit;
+        wheelQueue += wheelQueue > 0 ? -1 : 1;
+        wheelPhase = kWheelPressReads + kWheelGapReads;
+    }
+    if (wheelPhase > 0) {
+        if (wheelPhase > kWheelGapReads) state.buttons |= wheelBit;
+        --wheelPhase;
+    }
+    return state;
 }
 
 MouseMotion mouseMotion()
