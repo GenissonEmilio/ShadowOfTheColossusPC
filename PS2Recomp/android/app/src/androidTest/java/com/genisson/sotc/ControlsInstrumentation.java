@@ -453,7 +453,31 @@ public final class ControlsInstrumentation extends Instrumentation {
             view.resetSettings();
             check(view.areGameplayControlsEnabled() && view.hidesWithController(),
                     "reset did not restore default visibility settings");
+            verifyHiddenMenuButton(view, preferences, probe, menu);
         });
+    }
+
+    private void verifyHiddenMenuButton(TouchControlsView view, SharedPreferences preferences, Probe probe,
+            Contact menu) {
+        check(view.showsMenuButton(), "Menu button did not default to visible");
+        view.setShowMenuButton(false);
+        Bitmap image = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
+        try {
+            view.draw(new android.graphics.Canvas(image));
+            check(image.getPixel((int) menu.x, (int) menu.y) == 0xff293b37, "hidden Menu still drew on the HUD");
+        } finally {
+            image.recycle();
+        }
+        TouchSequence touch = new TouchSequence(view);
+        int menus = probe.menus;
+        touch.send(MotionEvent.ACTION_DOWN, menu);
+        touch.send(MotionEvent.ACTION_UP, menu);
+        check(probe.menus == menus + 1, "tapping the hidden Menu spot stopped opening the menu");
+        check(view.performClick() && probe.menus == menus + 2, "accessible Menu action stopped with Menu hidden");
+        check(!new TouchControlsView(view.getContext(), preferences).showsMenuButton(),
+                "hidden Menu button did not persist");
+        view.resetSettings();
+        check(view.showsMenuButton(), "reset did not show the Menu button again");
     }
 
     private void verifyHiddenGameplayControls(TouchControlsView view, Contact grip, Contact menu) {

@@ -77,6 +77,7 @@
     <string name="game_move_buttons">Move buttons</string>
     <string name="game_touch_controls">Touch controls</string>
     <string name="game_hide_touch_with_controller">Hide touch controls when a controller is connected</string>
+    <string name="game_show_menu_button">Show the Menu button (when hidden, tap the same spot or the controller\'s Home button)</string>
     <string name="game_control_scale">Control size</string>
     <string name="game_control_opacity">Control opacity</string>
     <string name="game_camera_sensitivity">Camera sensitivity</string>

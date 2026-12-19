@@ -86,6 +86,7 @@
     <string name="game_move_buttons">Mover botões</string>
     <string name="game_touch_controls">Controles virtuais</string>
     <string name="game_hide_touch_with_controller">Ocultar controles virtuais ao conectar um controle físico</string>
+    <string name="game_show_menu_button">Mostrar o botão Menu (oculto, toque no mesmo lugar ou no botão Home do controle)</string>
     <string name="game_control_scale">Tamanho dos controles</string>
     <string name="game_control_opacity">Opacidade dos controles</string>
     <string name="game_camera_sensitivity">Sensibilidade da câmera</string>
