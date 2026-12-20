@@ -4,6 +4,7 @@
 #include "runtime/state_manager.h"
 #include "runtime/native_tuning.h"
 #include "runtime/ps2_pad.h"
+#include "runtime/coop.h"
 
 #include <cassert>
 #include <cstdio>
@@ -113,6 +114,26 @@ namespace savestates
     bool busy() { return fixture::working; }
     std::string status() { return fixture::working ? "Salvando estado..." : ""; }
     std::array<Slot, SlotCount> slots() { return fixture::stored; }
+}
+
+namespace fixture
+{
+    coop::Role coopRole = coop::Role::Off;
+    bool coopConnected = false;
+    int coopLeaves = 0;
+}
+namespace coop
+{
+    Role role() { return fixture::coopRole; }
+    bool connected() { return fixture::coopConnected; }
+    std::string peerName() { return fixture::coopConnected ? "Phone" : ""; }
+    std::string localAddress() { return "192.168.0.10"; }
+    void leave()
+    {
+        fixture::coopRole = Role::Off;
+        fixture::coopConnected = false;
+        ++fixture::coopLeaves;
+    }
 }
 
 #include "../../PS2Recomp/ps2xRuntime/src/lib/host_menu.cpp"
@@ -328,6 +349,26 @@ int main()
     hostmenu::change(hostmenu::kFrameGeneration, 1);
     assert(!hostmenu::settings().frameGeneration.load());
     std::puts("PASS: compatibility renderer reports generation unavailable and preserves the native preference");
+
+    // System > Multiplayer shows the session and leaves it on a second confirm.
+    assert(hostmenu::valueText(hostmenu::kMultiplayer) == "Off");
+    hostmenu::change(hostmenu::kMultiplayer, 1);
+    assert(coopLeaves == 0 && hostmenu::valueText(hostmenu::kMultiplayer) == "Off");
+    coopRole = coop::Role::Host;
+    assert(hostmenu::valueText(hostmenu::kMultiplayer) == "Hosting 192.168.0.10");
+    coopConnected = true;
+    assert(hostmenu::valueText(hostmenu::kMultiplayer) == "Hosting: Phone");
+    hostmenu::change(hostmenu::kMultiplayer, 1);
+    assert(coopLeaves == 0 && hostmenu::valueText(hostmenu::kMultiplayer) == "Confirm again to leave");
+    hostmenu::change(hostmenu::kMultiplayer, 1);
+    assert(coopLeaves == 1 && hostmenu::valueText(hostmenu::kMultiplayer) == "Off");
+    coopRole = coop::Role::Guest;
+    assert(hostmenu::valueText(hostmenu::kMultiplayer) == "Connecting");
+    coopConnected = true;
+    assert(hostmenu::valueText(hostmenu::kMultiplayer) == "Joined: Phone");
+    coopRole = coop::Role::Off;
+    coopConnected = false;
+    std::puts("PASS: System > Multiplayer shows the LAN session and leaves it after a second confirm");
 
     rendererCapabilities();
     std::puts("PASS: F1 checks GS controls and restores USA widescreen and native presentation");
