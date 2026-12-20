@@ -131,6 +131,9 @@ jobs:
             sotc-linux-builder bash tools/linux/test_coop.sh
           docker run --rm --init --cpus=1 --memory=512m --memory-swap=512m --network=none \
             -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src:z" \
+            sotc-linux-builder bash tools/linux/test_title_lettering.sh
+          docker run --rm --init --cpus=1 --memory=512m --memory-swap=512m --network=none \
+            -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src:z" \
             sotc-linux-builder bash tools/linux/test_controller_profile.sh
           docker run --rm --init --cpus=1 --memory=512m --memory-swap=512m --network=none \
             -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src:z" \
