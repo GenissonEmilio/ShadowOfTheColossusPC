@@ -31,6 +31,8 @@ anfitrião também pode escolher **Stop Hosting** no menu do título.
   escalar e ferir o mesmo colosso.
 - O segundo Wander não morre: a vida para num mínimo e ele só cai. Se o
   primeiro Wander morrer, o jogo segue o fluxo normal de morte.
+- O HUD é um só, o do jogo: a barra de vida é a do primeiro Wander, e o
+  círculo de agarre também aparece quando o convidado segura R1.
 - Só o anfitrião pausa, pula cenas e grava o progresso. O save é o do
   anfitrião.
 - Se o convidado entrar com o jogo já em andamento, o segundo Wander aparece
@@ -80,6 +82,7 @@ edition (SCUS-97472).
   in the Android game menu.
 - One shared camera (the host's). Each Wander has its own life, grip and
   oxygen, and both can damage the colossus. The second Wander cannot die.
+  The HUD is the game's single one (the first Wander's life bar).
   Only the host pauses, skips scenes and saves.
 - Network: TCP 45172 for the session and UDP 45173 for the lobby, on the same
   local network.
