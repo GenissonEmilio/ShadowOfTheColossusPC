@@ -418,6 +418,23 @@ int main() {
     const auto vertexY = [](const native_renderer::Vertex &a, const native_renderer::Vertex &b) {
         return a.y < b.y;
     };
+    // USA progressive scan (iosGsSetMode): 640 x 448 display over a 512 x 416
+    // draw area; 2D layers such as the cinema bars span the draw area.
+    put32(kUsaDisplayWidth, 640u);
+    put32(kUsaDisplayWidth + 4u, 448u);
+    put32(kUsaDrawWidth, 512u);
+    put32(kUsaDrawWidth + 4u, 416u);
+    sampleUsaViewport();
+    check(g_viewport.width == 640u && g_viewport.height == 448u &&
+          g_viewport.drawWidth == 512u && g_viewport.drawHeight == 416u,
+          "USA progressive scan uses its 512x416 draw and 640x448 display");
+    put32(kUsaDisplayWidth + 4u, 0u);
+    put32(kUsaDrawWidth + 4u, 0u);
+    sampleUsaViewport();
+    check(g_viewport.height == 448u && g_viewport.drawHeight == 448u,
+          "USA viewport falls back to 512x448 before the guest sets a mode");
+    put32(kUsaDisplayWidth, 0u);
+    put32(kUsaDrawWidth, 0u);
     for (const PalMode &mode : palModes) {
         runtime->eeScheduler().setGsVideoMode(mode.videoMode);
         put32(kPalDisplayWidth, 512u);
@@ -426,8 +443,8 @@ int main() {
         put32(kPalDrawWidth + 4u, mode.drawHeight);
         samplePalViewport(*runtime);
         check(runtime->eeScheduler().palVideoMode() == (mode.videoMode == 3u) &&
-              g_palViewport.width == 512u && g_palViewport.height == mode.displayHeight &&
-              g_palViewport.drawWidth == 512u && g_palViewport.drawHeight == mode.drawHeight,
+              g_viewport.width == 512u && g_viewport.height == mode.displayHeight &&
+              g_viewport.drawWidth == 512u && g_viewport.drawHeight == mode.drawHeight,
               mode.viewportMessage);
 
         g_2d = {};
@@ -673,8 +690,8 @@ int main() {
     installPalScreenBlurHook(*runtime);
     const auto palScreenBlur = runtime->lookupFunction(kPalScreenBlur);
     check(palScreenBlur == palScreenBlurHook, "PAL screenBlur is intercepted at its guest entry point");
-    const auto viewportBeforeBlur = g_palViewport;
-    g_palViewport = {512u, 448u, 512u, 448u};
+    const auto viewportBeforeBlur = g_viewport;
+    g_viewport = {512u, 448u, 512u, 448u};
     ctx.f[12] = 0.25f;
     ctx.f[13] = 1.125f;
     SET_GPR_U32(&ctx, 4, 4u);
@@ -704,14 +721,14 @@ int main() {
     palScreenBlur(ram.data(), &ctx, runtime.get());
     check(blurs.size() == 2u && blurs.back().angle == -0.02f && guestScreenBlurs == 5u,
           "PAL screenBlur keeps guest rotation above the threshold even at unit scale and zero shift");
-    g_palViewport = {512u, 512u, 512u, 416u};
+    g_viewport = {512u, 512u, 512u, 416u};
     ctx.f[12] = 0.0f;
     SET_GPR_U32(&ctx, 8, 13u);
     SET_GPR_U32(&ctx, 9, static_cast<uint32_t>(-13));
     palScreenBlur(ram.data(), &ctx, runtime.get());
     check(blurs.size() == 3u && blurs.back().dx == 13.0f && std::fabs(blurs.back().dy + 14.0f) < 0.00001f &&
           guestScreenBlurs == 6u, "PAL 50 Hz screenBlur normalizes displacement from the 416-line draw buffer");
-    g_palViewport = viewportBeforeBlur;
+    g_viewport = viewportBeforeBlur;
 
     const bool palPreviewBeforeBlur = g_palNativePreview;
     g_palNativePreview = false;
