@@ -1686,6 +1686,23 @@ bool PS2Runtime::initialize(const char *title)
         }
 #endif
         SetTargetFPS(60);
+#if defined(PS2X_DESKTOP_VIDEO)
+        // Testing without the menu: SOTC_COOP=host, or join:<address>
+        // (SOTC_COOP_PORT picks another port, SOTC_COOP_NAME the shown name).
+        if (const char *mode = std::getenv("SOTC_COOP"))
+        {
+            const char *portText = std::getenv("SOTC_COOP_PORT");
+            const auto port = static_cast<uint16_t>(portText ? std::strtoul(portText, nullptr, 10) : coop::kPort);
+            coop::Identity identity;
+            if (const char *name = std::getenv("SOTC_COOP_NAME"))
+                identity.name = name;
+            coop::configure(identity);
+            if (std::strcmp(mode, "host") == 0)
+                coop::host(port);
+            else if (std::strncmp(mode, "join:", 5) == 0)
+                coop::join(mode + 5, port);
+        }
+#endif
         if (m_debugUiInitCallback)
         {
             m_debugUiInitCallback(*this, m_debugUiUserData);
