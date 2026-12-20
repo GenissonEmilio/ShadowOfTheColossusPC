@@ -5896,3 +5896,11 @@ void installSotcNative(PS2Runtime &runtime)
     ps2_stats::kickHook = finishUsaDrawsAtKick;
     std::cerr << "[sotc:native] models drawn by the native renderer" << std::endl;
 }
+
+// Guest code wrote new pixels into a loaded texture (the title menu's
+// Multiplayer lettering): hash every texture again at its next draw instead
+// of trusting the sparse sample for up to 16 frames.
+void sotcNativeTexturesRewritten()
+{
+    ++sotc_native::g_stateEpoch;
+}

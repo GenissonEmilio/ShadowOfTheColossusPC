@@ -2,11 +2,13 @@
 #include "coop_jpeg.h"
 #include "coop_wire.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -1474,6 +1476,20 @@ size_t readAudio(int16_t *out, size_t frames)
             s.audioPrimed = false; // ran dry: build the cushion again
     }
     std::memset(out + got * 2u, 0, (frames - got) * 2u * sizeof(int16_t));
+    // Every 30 seconds of output: how much of it came from the host (the log
+    // shows whether the guest hears the game).
+    static size_t played = 0, heard = 0;
+    static int peak = 0;
+    played += frames;
+    heard += got;
+    for (size_t i = 0; i < got * 2u; ++i)
+        peak = std::max(peak, std::abs(static_cast<int>(out[i])));
+    if (played >= static_cast<size_t>(kAudioRate) * 30u)
+    {
+        std::fprintf(stderr, "[coop] host sound: %zu%% of the last 30 s, peak %d\n", heard * 100u / played, peak);
+        played = heard = 0;
+        peak = 0;
+    }
     return got;
 }
 }

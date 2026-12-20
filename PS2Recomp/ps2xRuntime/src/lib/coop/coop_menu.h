@@ -9,6 +9,9 @@
 //   Join Game     an address picked octet by octet (Up/Down change the
 //                 number, Left/Right pick it, Confirm ends), Connect, Back
 //   LAN Lobby     the hosts that answer on this network
+//
+// Every text fits the title's lettering: letters of the game's small font
+// (no j, q, x, Q, X or Z) and at most 256 texels wide.
 #include "runtime/coop.h"
 
 #include <algorithm>
@@ -57,7 +60,7 @@ namespace coop_menu
         case coop::Error::Listen: return "The multiplayer port is in use";
         case coop::Error::Refused: return "No game is hosted at that address";
         case coop::Error::Timeout: return "The host did not answer";
-        case coop::Error::Incompatible: return "That host runs another multiplayer version";
+        case coop::Error::Incompatible: return "Another multiplayer version";
         case coop::Error::Full: return "That game already has two players";
         case coop::Error::Lost: return "The connection was lost";
         case coop::Error::None: break;
@@ -134,7 +137,7 @@ namespace coop_menu
                 if (coop::state() == coop::State::Failed)
                     v.note = errorText(coop::error());
                 else if (coop::connected())
-                    v.note = coop::peerName() + " joined";
+                    v.note = "Second player connected"; // the game's small font has no j
                 else
                     v.note = "Waiting for the second player";
                 return v;
@@ -151,11 +154,11 @@ namespace coop_menu
             {
                 for (const auto &host : hosts_)
                 {
-                    std::string text = host.name + "  " + host.address;
+                    std::string text = host.name.substr(0, 10) + "  " + host.address;
                     if (!host.compatible)
-                        text += "  (other version)";
+                        text = host.name.substr(0, 10) + "  (other version)"; // no room for the address too
                     else if (!host.open)
-                        text += "  (full)";
+                        text += " (full)";
                     v.lines.push_back({text, host.compatible && host.open});
                 }
                 v.lines.push_back({"Back"});
