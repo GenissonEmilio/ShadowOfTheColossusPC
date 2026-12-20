@@ -72,6 +72,12 @@ namespace
         }
         check(seen == 1, "one message framed");
 
+        Hello odd;
+        odd.identity.name = std::string("Wa\nder\xc3\xa9", 8);
+        const auto oddBytes = encode(odd).bytes;
+        const auto oddDecoded = decodeHello(oddBytes.data(), oddBytes.size());
+        check(oddDecoded && oddDecoded->identity.name == "Wa?der??", "received names keep printable ASCII only");
+
         coop::Pad pad{0xBFFEu, 1, 2, 3, 250};
         const auto padBytes = message(Kind::Pad, encode(pad));
         Framer f2;
