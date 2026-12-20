@@ -1,3 +1,4 @@
+#include "sotc_rumble.h"
 #include "game_overrides.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
@@ -294,6 +295,7 @@ namespace
 
     void applyPalOverrides(PS2Runtime &runtime)
     {
+        sotc_rumble::install<sotc_rumble::pal>(runtime);
         if (!runtime.hasFunction(kPalGamecoreEntry))
             return;
 

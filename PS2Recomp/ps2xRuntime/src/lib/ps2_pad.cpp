@@ -11,6 +11,7 @@
 #include <vector>
 #include <cstdlib>
 #include "host_gamepad.h"
+#include "ps2_pad_rumble.h"
 #if defined(__ANDROID__)
 #include "runtime/ps2_android_runtime.h"
 #endif
@@ -25,6 +26,10 @@
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
 #define GLFW_INCLUDE_NONE
 #include "GLFW/glfw3.h"
+#include <chrono>
+
+extern "C" bool ps2GlfwPlayRumble(int joystick, uint16_t strong, uint16_t weak);
+extern "C" void ps2GlfwStopRumble(void);
 #include "runtime/desktop_gamepad.h"
 #include "runtime/desktop_gamepad_mappings.h"
 #endif
@@ -155,6 +160,65 @@ namespace {
     std::array<ps2pad::GamepadState, gamepadSlots> gamepads;
     int selectedGamepad = -1;
     bool stateReleaseGate = false;
+
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    using RumbleClock = std::chrono::steady_clock;
+    using namespace std::chrono_literals;
+    struct RumbleCommand
+    {
+        RumbleClock::time_point sent;
+        uint16_t strong = 0;
+        uint16_t weak = 0;
+        int target = -1;
+    };
+
+    RumbleCommand rumbleCommand;
+    bool rumbleEnabled = false;
+    int rumbleTarget = -1;
+    RumbleCommand playingRumble;
+
+#endif
+}
+
+void ps2pad::pollRumble([[maybe_unused]] bool focused)
+{
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    const auto now = RumbleClock::now();
+    const bool enabled = focused && !hostmenu::inputBlocked();
+    RumbleCommand command;
+    {
+        std::lock_guard<std::mutex> lock(gamepadMutex);
+        rumbleEnabled = enabled && !stateReleaseGate;
+        if (!rumbleEnabled || rumbleCommand.target != selectedGamepad)
+            rumbleCommand = {};
+        command = rumbleCommand;
+    }
+
+    const bool vibrating = (command.strong || command.weak) && now - command.sent < 250ms;
+    const int target = vibrating ? command.target : -1;
+    if (target != rumbleTarget)
+    {
+        if (rumbleTarget >= 0)
+            ps2GlfwStopRumble();
+        rumbleTarget = target;
+        playingRumble = {};
+    }
+    if (target < 0)
+        return;
+
+    if (command.strong != playingRumble.strong || command.weak != playingRumble.weak ||
+        now - playingRumble.sent >= 100ms)
+    {
+        if (!ps2GlfwPlayRumble(target, command.strong, command.weak))
+        {
+            std::lock_guard<std::mutex> lock(gamepadMutex);
+            if (rumbleCommand.sent == command.sent)
+                rumbleCommand = {};
+        }
+        playingRumble = command;
+        playingRumble.sent = now;
+    }
+#endif
 }
 
 void ps2pad::pollGamepads()
@@ -211,6 +275,10 @@ void ps2pad::pollGamepads()
                 promptPad = static_cast<int>(i);
         }
 #endif
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+        if (rumbleCommand.target >= 0 && snapshot[rumbleCommand.target].index < 0)
+            rumbleCommand = {};
+#endif
         gamepads = snapshot;
     }
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
@@ -222,6 +290,9 @@ void ps2pad::resetAfterStateLoad()
 {
     std::lock_guard<std::mutex> lock(gamepadMutex);
     stateReleaseGate = true;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    rumbleCommand = {};
+#endif
 }
 
 ps2pad::GamepadState ps2pad::readHostGamepad()
@@ -270,6 +341,30 @@ ps2pad::GamepadState ps2pad::readGamepad()
 }
 
 int ps2pad::activeGamepad() { return readHostGamepad().index; }
+
+void ps2pad::setRumble([[maybe_unused]] bool small, [[maybe_unused]] uint8_t large)
+{
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    std::lock_guard<std::mutex> lock(gamepadMutex);
+    if (rumbleEnabled && !stateReleaseGate && selectedGamepad >= 0)
+        rumbleCommand = {RumbleClock::now(), static_cast<uint16_t>(large * 257u),
+                         static_cast<uint16_t>(small ? UINT16_MAX : 0), selectedGamepad};
+#endif
+}
+
+void ps2pad::stopRumble()
+{
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    {
+        std::lock_guard<std::mutex> lock(gamepadMutex);
+        rumbleCommand = {};
+        rumbleEnabled = false;
+    }
+    ps2GlfwStopRumble();
+    rumbleTarget = -1;
+    playingRumble = {};
+#endif
+}
 
 namespace
 {
