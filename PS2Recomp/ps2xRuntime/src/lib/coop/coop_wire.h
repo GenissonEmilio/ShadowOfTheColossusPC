@@ -3,7 +3,8 @@
 //
 // TCP stream: each message is u32 size (of what follows), u8 kind, body.
 // UDP lobby: a query is "SOTCQ" u16 protocol; an answer is "SOTCH" u16
-// protocol, u16 session port, u8 open, then edition, version and name.
+// protocol, u16 session port, u8 open, u64 session id (one host reached
+// through several interfaces is listed once), then edition, version, name.
 // Strings are u16 length and bytes, at most kMaxText bytes.
 #include "runtime/coop.h"
 #include <algorithm>
@@ -240,6 +241,7 @@ namespace coop::wire
         uint16_t protocol = kProtocol;
         uint16_t port = kPort;
         bool open = false;
+        uint64_t session = 0;
         Identity identity;
     };
     inline std::vector<uint8_t> encode(const Answer &a)
@@ -249,6 +251,7 @@ namespace coop::wire
         w.u16(a.protocol);
         w.u16(a.port);
         w.u8(a.open ? 1u : 0u);
+        w.u64(a.session);
         w.text(a.identity.edition);
         w.text(a.identity.version);
         w.text(a.identity.name);
@@ -263,6 +266,7 @@ namespace coop::wire
         a.protocol = r.u16();
         a.port = r.u16();
         a.open = r.u8() != 0u;
+        a.session = r.u64();
         a.identity.edition = r.text();
         a.identity.version = r.text();
         a.identity.name = r.text();
