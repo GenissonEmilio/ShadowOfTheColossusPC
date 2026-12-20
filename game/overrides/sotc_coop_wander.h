@@ -7,12 +7,12 @@
 // parameter block) is kept; once that Wander has control outside the title,
 // loadObj runs once more with it, two units to the side. (Building it inside
 // the loader, as PR #101's experiment did, stalled some save loads, and a save
-// loaded over the title's Wander does not run the loader at all.) Life, grip
-// and oxygen are globals of "the player", so they are swapped around the
-// second Wander's sub-thread slice and its control, where its script, damage
-// handler and HUD-free logic run. Its control goes through
-// CharaCtrlPlayableControl with the guest's pad in place of the first pad,
-// and it uses the host's camera (one shared picture).
+// loaded over the title's Wander does not run the loader at all.) Life, grip,
+// oxygen and the sword's charge are globals of "the player", so they are
+// swapped around the second Wander's sub-thread slice and its control, where
+// its script, attacks, damage handler and HUD-free logic run. Its control
+// goes through CharaCtrlPlayableControl with the guest's pad in place of the
+// first pad, and it uses the host's camera (one shared picture).
 //
 // The second Wander cannot die: its life stops at a small floor, so a fall
 // or a colossus knocks it down without starting the game over. The first
@@ -62,7 +62,10 @@ namespace sotc_coop_wander
     constexpr uint32_t kBoss = 0x01465AD0u;
     constexpr uint32_t kCurrentThread = 0x001E1550u;
     constexpr uint32_t kGameFWork = 0x01465B70u; // entries 11 and 12: maximum life and grip
-    constexpr std::array<uint32_t, 3> kStats{0x011E3EE4u, 0x011E3EE0u, 0x01465E44u}; // life, grip, oxygen
+    // life, grip, oxygen and the sword's charge (attack power, which
+    // nico_player1's updatePowerWork raises or clears every frame and its
+    // attack reads)
+    constexpr std::array<uint32_t, 4> kStats{0x011E3EE4u, 0x011E3EE0u, 0x01465E44u, 0x011E3EE8u};
     constexpr float kLifeFloor = 1.0f;
     constexpr float kRegroupDistance = 150.0f; // the guest Wander rejoins the host's beyond this
 
@@ -79,7 +82,7 @@ namespace sotc_coop_wander
     struct Actors
     {
         uint32_t host = 0, guest = 0;
-        std::array<uint32_t, 3> stats{};
+        std::array<uint32_t, kStats.size()> stats{};
         bool statsReady = false;
         // The guest's pad as the game keeps it, made once per control tick.
         uint32_t held = 0, previous = 0;
@@ -220,13 +223,14 @@ namespace sotc_coop_wander
         ~GuestPad() { std::memcpy(ram + kPad, saved.data(), saved.size()); }
     };
 
-    // The guest Wander's life, grip and oxygen in the player's globals while it
-    // runs (its slice and its control); the host's are put back after.
+    // The guest Wander's life, grip, oxygen and sword charge in the player's
+    // globals while it runs (its slice and its control); the host's are put
+    // back after.
     struct GuestStats
     {
         uint8_t *ram;
         Actors &a;
-        std::array<uint32_t, 3> host{};
+        std::array<uint32_t, kStats.size()> host{};
         bool active;
         GuestStats(uint8_t *r, Actors &actors) : ram(r), a(actors), active(!actors.inSlice)
         {
@@ -262,11 +266,12 @@ namespace sotc_coop_wander
             return;
         std::fprintf(stderr,
                      "[coop-wander] %s slice=%u p1=%08x %.2f,%.2f,%.2f life=%.1f p2=%08x %.2f,%.2f,%.2f life=%.1f "
-                     "controlled=%08x boss=%d held=%04x\n",
+                     "charge=%.0f/%.0f controlled=%08x boss=%d held=%04x\n",
                      event, a.slices, a.host, get<float>(ram, a.host + 0xA0u), get<float>(ram, a.host + 0xA4u),
                      get<float>(ram, a.host + 0xA8u), get<float>(ram, kStats[0]), a.guest,
                      get<float>(ram, a.guest + 0xA0u), get<float>(ram, a.guest + 0xA4u),
                      get<float>(ram, a.guest + 0xA8u), a.statsReady ? std::bit_cast<float>(a.stats[0]) : -1.0f,
+                     get<float>(ram, kStats[3]), a.statsReady ? std::bit_cast<float>(a.stats[3]) : -1.0f,
                      get(ram, kControlled), get<int32_t>(ram, kBoss), a.held);
     }
 
@@ -382,6 +387,7 @@ namespace sotc_coop_wander
         }
         if (!(std::bit_cast<float>(a.stats[0]) > kLifeFloor))
             a.stats[0] = std::bit_cast<uint32_t>(100.0f);
+        a.stats[3] = 0u; // no charge yet
         a.statsReady = true;
     }
 
