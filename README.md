@@ -408,6 +408,13 @@ are independent options. Both are off by default and take effect on the next
 launch. They prevent normal health or grip depletion. Wander’s maximum health
 and grip and the game’s scripted events are retained. [Assist scope and tests](docs/ASSISTS.md)
 
+**LAN multiplayer (experimental, USA edition)** lets two players on the same
+local network fight the colossi together, across Linux, Windows and Android.
+Choose **Multiplayer → Host Game** on the title menu of one game and
+**LAN Lobby** or **Join Game** on the other. The host runs both Wanders and
+sends its picture and sound to the guest, whose controller drives the second
+Wander. [How to play and current limits](docs/MULTIPLAYER.md)
+
 The **European PAL edition (SCES-53326)** has its own recompilation cache.
 **PAL renderer → Automatic** uses native rendering on Linux and GS compatibility
 on Windows. Select either renderer manually in the launcher. Save progress on
