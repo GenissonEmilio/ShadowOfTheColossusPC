@@ -26,6 +26,9 @@ public:
     ~PSPadBackend() = default;
 
     bool readState(int port, int slot, uint8_t *data, size_t size);
+    // LAN co-op guest: send this machine's controller to the host. Called
+    // once per host frame while joined (the local game then reads nothing).
+    void forwardCoopPad();
     // Guest RAM for PS2X_INPUT_SCRIPT entries that wait on a memory word.
     static void setScriptMemory(const uint8_t *rdram);
 };
