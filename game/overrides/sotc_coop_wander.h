@@ -1,0 +1,591 @@
+#pragma once
+// LAN co-op, SCUS-97472 only: a second Wander on the host's game for the
+// guest's controller (pad port 2, see runtime/coop.h).
+//
+// The second Wander comes from the game's own constructor. When the stage
+// loader builds the first Wander, its recipe (loadObj's arguments and
+// parameter block) is kept; once that Wander has control outside the title,
+// loadObj runs once more with it, two units to the side. (Building it inside
+// the loader, as PR #101's experiment did, stalled some save loads, and a save
+// loaded over the title's Wander does not run the loader at all.) Life, grip,
+// oxygen and the sword's charge are globals of "the player", so they are
+// swapped around the second Wander's sub-thread slice and its control, where
+// its script, attacks, damage handler and HUD-free logic run. Its control
+// goes through CharaCtrlPlayableControl with the guest's pad in place of the
+// first pad, and it uses the host's camera (one shared picture).
+//
+// The second Wander cannot die: its life stops at a small floor, so a fall
+// or a colossus knocks it down without starting the game over. The first
+// Wander dies as in the original game.
+//
+// The Wander's body is an alias layout object of the stage, posed with the
+// first Wander's bone palette; the guest Wander draws it again with its own
+// (modelDisp below).
+//
+// SOTC_COOP_WANDER=0 turns it off; =1 adds it even without a guest (tests).
+#include "ps2_runtime.h"
+#include "ps2_runtime_macros.h"
+
+#if !defined(PLATFORM_VITA)
+#include "runtime/coop.h"
+#endif
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace sotc_coop_wander
+{
+#if !defined(PLATFORM_VITA)
+    using Fn = PS2Runtime::RecompiledFunction;
+
+    constexpr uint32_t kLoadObj = 0x01354B78u;       // stage object constructor
+    constexpr uint32_t kWake = 0x001C9A40u;          // isysWakeupSubThread (a0 = object)
+    constexpr uint32_t kAiControl = 0x010CBF78u;     // CharaCtrlAIControl
+    constexpr uint32_t kPlayControl = 0x010CBF08u;   // CharaCtrlPlayableControl
+    constexpr uint32_t kFirstObject = 0x0137C348u;   // first member of an object group
+    constexpr uint32_t kRequestDelete = 0x001C7548u; // isysRequestDeleteObj
+    constexpr uint32_t kPlace = 0x01341448u;         // sets an actor's rotation and position
+    constexpr uint32_t kAddPlayerHp = 0x013582D8u, kSetPlayerHp = 0x01358258u;
+
+    constexpr uint32_t kPad = 0x0118D680u; // padManagerData[0]: +0 held, +4 previous,
+                                           // +8 pressed, +C released, +10 repeat, +54 LX LY RX RY
+    constexpr uint32_t kPlayerGroup = 0x01465900u;
+    constexpr uint32_t kControlled = 0x01465EA4u; // SetSeamlessStageControlObject
+    constexpr uint32_t kAttract = 0x01465E38u;
+    constexpr uint32_t kModelDisp = 0x01097118u;   // modelDisp (a0 instance, a1 matrix)
+    constexpr uint32_t kTitleActive = 0x01466DB4u; // set while titlemenu runs (opening, backdrop, menu)
+    constexpr uint32_t kBoss = 0x01465AD0u;
+    constexpr uint32_t kCurrentThread = 0x001E1550u;
+    constexpr uint32_t kGameFWork = 0x01465B70u; // entries 11 and 12: maximum life and grip
+    // life, grip, oxygen and the sword's charge (attack power, which
+    // nico_player1's updatePowerWork raises or clears every frame and its
+    // attack reads)
+    constexpr std::array<uint32_t, 4> kStats{0x011E3EE4u, 0x011E3EE0u, 0x01465E44u, 0x011E3EE8u};
+    constexpr float kLifeFloor = 1.0f;
+    constexpr float kRegroupDistance = 150.0f; // the guest Wander rejoins the host's beyond this
+
+    struct Hooks
+    {
+        Fn load, wake, ai, play, firstObject, requestDelete, addHp, setHp, modelDisp;
+    };
+    inline Hooks &hooks()
+    {
+        static Hooks h{};
+        return h;
+    }
+
+    struct Actors
+    {
+        uint32_t host = 0, guest = 0;
+        std::array<uint32_t, kStats.size()> stats{};
+        bool statsReady = false;
+        // The guest's pad as the game keeps it, made once per control tick.
+        uint32_t held = 0, previous = 0;
+        std::array<uint8_t, 4> sticks{0x80, 0x80, 0x80, 0x80};
+        bool inSlice = false;
+        bool placed = false;
+        bool tried = false; // one build per first Wander
+        uint32_t ready = 0; // its slices in control so far
+        uint32_t slices = 0;
+    };
+    // How the stage loader built the first Wander.
+    struct Recipe
+    {
+        uint32_t wander = 0;          // the Wander it built
+        std::array<uint32_t, 6> args{}; // a0-a3, t0, t1
+        uint32_t offset = 0;          // the three vectors' offset in the block
+        std::array<uint8_t, 0xC0> block{};
+    };
+    // The last few, by Wander: a save can be loaded over a Wander built
+    // before the latest one (the title's opening builds another).
+    inline std::array<Recipe, 4> &recipes()
+    {
+        static std::array<Recipe, 4> r;
+        return r;
+    }
+    inline const Recipe *recipeOf(uint32_t wander)
+    {
+        for (const Recipe &r : recipes())
+            if (wander && r.wander == wander)
+                return &r;
+        return nullptr;
+    }
+    inline void keep(const Recipe &taken)
+    {
+        auto &all = recipes();
+        for (Recipe &r : all)
+            if (r.wander == taken.wander)
+            {
+                r = taken;
+                return;
+            }
+        std::move_backward(all.begin(), all.end() - 1, all.end());
+        all[0] = taken;
+    }
+    inline Actors &actors()
+    {
+        static Actors a;
+        return a;
+    }
+
+    template <typename T = uint32_t>
+    T get(const uint8_t *ram, uint32_t address)
+    {
+        T value;
+        std::memcpy(&value, ram + address, sizeof(value));
+        return value;
+    }
+    template <typename T>
+    void put(uint8_t *ram, uint32_t address, T value)
+    {
+        std::memcpy(ram + address, &value, sizeof(value));
+    }
+    inline bool valid(uint32_t address, uint32_t size)
+    {
+        return address >= 0x00100000u && !(address & 3u) && address <= PS2_RAM_SIZE - size;
+    }
+    // A live Wander: character type 9, class 2 (GetCharacterClass, GAMEUTIL_is_player_obj).
+    inline bool isWander(const uint8_t *ram, uint32_t p)
+    {
+        return ram && valid(p, 0x1230u) && ram[p + 8u] == 9u && !(ram[p + 10u] & 1u) &&
+               get<uint16_t>(ram, p + 0x400u) == 2u;
+    }
+    // Walk only the player group: an address alone can be reused after a stage unloads.
+    inline uint32_t member(const uint8_t *ram, uint32_t wanted = 0)
+    {
+        uint16_t i = get<uint16_t>(ram, kPlayerGroup);
+        for (int n = 0; i && n < 32; ++n)
+        {
+            const uint32_t node = 0x0021B900u + i * 24u;
+            const uint32_t p = get(ram, node);
+            if (!ram[node + 12u] && (!wanted || p == wanted) && isWander(ram, p))
+                return p;
+            i = get<uint16_t>(ram, node + 14u);
+        }
+        return 0;
+    }
+    inline uint32_t guestWander(const uint8_t *ram)
+    {
+        const Actors &a = actors();
+        return a.guest && member(ram, a.host) ? member(ram, a.guest) : 0;
+    }
+
+    inline int mode()
+    {
+        static const int value = []
+        {
+            const char *text = std::getenv("SOTC_COOP_WANDER");
+            return text && *text ? std::atoi(text) : -1; // -1: with a guest
+        }();
+        return value;
+    }
+    inline bool wanted()
+    {
+        if (mode() >= 0)
+            return mode() == 1;
+        return coop::role() == coop::Role::Host && coop::connected();
+    }
+
+    // The guest's buttons in the game's order (the first pad byte is the high
+    // part, pressed bits set): L2 1, R2 2, L1 4, R1 8 (grab), triangle 10
+    // (jump), circle 20, cross 40, square 80 (attack), select 100, L3 200,
+    // R3 400, start 800, up 1000, right 2000, down 4000, left 8000.
+    inline void readGuestPad(Actors &a)
+    {
+        const coop::Pad pad = coop::role() == coop::Role::Host ? coop::remotePad() : coop::Pad{};
+        const uint16_t raw = static_cast<uint16_t>(((pad.buttons & 0xFFu) << 8) | (pad.buttons >> 8));
+        a.previous = a.held;
+        // The guest cannot open the host's pause menu or skip its scenes.
+        a.held = static_cast<uint16_t>(~raw) & ~0x0900u;
+        a.sticks = {pad.lx, pad.ly, pad.rx, pad.ry};
+    }
+
+    // The guest's pad in padManagerData[0] while the guest Wander runs.
+    struct GuestPad
+    {
+        uint8_t *ram;
+        std::array<uint8_t, 0x58> saved;
+        GuestPad(uint8_t *r, const Actors &a) : ram(r)
+        {
+            std::memcpy(saved.data(), ram + kPad, saved.size());
+            put(ram, kPad, a.held);
+            put(ram, kPad + 4u, a.previous);
+            put(ram, kPad + 8u, a.held & ~a.previous);
+            put(ram, kPad + 12u, a.previous & ~a.held);
+            put(ram, kPad + 16u, a.held & ~a.previous);
+            std::memcpy(ram + kPad + 0x54u, a.sticks.data(), a.sticks.size());
+        }
+        ~GuestPad() { std::memcpy(ram + kPad, saved.data(), saved.size()); }
+    };
+
+    // The guest Wander's life, grip, oxygen and sword charge in the player's
+    // globals while it runs (its slice and its control); the host's are put
+    // back after.
+    struct GuestStats
+    {
+        uint8_t *ram;
+        Actors &a;
+        std::array<uint32_t, kStats.size()> host{};
+        bool active;
+        GuestStats(uint8_t *r, Actors &actors) : ram(r), a(actors), active(!actors.inSlice)
+        {
+            if (!active)
+                return;
+            if (!a.statsReady)
+                seedStats(ram, a);
+            for (size_t i = 0; i < kStats.size(); ++i)
+            {
+                host[i] = get(ram, kStats[i]);
+                put(ram, kStats[i], a.stats[i]);
+            }
+            a.inSlice = true;
+        }
+        ~GuestStats()
+        {
+            if (!active)
+                return;
+            a.inSlice = false;
+            for (size_t i = 0; i < kStats.size(); ++i)
+            {
+                a.stats[i] = get(ram, kStats[i]);
+                put(ram, kStats[i], host[i]);
+            }
+        }
+        static void seedStats(const uint8_t *ram, Actors &a);
+    };
+
+    inline void report(const uint8_t *ram, const char *event)
+    {
+        const Actors &a = actors();
+        if (!isWander(ram, a.host) || !isWander(ram, a.guest))
+            return;
+        std::fprintf(stderr,
+                     "[coop-wander] %s slice=%u p1=%08x %.2f,%.2f,%.2f life=%.1f p2=%08x %.2f,%.2f,%.2f life=%.1f "
+                     "charge=%.0f/%.0f controlled=%08x boss=%d held=%04x\n",
+                     event, a.slices, a.host, get<float>(ram, a.host + 0xA0u), get<float>(ram, a.host + 0xA4u),
+                     get<float>(ram, a.host + 0xA8u), get<float>(ram, kStats[0]), a.guest,
+                     get<float>(ram, a.guest + 0xA0u), get<float>(ram, a.guest + 0xA4u),
+                     get<float>(ram, a.guest + 0xA8u), a.statsReady ? std::bit_cast<float>(a.stats[0]) : -1.0f,
+                     get<float>(ram, kStats[3]), a.statsReady ? std::bit_cast<float>(a.stats[3]) : -1.0f,
+                     get(ram, kControlled), get<int32_t>(ram, kBoss), a.held);
+    }
+
+    // loadObj: keep the recipe of the first Wander of the player group.
+    inline void stageLoad(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        Hooks &h = hooks();
+        const uint32_t ra = GPR_U32(c, 31), params = GPR_U32(c, 5);
+        // initstage -> initlayout keeps the parameters at sp+40 and the
+        // vectors at sp+d0; the other loader has the vectors right after the
+        // parameters. A recursive load inherits its parent's recipe.
+        const bool inner = ra == 0x01354CE0u;
+        const bool layout = ra == 0x013604B8u ||
+                            (inner && valid(params, 0xC0u) && get(ram, params + 4u) == params + 0x90u);
+        const uint32_t offset = layout ? 0x90u : 0x40u;
+        if (mode() == 0 || (!layout && !inner && ra != 0x01355C3Cu && ra != 0x01355E44u) ||
+            !valid(params, offset + 0x30u) || get(ram, params + 4u) != params + offset ||
+            get(ram, params + 8u) != params + offset + 0x10u || get(ram, params + 12u) != params + offset + 0x20u)
+            return h.load(ram, c, rt);
+
+        Recipe taken;
+        taken.offset = offset;
+        std::memcpy(taken.block.data(), ram + params, offset + 0x30u);
+        const int regs[] = {4, 5, 6, 7, 8, 9};
+        for (size_t k = 0; k < taken.args.size(); ++k)
+            taken.args[k] = GPR_U32(c, regs[k]);
+        h.load(ram, c, rt);
+        const uint32_t p = GPR_U32(c, 2);
+        // The innermost call built it; the outer ones hand back the node's copy.
+        if (c->pc != ra || !isWander(ram, p) || member(ram) != p || actors().guest == p || (recipeOf(p) && !inner))
+            return;
+        taken.wander = p;
+        keep(taken);
+    }
+
+    // Build the guest Wander from the first one's recipe, beside it.
+    inline void build(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        Actors &a = actors();
+        const uint32_t p = member(ram);
+        const Recipe *found = recipeOf(p);
+        if (a.host != p)
+            a = {}; // a new first Wander (save loaded, retry)
+        a.host = p;
+        // Only once the first Wander has had control for a second: a save
+        // loading over it still moves it into place, and a second Wander made
+        // before that stalls the load.
+        if (a.tried || !found || !wanted() || get(ram, kAttract) || get(ram, kTitleActive) ||
+            get(ram, kControlled) != p || get(ram, p + 0x9DCu) != 1u)
+        {
+            a.ready = 0;
+            return;
+        }
+        if (++a.ready < 60u)
+            return;
+        const Recipe &r = *found;
+        a.tried = true;
+        const uint32_t sp = GPR_U32(c, 29) & ~15u;
+        const uint32_t frame = sp - 0x400u; // well below the caller's frame
+        if (!valid(frame - 0x1000u, 0x1400u))
+            return;
+        const uint32_t size = r.offset + 0x30u;
+        std::memcpy(ram + frame, r.block.data(), size);
+        put(ram, frame + 4u, frame + r.offset);
+        put(ram, frame + 8u, frame + r.offset + 0x10u);
+        put(ram, frame + 12u, frame + r.offset + 0x20u);
+        // Two units to the side of the first Wander, where it is now.
+        put(ram, frame + r.offset, get<float>(ram, p + 0xA0u) + 2.0f);
+        put(ram, frame + r.offset + 4u, get<float>(ram, p + 0xA4u) + 0.35f);
+        put(ram, frame + r.offset + 8u, get<float>(ram, p + 0xA8u));
+        R5900Context local = *c;
+        const int regs[] = {4, 5, 6, 7, 8, 9};
+        for (size_t k = 0; k < r.args.size(); ++k)
+            SET_GPR_U32(&local, regs[k], r.args[k]);
+        SET_GPR_U32(&local, 5, frame);
+        SET_GPR_U32(&local, 29, frame - 0x10u);
+        constexpr uint32_t kBack = 0x01354CE0u; // as the loader's own recursive call
+        SET_GPR_U32(&local, 31, kBack);
+        local.pc = kLoadObj;
+        // The node keeps the object it built (+8): without clearing it for the
+        // call, loadObj hands back the first Wander.
+        const uint32_t node = r.args[0];
+        const bool cached = valid(node, 12u) && get(ram, node + 8u) == p;
+        if (cached)
+            put(ram, node + 8u, 0u);
+        hooks().load(ram, &local, rt);
+        if (cached)
+            put(ram, node + 8u, p);
+        const uint32_t other = GPR_U32(&local, 2);
+        if (local.pc != kBack || !other || other == p || !member(ram, other) || member(ram) != p)
+        {
+            std::fprintf(stderr, "[coop-wander] no second Wander (actor %08x, returned %d, first %08x)\n", other,
+                         int(local.pc == kBack), member(ram));
+            return;
+        }
+        a.guest = other;
+        std::fprintf(stderr, "[coop-wander] second Wander %08x beside %08x\n", other, p);
+    }
+
+    // Seed the guest Wander's life and grip at the saved maxima.
+    inline void GuestStats::seedStats(const uint8_t *ram, Actors &a)
+    {
+        for (size_t i = 0; i < kStats.size(); ++i)
+            a.stats[i] = get(ram, kStats[i]);
+        const uint32_t maxima = get(ram, kGameFWork);
+        if (valid(maxima, 13u * 4u))
+        {
+            const float life = get<float>(ram, maxima + 11u * 4u), grip = get<float>(ram, maxima + 12u * 4u);
+            if (life > 0.0f && life <= 570.0f)
+                a.stats[0] = std::bit_cast<uint32_t>(life);
+            if (grip > 0.0f && grip <= 700.0f)
+                a.stats[1] = std::bit_cast<uint32_t>(grip);
+        }
+        if (!(std::bit_cast<float>(a.stats[0]) > kLifeFloor))
+            a.stats[0] = std::bit_cast<uint32_t>(100.0f);
+        a.stats[3] = 0u; // no charge yet
+        a.statsReady = true;
+    }
+
+    // Bring the guest Wander next to the host's once the host has control:
+    // the opening places only the first member, and the guest has no horse.
+    inline void regroup(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        Actors &a = actors();
+        const uint32_t p = a.host, q = a.guest;
+        if (get(ram, kControlled) != p || get(ram, p + 0x9DCu) != 1u || !get(ram, q + 0x1220u) ||
+            !rt->hasFunction(kPlace))
+            return;
+        const float x = get<float>(ram, p + 0xA0u), y = get<float>(ram, p + 0xA4u), z = get<float>(ram, p + 0xA8u);
+        const float dx = x - get<float>(ram, q + 0xA0u), dz = z - get<float>(ram, q + 0xA8u);
+        const float far = a.placed ? kRegroupDistance : 100.0f;
+        if (!std::isfinite(x + y + z) || dx * dx + dz * dz < far * far)
+            return;
+        const uint32_t sp = GPR_U32(c, 29);
+        if ((sp & 15u) || !valid(sp - 0x1000u, 0x1000u))
+            return;
+        const uint32_t frame = sp - 0x20u;
+        const std::array<float, 4> position{x + 2.0f, y + 0.35f, z, 1.0f};
+        std::memcpy(ram + frame, ram + p + 0x90u, 16);
+        std::memcpy(ram + frame + 16u, position.data(), 16);
+        R5900Context local = *c;
+        SET_GPR_U32(&local, 29, frame);
+        SET_GPR_U32(&local, 4, q);
+        SET_GPR_U32(&local, 5, frame);
+        SET_GPR_U32(&local, 6, frame + 16u);
+        for (int i = 7; i <= 11; ++i)
+            SET_GPR_U32(&local, i, 0);
+        local.pc = kPlace;
+        a.placed = true;
+        rt->lookupFunction(kPlace)(ram, &local, rt);
+        report(ram, "regroup");
+    }
+
+    // The guest Wander's sub-thread slice runs with its own life, grip,
+    // oxygen and pad.
+    inline void wake(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        Hooks &h = hooks();
+        Actors &a = actors();
+        if (!a.guest && !a.inSlice && GPR_U32(c, 4) == member(ram))
+            build(ram, c, rt);
+        if (!a.guest || GPR_U32(c, 4) != a.guest || a.inSlice || !guestWander(ram))
+            return h.wake(ram, c, rt);
+        regroup(ram, c, rt);
+        {
+            GuestStats stats(ram, a);
+            GuestPad pad(ram, a);
+            h.wake(ram, c, rt);
+        }
+        if (++a.slices == 1 || a.slices % 600 == 0)
+            report(ram, "slice");
+    }
+
+    // st_controltarget sends the Wanders the camera does not follow through
+    // the AI control. Give the guest Wander the playable control with its pad.
+    inline void control(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        Hooks &h = hooks();
+        Actors &a = actors();
+        const bool fromAi = c->pc == kAiControl;
+        if (!a.guest || GPR_U32(c, 4) != a.guest || !guestWander(ram) ||
+            (fromAi && GPR_U32(c, 31) != 0x01367B40u))
+            return (fromAi ? h.ai : h.play)(ram, c, rt);
+        if (fromAi)
+        {
+            // DebugControl's tail call into the playable control, with the same camera in a1.
+            SET_GPR_U32(c, 6, 0x01465964u);
+            c->f[12] = c->f[13];
+            c->pc = kPlayControl;
+            put(ram, a.guest + 0x9DCu, 1u);
+        }
+        readGuestPad(a);
+        GuestStats stats(ram, a);
+        GuestPad pad(ram, a);
+        h.play(ram, c, rt);
+    }
+
+    // SCRPlayerGetWeapon equips the first member of the player group: give
+    // the guest Wander its own sword and bow.
+    inline void firstObject(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        Hooks &h = hooks();
+        const Actors &a = actors();
+        const uint32_t ra = GPR_U32(c, 31);
+        const bool guest = a.guest && GPR_U32(c, 4) == kPlayerGroup && (ra == 0x013B4B4Cu || ra == 0x013B4C00u) &&
+                           get(ram, kCurrentThread) == a.guest && guestWander(ram);
+        h.firstObject(ram, c, rt);
+        if (guest && c->pc == ra && GPR_U32(c, 2) == a.host)
+            SET_GPR_U32(c, 2, a.guest);
+    }
+
+    // modelDisp (a0 instance, a1 matrix). The Wander's body is not in its own
+    // model: the stage loads alias layout objects whose model instances pose
+    // with the Wander's bone palette (instance +0xC, the chain that uploads
+    // it). The guest Wander has no such aliases, so each one is drawn once
+    // more with the guest's palette chain in place of the host's.
+    inline void modelDisp(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        Hooks &h = hooks();
+        const Actors &a = actors();
+        const uint32_t instance = GPR_U32(c, 4);
+        if (!a.guest || !a.host || !instance)
+            return h.modelDisp(ram, c, rt);
+        const uint32_t hostModel = get(ram, a.host + 0x1D4u), guestModel = get(ram, a.guest + 0x1D4u);
+        const uint32_t hostChain = hostModel ? get(ram, hostModel + 0xCu) : 0u;
+        const uint32_t guestChain = guestModel ? get(ram, guestModel + 0xCu) : 0u;
+        if (!hostChain || !guestChain || instance == hostModel || get(ram, instance + 0xCu) != hostChain)
+            return h.modelDisp(ram, c, rt);
+        const R5900Context entry = *c;
+        h.modelDisp(ram, c, rt);
+        if (c->pc != GPR_U32(&entry, 31))
+            return; // came back early (to resume later): no second drawing
+        const R5900Context after = *c;
+        *c = entry;
+        put(ram, instance + 0xCu, guestChain);
+        h.modelDisp(ram, c, rt);
+        put(ram, instance + 0xCu, hostChain);
+        *c = after;
+    }
+
+    // The guest Wander leaves with the host's (stage unload, game over).
+    inline void requestDelete(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        Hooks &h = hooks();
+        Actors &a = actors();
+        const uint32_t p = GPR_U32(c, 4);
+        if (a.guest && p == a.host)
+        {
+            const uint32_t guest = member(ram, a.guest);
+            a = {};
+            if (guest)
+            {
+                R5900Context local = *c;
+                SET_GPR_U32(&local, 4, guest);
+                h.requestDelete(ram, &local, rt);
+                std::fprintf(stderr, "[coop-wander] removed %08x with %08x\n", guest, p);
+            }
+        }
+        else if (a.guest && p == a.guest)
+            a.guest = 0;
+        h.requestDelete(ram, c, rt);
+    }
+
+    // The guest Wander's life never reaches zero: no game over from its side.
+    inline void addHp(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        if (actors().inSlice)
+        {
+            const float life = get<float>(ram, kStats[0]);
+            if (std::isfinite(c->f[12]) && life + c->f[12] < kLifeFloor)
+                c->f[12] = std::fmin(0.0f, kLifeFloor - life);
+        }
+        hooks().addHp(ram, c, rt);
+    }
+    inline void setHp(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        if (actors().inSlice && !(c->f[12] >= kLifeFloor))
+            c->f[12] = kLifeFloor;
+        hooks().setHp(ram, c, rt);
+    }
+
+    // After the other overrides, which may own some of these addresses.
+    inline void install(PS2Runtime &runtime)
+    {
+        if (mode() == 0)
+            return;
+        const uint32_t needed[] = {kLoadObj, kWake, kAiControl, kPlayControl, kFirstObject,
+                                   kRequestDelete, kAddPlayerHp, kSetPlayerHp, kModelDisp};
+        for (uint32_t address : needed)
+            if (!runtime.hasFunction(address))
+                return;
+        if (runtime.lookupFunction(kLoadObj) == stageLoad)
+            return;
+        Hooks &h = hooks();
+        h.load = runtime.lookupFunction(kLoadObj);
+        h.wake = runtime.lookupFunction(kWake);
+        h.ai = runtime.lookupFunction(kAiControl);
+        h.play = runtime.lookupFunction(kPlayControl);
+        h.firstObject = runtime.lookupFunction(kFirstObject);
+        h.requestDelete = runtime.lookupFunction(kRequestDelete);
+        h.addHp = runtime.lookupFunction(kAddPlayerHp);
+        h.setHp = runtime.lookupFunction(kSetPlayerHp);
+        runtime.registerFunction(kLoadObj, stageLoad);
+        runtime.registerFunction(kWake, wake);
+        runtime.registerFunction(kAiControl, control);
+        runtime.registerFunction(kPlayControl, control);
+        runtime.registerFunction(kFirstObject, firstObject);
+        runtime.registerFunction(kRequestDelete, requestDelete);
+        runtime.registerFunction(kAddPlayerHp, addHp);
+        runtime.registerFunction(kSetPlayerHp, setHp);
+        h.modelDisp = runtime.lookupFunction(kModelDisp);
+        runtime.registerFunction(kModelDisp, modelDisp);
+    }
+#else
+    inline void install(PS2Runtime &) {}
+#endif
+} // namespace sotc_coop_wander

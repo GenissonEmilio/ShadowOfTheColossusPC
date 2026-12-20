@@ -141,4 +141,11 @@
         <item>Carregar</item>
         <item>Excluir</item>
     </string-array>
+    <string name="game_coop">Multijogador</string>
+    <string name="game_coop_hosting">Hospedando em %1$s</string>
+    <string name="game_coop_with">Jogando com %1$s</string>
+    <string name="game_coop_connecting">Conectando</string>
+    <string name="game_coop_joined">Conectado a %1$s</string>
+    <string name="game_coop_leave">Sair do multijogador</string>
+    <string name="game_coop_leave_confirm">Sair da sessão de multijogador? O outro jogador será desconectado.</string>
 </resources>

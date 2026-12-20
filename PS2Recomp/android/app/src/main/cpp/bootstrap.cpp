@@ -50,6 +50,9 @@ Java_com_genisson_sotc_NativeGameActivity_nativeAttachRunner(JNIEnv *env, jclass
         {"nativeOptionCapabilities", "()I", true},
         {"nativeStateSlots", "()[Ljava/lang/String;", true},
         {"nativeRequestState", "(II)Z", true},
+        {"nativeCoopStatus", "()I", true},
+        {"nativeCoopDetail", "()Ljava/lang/String;", true},
+        {"nativeCoopLeave", "()V", true},
     };
     JNINativeMethod bindings[sizeof(methods) / sizeof(methods[0])]{};
     unsigned bindingCount = 0;

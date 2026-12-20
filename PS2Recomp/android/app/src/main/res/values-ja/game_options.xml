@@ -132,4 +132,11 @@
         <item>ロード</item>
         <item>削除</item>
     </string-array>
+    <string name="game_coop">マルチプレイ</string>
+    <string name="game_coop_hosting">%1$s でホスト中</string>
+    <string name="game_coop_with">%1$s とプレイ中</string>
+    <string name="game_coop_connecting">接続中</string>
+    <string name="game_coop_joined">%1$s に参加中</string>
+    <string name="game_coop_leave">マルチプレイを終了</string>
+    <string name="game_coop_leave_confirm">マルチプレイを終了しますか？もう一人のプレイヤーは切断されます。</string>
 </resources>

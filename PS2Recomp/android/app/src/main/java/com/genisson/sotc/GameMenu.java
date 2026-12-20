@@ -177,6 +177,7 @@ final class GameMenu {
                 button(R.string.game_controls, () -> showPage(Page.CONTROLS));
                 button(R.string.game_states, () -> showPage(Page.STATES));
                 button(R.string.achievement_title, () -> showPage(Page.ACHIEVEMENTS));
+                multiplayerRow();
                 button(R.string.game_exit, this::confirmExit);
                 break;
             case CONTROLS:
@@ -203,6 +204,35 @@ final class GameMenu {
                 AchievementPanel.populate(labels, content);
                 break;
         }
+    }
+
+    // Shown only during a LAN session, which starts from the game's title menu.
+    private void multiplayerRow() {
+        int status = activity.coopStatus();
+        if (status == NativeGameActivity.COOP_OFF) return;
+        String detail = activity.coopDetail();
+        String state;
+        switch (status) {
+            case NativeGameActivity.COOP_HOSTING:
+                state = text(R.string.game_coop_hosting, detail);
+                break;
+            case NativeGameActivity.COOP_HOSTING_GUEST:
+                state = text(R.string.game_coop_with, detail);
+                break;
+            case NativeGameActivity.COOP_CONNECTING:
+                state = text(R.string.game_coop_connecting);
+                break;
+            default:
+                state = text(R.string.game_coop_joined, detail);
+                break;
+        }
+        button(text(R.string.game_option_value, text(R.string.game_coop), state), () ->
+                showPrompt(new AlertDialog.Builder(activity).setMessage(text(R.string.game_coop_leave_confirm))
+                        .setNegativeButton(text(android.R.string.cancel), null)
+                        .setPositiveButton(text(R.string.game_coop_leave), (ignored, which) -> {
+                            activity.leaveCoop();
+                            showPage(Page.HOME);
+                        })));
     }
 
     private void confirmExit() {

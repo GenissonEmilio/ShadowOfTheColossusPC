@@ -23,6 +23,9 @@
 #include "runtime/state_manager.h"
 #include "runtime/desktop_input.h"
 #include "runtime/desktop_video.h"
+#if defined(PS2X_DESKTOP_VIDEO)
+#include "coop/coop_view.h"
+#endif
 #ifdef PS2X_DESKTOP_VIDEO
 #include "desktop_widescreen.h"
 #include "desktop_frame_pacing.h"
@@ -1126,6 +1129,17 @@ namespace
         }
         if (produced < frames)
             std::memset(out + produced * 2u, 0, (frames - produced) * 2u * sizeof(int16_t));
+#if defined(PS2X_DESKTOP_VIDEO)
+        // A joined guest hears the host's game in place of its own (which
+        // is still read above, so its sound timing goes on as usual).
+        if (coop::role() == coop::Role::Guest && coop::connected())
+        {
+            coop::readAudio(out, frames); // silence where nothing arrived
+            produced = frames;
+        }
+        else
+            coop::submitAudio(out, frames); // host: the guest hears the game at its own volume
+#endif
         const int volume = hostmenu::settings().volume.load(std::memory_order_relaxed);
         if (volume < 10)
             for (size_t i = 0; i < produced * 2u; ++i)
@@ -1420,6 +1434,23 @@ bool PS2Runtime::initialize(const char *title)
         }
 #endif
         SetTargetFPS(60);
+#if defined(PS2X_DESKTOP_VIDEO)
+        // Testing without the menu: SOTC_COOP=host, or join:<address>
+        // (SOTC_COOP_PORT picks another port, SOTC_COOP_NAME the shown name).
+        if (const char *mode = std::getenv("SOTC_COOP"))
+        {
+            const char *portText = std::getenv("SOTC_COOP_PORT");
+            const auto port = static_cast<uint16_t>(portText ? std::strtoul(portText, nullptr, 10) : coop::kPort);
+            coop::Identity identity;
+            if (const char *name = std::getenv("SOTC_COOP_NAME"))
+                identity.name = name;
+            coop::configure(identity);
+            if (std::strcmp(mode, "host") == 0)
+                coop::host(port);
+            else if (std::strncmp(mode, "join:", 5) == 0)
+                coop::join(mode + 5, port);
+        }
+#endif
         if (m_debugUiInitCallback)
         {
             m_debugUiInitCallback(*this, m_debugUiUserData);
@@ -3301,8 +3332,15 @@ void PS2Runtime::run()
                 DrawText("Game picture in the Vulkan window", 20, 20, 20, RAYWHITE);
             else
 #endif
+            if (coop_view::draw())
+                padBackend().forwardCoopPad(); // a joined guest plays on the host's picture
+            else
+            {
                 desktop_video::draw(shown, std::max(1u, presentWidth), std::max(1u, presentHeight), hostFrameFlipY,
                                     screenMode, hostFrame, video.upscaleFsr, native_renderer::tuning().fxaa);
+                coop_view::capture(shown, static_cast<int>(presentWidth), static_cast<int>(presentHeight), hostFrameFlipY,
+                                   screenMode == hostmenu::kScreenWidescreen ? hostmenu::kWidescreenAspect : hostmenu::kOriginalAspect);
+            }
             const auto overlayStart = tracePresentation("filters", filterStart);
 #else
             const float srcWidth = static_cast<float>(std::max<uint32_t>(1u, presentWidth));

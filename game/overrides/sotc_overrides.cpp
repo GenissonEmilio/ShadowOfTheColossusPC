@@ -26,6 +26,8 @@ namespace sotc_widescreen { void install(PS2Runtime &runtime); }
 #include "decomp_ground_support.h"
 #include "sotc_assists.h"
 #include "sotc_achievements.h"
+#include "sotc_coop_title.h"
+#include "sotc_coop_wander.h"
 
 namespace
 {
@@ -919,6 +921,11 @@ namespace
         {
             g_gamecoreEntry = runtime.lookupFunction(kGamecoreEntry);
             runtime.registerFunction(kGamecoreEntry, gamecoreEntryHook);
+        }
+        if (!std::getenv("PS2X_MODULE_CAPTURE"))
+        {
+            sotc_coop_title::install(runtime);
+            sotc_coop_wander::install(runtime); // last: it wraps the subthread, life and grip hooks
         }
     }
 }

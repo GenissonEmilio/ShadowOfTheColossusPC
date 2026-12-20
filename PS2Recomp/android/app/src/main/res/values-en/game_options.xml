@@ -132,4 +132,11 @@
         <item>Load</item>
         <item>Delete</item>
     </string-array>
+    <string name="game_coop">Multiplayer</string>
+    <string name="game_coop_hosting">Hosting on %1$s</string>
+    <string name="game_coop_with">Playing with %1$s</string>
+    <string name="game_coop_connecting">Connecting</string>
+    <string name="game_coop_joined">Joined %1$s</string>
+    <string name="game_coop_leave">Leave multiplayer</string>
+    <string name="game_coop_leave_confirm">Leave the multiplayer session? The other player will be disconnected.</string>
 </resources>

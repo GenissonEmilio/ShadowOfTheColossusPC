@@ -10,6 +10,7 @@ import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -54,6 +55,11 @@ public final class NativeGameActivity extends NativeActivity {
     static native int nativeOptionCapabilities();
     static native String[] nativeStateSlots();
     static native boolean nativeRequestState(int action, int slot);
+    private static native int nativeCoopStatus();
+    private static native String nativeCoopDetail();
+    private static native void nativeCoopLeave();
+    // Values of nativeCoopStatus. Sessions start from the game's title menu.
+    static final int COOP_OFF = 0, COOP_HOSTING = 1, COOP_HOSTING_GUEST = 2, COOP_CONNECTING = 3, COOP_JOINED = 4;
     private TouchControlsView controls;
     private AndroidController controller;
     private AndroidController.Snapshot touchInput = AndroidController.NEUTRAL;
@@ -84,6 +90,9 @@ public final class NativeGameActivity extends NativeActivity {
     private android.window.OnBackInvokedCallback backCallback;
     private final Runnable reportRenderer = this::reportRendererFallback;
     private final Runnable refreshAchievement = this::refreshAchievementToast;
+    private final Runnable refreshCoop = this::refreshCoop;
+    private boolean coopBridge = true;
+    private WifiManager.MulticastLock lobbyLock;
 
     @Override protected void onCreate(Bundle state) {
         Intent intent = getIntent();
@@ -286,6 +295,65 @@ public final class NativeGameActivity extends NativeActivity {
         intent.removeExtra(EXTRA_RECOMP_SESSION);
         setIntent(intent);
         if (menu != null) menu.setLaunchLanguage(intent.getStringExtra(LauncherLanguage.EXTRA_LANGUAGE));
+    }
+
+    /** The LAN multiplayer session, one of the COOP_ values; COOP_OFF with an older runner. */
+    int coopStatus() {
+        if (!coopBridge) return COOP_OFF;
+        try {
+            return nativeCoopStatus();
+        } catch (UnsatisfiedLinkError legacyRunner) {
+            coopBridge = false;
+            return COOP_OFF;
+        }
+    }
+
+    /** The other player's name once connected, otherwise this device's address. */
+    String coopDetail() {
+        try {
+            String detail = coopBridge ? nativeCoopDetail() : null;
+            return detail != null ? detail : "";
+        } catch (UnsatisfiedLinkError legacyRunner) {
+            coopBridge = false;
+            return "";
+        }
+    }
+
+    void leaveCoop() {
+        try {
+            if (coopBridge) nativeCoopLeave();
+        } catch (UnsatisfiedLinkError legacyRunner) {
+            coopBridge = false;
+        }
+        holdLobbyLock(false);
+    }
+
+    private void refreshCoop() {
+        View decor = getWindow().getDecorView();
+        decor.removeCallbacks(refreshCoop);
+        int status = coopStatus();
+        holdLobbyLock(status == COOP_HOSTING);
+        if (resumed && coopBridge) decor.postDelayed(refreshCoop, 1000);
+    }
+
+    // Many phones drop Wi-Fi broadcasts unless an app holds a multicast lock.
+    // A waiting host needs them to answer the LAN Lobby of the other player.
+    private void holdLobbyLock(boolean hold) {
+        if (hold && lobbyLock == null) {
+            WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wifi == null) return;
+            try {
+                lobbyLock = wifi.createMulticastLock("sotc-lan-lobby");
+                lobbyLock.setReferenceCounted(false);
+                lobbyLock.acquire();
+            } catch (RuntimeException unavailable) {
+                Log.w("SOTC", "Could not hold the Wi-Fi multicast lock", unavailable);
+                lobbyLock = null;
+            }
+        } else if (!hold && lobbyLock != null) {
+            if (lobbyLock.isHeld()) lobbyLock.release();
+            lobbyLock = null;
+        }
     }
 
     int activeRenderer() {
@@ -508,6 +576,8 @@ public final class NativeGameActivity extends NativeActivity {
     @Override protected void onPause() {
         resumed = false;
         getWindow().getDecorView().removeCallbacks(reportRenderer);
+        getWindow().getDecorView().removeCallbacks(refreshCoop);
+        holdLobbyLock(false);
         releaseInputs();
         if (gameAttached) {
             updatePauseState();
@@ -521,6 +591,7 @@ public final class NativeGameActivity extends NativeActivity {
             updateSystemBars();
             updatePauseState();
             reportRendererFallback();
+            refreshCoop();
         }
     }
     @Override public void onBackPressed() {
@@ -530,6 +601,8 @@ public final class NativeGameActivity extends NativeActivity {
     @Override protected void onDestroy() {
         resumed = false;
         if (achievementToast != null) achievementToast.removeCallbacks(refreshAchievement);
+        getWindow().getDecorView().removeCallbacks(refreshCoop);
+        holdLobbyLock(false);
         if (displays != null) displays.unregisterDisplayListener(refreshListener);
         if (menu != null) menu.dispose();
         releaseInputs();

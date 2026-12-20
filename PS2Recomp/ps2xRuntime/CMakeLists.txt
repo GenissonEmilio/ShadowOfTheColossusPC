@@ -488,6 +488,15 @@ add_library(ps2_runtime STATIC
 
 target_sources(ps2_runtime PRIVATE src/lib/achievement_recomp.cpp src/lib/achievements.cpp)
 if(NOT PLATFORM_VITA)
+    # LAN co-op session; its JPEG codec uses raylib's stb headers.
+    target_sources(ps2_runtime PRIVATE src/lib/coop/coop.cpp src/lib/coop/coop_jpeg.cpp)
+    set_source_files_properties(src/lib/coop/coop_jpeg.cpp PROPERTIES
+        INCLUDE_DIRECTORIES "${raylib_SOURCE_DIR}/src/external")
+    if(WIN32)
+        target_link_libraries(ps2_runtime PUBLIC ws2_32)
+    endif()
+endif()
+if(NOT PLATFORM_VITA)
     set(achievement_assets "${CMAKE_CURRENT_SOURCE_DIR}/../../game/achievements")
     set(achievement_catalog "${CMAKE_CURRENT_BINARY_DIR}/achievement_catalog.inc")
     set(achievement_embed "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedAchievementCatalog.cmake")
