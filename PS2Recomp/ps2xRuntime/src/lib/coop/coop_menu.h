@@ -10,8 +10,10 @@
 //                 number, Left/Right pick it, Confirm ends), Connect, Back
 //   LAN Lobby     the hosts that answer on this network
 //
-// Every text fits the title's lettering: letters of the game's small font
-// (no j, q, x, Q, X or Z) and at most 256 texels wide.
+// Every text fits the title's lettering, in English or, on the Portuguese
+// disc, in Portuguese (UTF-8): letters of the game's small font (English: no
+// j, q, x, Q, X or Z; Portuguese: no G, Q, U, W, X, Y or k) and at most 256
+// texels wide.
 #include "runtime/coop.h"
 
 #include <algorithm>
@@ -52,17 +54,21 @@ namespace coop_menu
         int field = -1;   // Join: the octet being changed (0-3)
     };
 
-    inline std::string errorText(coop::Error e)
+    // English, or Portuguese (pt) for the Portuguese disc.
+    inline const char *say(bool pt, const char *english, const char *portuguese) { return pt ? portuguese : english; }
+
+    inline std::string errorText(coop::Error e, bool pt = false)
     {
         switch (e)
         {
-        case coop::Error::Address: return "That address is not valid";
-        case coop::Error::Listen: return "The multiplayer port is in use";
-        case coop::Error::Refused: return "No game is hosted at that address";
-        case coop::Error::Timeout: return "The host did not answer";
-        case coop::Error::Incompatible: return "Another multiplayer version";
-        case coop::Error::Full: return "That game already has two players";
-        case coop::Error::Lost: return "The connection was lost";
+        case coop::Error::Address: return say(pt, "That address is not valid", "Endereço inválido");
+        case coop::Error::Listen: return say(pt, "The multiplayer port is in use", "A porta de rede está em uso");
+        // Refused is also what a firewall that rejects the port looks like.
+        case coop::Error::Refused: return say(pt, "No game there (firewall?)", "Nenhuma partida (firewall?)");
+        case coop::Error::Timeout: return say(pt, "The host did not answer", "O host não respondeu");
+        case coop::Error::Incompatible: return say(pt, "Another multiplayer version", "Outra versão do multijogador");
+        case coop::Error::Full: return say(pt, "That game already has two players", "A partida já tem dois jogadores");
+        case coop::Error::Lost: return say(pt, "The connection was lost", "A partida foi interrompida");
         case coop::Error::None: break;
         }
         return {};
@@ -72,6 +78,7 @@ namespace coop_menu
     {
     public:
         Page page() const { return page_; }
+        void setPortuguese(bool pt) { pt_ = pt; }
         bool open() const { return page_ != Page::Closed; }
 
         void show()
@@ -97,7 +104,7 @@ namespace coop_menu
                 else if (joining_ && coop::state() == coop::State::Failed)
                 {
                     joining_ = false;
-                    message_ = errorText(coop::error());
+                    message_ = errorText(coop::error(), pt_);
                     coop::leave();
                 }
             }
@@ -123,31 +130,33 @@ namespace coop_menu
             case Page::Closed:
                 return v;
             case Page::Multiplayer:
-                v.lines = {{"Host Game"}, {"Join Game"}, {"LAN Lobby"}, {"Back"}};
+                v.lines = {{say(pt_, "Host Game", "Hospedar Partida")}, {say(pt_, "Join Game", "Entrar em Partida")},
+                           {say(pt_, "LAN Lobby", "Procurar na Rede")}, {say(pt_, "Back", "Voltar")}};
                 v.cursor = cursor_;
                 v.note = message_;
                 return v;
             case Page::Hosting:
             {
                 const std::string address = coop::localAddress();
-                v.lines.push_back({address.empty() ? "Hosting on this computer" : "Hosting on " + address, false});
-                v.lines.push_back({"Start Game"});
-                v.lines.push_back({"Stop Hosting"});
+                v.lines.push_back({address.empty() ? say(pt_, "Hosting on this computer", "Hospedando neste computador")
+                                                   : say(pt_, "Hosting on ", "Hospedando em ") + address, false});
+                v.lines.push_back({say(pt_, "Start Game", "Iniciar Partida")});
+                v.lines.push_back({say(pt_, "Stop Hosting", "Parar de Hospedar")});
                 v.cursor = 1 + cursor_;
                 if (coop::state() == coop::State::Failed)
-                    v.note = errorText(coop::error());
+                    v.note = errorText(coop::error(), pt_);
                 else if (coop::connected())
-                    v.note = "Second player connected"; // the game's small font has no j
+                    v.note = say(pt_, "Second player connected", "Segundo jogador conectado"); // English: the small font has no j
                 else
-                    v.note = "Waiting for the second player";
+                    v.note = say(pt_, "Waiting for the second player", "Aguardando o segundo jogador");
                 return v;
             }
             case Page::Join:
             {
-                v.lines = {{address()}, {"Connect"}, {"Back"}};
+                v.lines = {{address()}, {say(pt_, "Connect", "Conectar")}, {say(pt_, "Back", "Voltar")}};
                 v.cursor = cursor_;
                 v.field = editing_ ? field_ : -1;
-                v.note = joining_ ? "Connecting" : message_;
+                v.note = joining_ ? say(pt_, "Connecting", "Conectando") : message_;
                 return v;
             }
             case Page::Lobby:
@@ -156,14 +165,15 @@ namespace coop_menu
                 {
                     std::string text = host.name.substr(0, 10) + "  " + host.address;
                     if (!host.compatible)
-                        text = host.name.substr(0, 10) + "  (other version)"; // no room for the address too
+                        text = host.name.substr(0, 10) + say(pt_, "  (other version)", "  (outra versão)"); // no room for the address too
                     else if (!host.open)
-                        text += " (full)";
+                        text += say(pt_, " (full)", " (cheia)");
                     v.lines.push_back({text, host.compatible && host.open});
                 }
-                v.lines.push_back({"Back"});
+                v.lines.push_back({say(pt_, "Back", "Voltar")});
                 v.cursor = cursor_;
-                v.note = joining_ ? "Connecting" : !message_.empty() ? message_ : hosts_.empty() ? "Searching the network" : "";
+                v.note = joining_ ? say(pt_, "Connecting", "Conectando") : !message_.empty() ? message_
+                         : hosts_.empty() ? say(pt_, "Searching the network", "Procurando na rede") : "";
                 return v;
             }
             }
@@ -173,6 +183,20 @@ namespace coop_menu
         // Lobby: refresh the list (the title menu calls this about once a second).
         void refreshLobby()
         {
+            if (page_ == Page::Join)
+            {
+                // Join: a host found on this network, until an address is typed.
+                if (typed_ || joining_)
+                    return;
+                for (const auto &host : coop::lobby())
+                    if (host.compatible && host.open)
+                    {
+                        setAddress(host.address);
+                        port_ = host.port;
+                        return;
+                    }
+                return;
+            }
             if (page_ != Page::Lobby)
                 return;
             const std::string selected = cursor_ < static_cast<int>(hosts_.size()) ? key(hosts_[static_cast<size_t>(cursor_)]) : "";
@@ -241,6 +265,9 @@ namespace coop_menu
                     setAddress(coop::localAddress());
                     octets_[3] = 0;
                 }
+                typed_ = false;
+                port_ = coop::kPort;
+                coop::startLobby(); // to offer a host it finds (refreshLobby)
                 page_ = Page::Join;
                 cursor_ = 0;
                 field_ = 3;
@@ -292,6 +319,8 @@ namespace coop_menu
                 {
                     int &value = octets_[static_cast<size_t>(field_)];
                     value = (value + (input == Input::Up ? 1 : 255)) % 256;
+                    typed_ = true;
+                    port_ = coop::kPort;
                 }
                 else
                 {
@@ -303,6 +332,7 @@ namespace coop_menu
             }
             if (input == Input::Cancel || (input == Input::Confirm && cursor_ == 2))
             {
+                coop::stopLobby();
                 page_ = Page::Multiplayer;
                 cursor_ = 1;
                 message_.clear();
@@ -316,9 +346,15 @@ namespace coop_menu
             if (input == Input::Confirm && cursor_ == 1)
             {
                 message_.clear();
-                joining_ = coop::join(address());
+                // x.x.x.0 and x.x.x.255 are a network and its broadcast, never a computer.
+                if (octets_[3] == 0 || octets_[3] == 255)
+                {
+                    message_ = errorText(coop::Error::Address, pt_);
+                    return;
+                }
+                joining_ = coop::join(address(), port_);
                 if (!joining_)
-                    message_ = errorText(coop::error());
+                    message_ = errorText(coop::error(), pt_);
                 return;
             }
             move(input, 3);
@@ -352,7 +388,7 @@ namespace coop_menu
                 message_.clear();
                 joining_ = coop::join(host.address, host.port);
                 if (!joining_)
-                    message_ = errorText(coop::error());
+                    message_ = errorText(coop::error(), pt_);
                 return;
             }
             move(input, count);
@@ -365,5 +401,8 @@ namespace coop_menu
         std::string message_;
         std::array<int, 4> octets_{0, 0, 0, 0};
         std::vector<coop::LobbyEntry> hosts_;
+        bool pt_ = false;
+        bool typed_ = false; // Join: the address was changed by hand
+        uint16_t port_ = coop::kPort;
     };
 }

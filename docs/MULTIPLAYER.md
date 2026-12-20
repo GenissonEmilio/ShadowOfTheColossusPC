@@ -12,9 +12,15 @@ lados tenham a edição USA (SCUS-97472) preparada.
    mostra o endereço deste aparelho (por exemplo `192.168.0.12`) e espera o
    segundo jogador.
 2. No convidado, abra **Multiplayer → LAN Lobby** e escolha o anfitrião da
-   lista. Se ele não aparecer, use **Join Game**, ajuste o endereço número a
-   número (cima e baixo mudam o número, esquerda e direita trocam de campo) e
-   escolha **Connect**.
+   lista. Se ele não aparecer, use **Join Game**: a página já preenche o
+   endereço do primeiro anfitrião que o lobby encontrar. Senão, ajuste o
+   endereço número a número (cima e baixo mudam o número, esquerda e direita
+   trocam de campo) e escolha **Connect**. Endereços terminados em `.0` ou
+   `.255` são da rede, não de um aparelho, e a página os recusa.
+
+No disco em português, o menu se chama **Multijogador** e as páginas aparecem
+em português (**Hospedar Partida**, **Entrar em Partida**, **Procurar na
+Rede**).
 3. Quando o convidado entrar, o anfitrião escolhe **Start Game**, volta ao
    menu do título e começa um **New Game** ou um **Load Game**. O segundo
    Wander aparece ao lado do primeiro quando a área carrega.
@@ -52,6 +58,9 @@ anfitrião também pode escolher **Stop Hosting** no menu do título.
 - Sessão: TCP na porta **45172**. Lobby: UDP na porta **45173** (difusão na
   rede local). Libere as duas no firewall do anfitrião. No Windows, permita o
   jogo em redes privadas quando o sistema perguntar.
+- "No game there (firewall?)" / "Nenhuma partida (firewall?)" quer dizer que
+  o convidado chegou ao endereço, mas nada atendeu na porta 45172: confira o
+  endereço mostrado pelo anfitrião, se ele está em **Host Game** e o firewall.
 - Os dois aparelhos precisam estar na mesma rede. Redes de convidados e
   alguns roteadores isolam os aparelhos entre si; nesse caso o lobby fica vazio
   e a conexão por endereço também falha.
@@ -82,7 +91,10 @@ edition (SCUS-97472).
 - Host: **Multiplayer → Host Game** on the title menu, wait for the second
   player, then **Start Game** and begin a New Game or Load Game.
 - Guest: **Multiplayer → LAN Lobby** and pick the host, or **Join Game** with
-  the host's address.
+  the host's address. Join Game fills in the first host the lobby finds, and
+  refuses network addresses ending in `.0` or `.255`.
+- On the Portuguese disc the menu is **Multijogador** and its pages are in
+  Portuguese.
 - Leave from **Settings → System → Multiplayer** on desktop or **Multiplayer**
   in the Android game menu.
 - One shared camera (the host's). Each Wander has its own life, grip and
@@ -90,4 +102,6 @@ edition (SCUS-97472).
   The HUD is the game's single one (the first Wander's life bar).
   Only the host pauses, skips scenes and saves.
 - Network: TCP 45172 for the session and UDP 45173 for the lobby, on the same
-  local network.
+  local network. "No game there (firewall?)" means nothing answered on port
+  45172 at that address: check the address the host shows, that it is in
+  Host Game, and its firewall.

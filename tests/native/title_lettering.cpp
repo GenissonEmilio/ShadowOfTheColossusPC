@@ -61,7 +61,7 @@ namespace
 int main()
 {
     // Recipes: one per character, inside their texture, baseline in the box.
-    std::set<char> seen;
+    std::set<char32_t> seen;
     for (const L::Recipe &r : L::kRecipes)
     {
         check(seen.insert(r.c).second, "one recipe per character");
@@ -164,6 +164,25 @@ int main()
         const uint8_t b = gs[nibble >> 1];
         check(((nibble & 1u) ? b >> 4 : b & 15u) == 9u, "swizzled write matches the GS layout");
     }
+
+    // Portuguese: one recipe per character, every letter of the pages' words.
+    std::set<char32_t> seenPt;
+    for (const L::Recipe &r : L::kRecipesPt)
+    {
+        check(seenPt.insert(r.c).second, "one Portuguese recipe per character");
+        check(r.x0 < r.x1 && r.y0 < r.y1 && r.base >= r.y0 && r.base < r.y1, "Portuguese recipe box and baseline");
+    }
+    const L::Font &pt = L::kFonts[1];
+    for (const char *text : {"Multijogador", "Novo Jogo (Modo Difícil)", "Hospedar Partida", "Entrar em Partida",
+                             "Procurar na Rede", "Voltar", "Hospedando em 192.168.101.9", "Hospedando neste computador",
+                             "Iniciar Partida", "Parar de Hospedar", "Segundo jogador conectado", "Aguardando o segundo jogador",
+                             "Conectar", "Conectando", "(outra versão)", "(cheia)", "Procurando na rede", "Endereço inválido",
+                             "A porta de rede está em uso", "Nenhuma partida (firewall?)", "O host não respondeu",
+                             "Outra versão do multijogador", "A partida já tem dois jogadores", "A partida foi interrompida"})
+        for (char32_t c : L::decode(text))
+            check(c == U' ' || L::recipe(pt, c) != nullptr, text);
+    check(L::decode("ção") == U"ção", "UTF-8 decoding");
+    check(L::unaccented(U'ã') == U'a' && L::unaccented(U'Ç') == U'C', "accents fall back to the plain letter");
 
     if (failures)
     {

@@ -157,6 +157,7 @@ int main()
     SET_GPR_U32(&ctx, 29, stack);
     constexpr uint32_t lifeBarReturn = 0x013F92A4u;
     constexpr uint32_t weaponReturn = 0x013FA8ECu;
+    constexpr uint32_t armsIconReturn = 0x01114440u;
     constexpr uint32_t bossBarReturn = 0x013FA24Cu;
     constexpr uint32_t cursorVertex = 0x010A3F3Cu;
     constexpr uint32_t lifeBarVertex = 0x010A5194u;
@@ -175,7 +176,7 @@ int main()
     };
     for (const SpriteVertex &sprite : spriteVertices)
     {
-        for (const uint32_t drawCaller : {lifeBarReturn, weaponReturn})
+        for (const uint32_t drawCaller : {lifeBarReturn, weaponReturn, armsIconReturn})
         {
             word(stack + sprite.returnOffset, drawCaller);
             assert(xyz(sprite.caller, 4u, 0x8C00u) == 0x8D00u);
@@ -187,6 +188,21 @@ int main()
         word(stack + sprite.returnOffset, 0u);
     }
     assert(xyz(cursorVertex, 4u, 0x8C00u) == 0x8900u);
+
+    // A sprite that starts right of the 4:3 frame stays out of the picture.
+    const auto spritePrim = [&] {
+        SET_GPR_U32(&ctx, 31, cursorVertex);
+        SET_GPR_U32(&ctx, 4, 0u);
+        SET_GPR_U32(&ctx, 5, 0x16u);
+        gsReg(rdram.data(), &ctx, nullptr);
+    };
+    spritePrim();
+    assert(xyz(cursorVertex, 4u, 0x9180u) == 0x9180u);
+    assert(xyz(cursorVertex, 4u, 0x8C00u) == 0x8C00u); // Rest of the same sprite
+    spritePrim();
+    assert(xyz(cursorVertex, 4u, 0x8C00u) == 0x8900u);
+    assert(xyz(cursorVertex, 4u, 0x9180u) == 0x8D20u); // Straddles the edge
+    spritePrim();
 
     word(stack + 0x38u, lifeBarReturn); // Same sprite stack used by the fruit seam case.
     desktop_video::widescreenTargetAspect = ultrawide;

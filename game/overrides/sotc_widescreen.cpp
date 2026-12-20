@@ -190,6 +190,10 @@ namespace
     bool projectionReady = false;
     bool widescreenBackdropTexture = false;
     bool texturedSprite = false;
+    // The first vertex after a sprite's PRIM write decides whether the
+    // sprite starts right of the 4:3 frame.
+    bool spriteFirstVertex = false;
+    bool spriteBeyondFrame = false;
 
     bool selected()
     {
@@ -331,7 +335,8 @@ namespace
             if (!frame.returnOffset)
                 return false;
             const uint32_t drawCaller = Ps2FastRead32(rdram, stack + frame.returnOffset);
-            return drawCaller == 0x013F92A4u || drawCaller == 0x013FA8ECu;
+            // 0x01114440 draws the equipped weapon's icon beside the grip gauge.
+            return drawCaller == 0x013F92A4u || drawCaller == 0x013FA8ECu || drawCaller == 0x01114440u;
         }
         return false;
     }
@@ -377,7 +382,11 @@ namespace
         const uint32_t reg = GPR_U32(ctx, 4);
         const uint32_t caller = GPR_U32(ctx, 31);
         if (reg == 0u && isSpriteCoordinate(caller)) // GS PRIM, bit 4 is TME
+        {
             texturedSprite = (GPR_U32(ctx, 5) & 0x10u) != 0u;
+            spriteFirstVertex = true;
+            spriteBeyondFrame = false;
+        }
         const bool loading = isLoadingCoordinate(caller);
         if (!active() || (reg != 0x4u && reg != 0x5u && reg != 0xCu && reg != 0xDu) ||
             !(loading || isUiCoordinate(caller)))
@@ -391,6 +400,17 @@ namespace
         const bool rightAligned = loading || isGripCoordinate(caller) ||
                                  isPlayerHudSprite(rdram, caller, GPR_U32(ctx, 29));
         const int32_t anchor = rightAligned ? right : center;
+        // Some menus park sprites past the right edge of the 4:3 frame, such
+        // as a stray glyph on the memory card screen. Scaling them toward the
+        // center would bring them into a wider picture, so they keep their place.
+        if (isSpriteCoordinate(caller) && !rightAligned)
+        {
+            if (spriteFirstVertex)
+                spriteBeyondFrame = static_cast<int32_t>(value & 0xFFFFu) >= right;
+            spriteFirstVertex = false;
+            if (spriteBeyondFrame)
+                return original<kGsReg>(rdram, ctx, runtime);
+        }
         const auto x = static_cast<int32_t>(value & 0xFFFFu) - anchor;
         SET_GPR_U64(ctx, 5, (value & ~uint64_t{0xFFFFu}) | static_cast<uint64_t>(anchor + uiX(x, uiScale())));
         original<kGsReg>(rdram, ctx, runtime);

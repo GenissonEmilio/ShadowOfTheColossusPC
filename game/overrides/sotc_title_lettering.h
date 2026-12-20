@@ -7,11 +7,18 @@
 // in load_title_font2_us with a dark halo. Other words in the same font and
 // size are spread over the memory card phrases of that texture and the
 // Options screen's option_font2_e; the digits come from number_set_10x14,
-// scaled to the letters' height. A label is built letter by letter on the
+// scaled to the letters' height.
+//
+// The Brazilian Portuguese disc the launcher can make keeps those textures'
+// names but lays their phrases out anew, in Portuguese: its letters have
+// their own recipes (kRecipesPt), with save_font2_us as one more donor. Which
+// set applies is told by the atlas itself (fingerprint below); an atlas that
+// matches neither gets no lettering at all rather than wrong letters. A label is built letter by letter on the
 // items' baseline, gets the same halo, and is written back into rows of
 // load_title_font2_us that the game leaves empty, in its own 16 colours.
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -27,16 +34,17 @@ namespace sotc_title_lettering
         LoadTitle,   // load_title_font2_us: the items, "(Hard Mode)" and the memory card phrases
         OptionFont,  // option_font2_e: the Options screen
         NumberSet,   // number_set_10x14: digits, larger than the letters
+        SaveFont,    // save_font2_us: the memory card screens (Portuguese only)
         DonorCount
     };
     inline constexpr std::array<std::string_view, DonorCount> kDonorNames{
-        "load_title_font2_us", "option_font2_e", "number_set_10x14"};
+        "load_title_font2_us", "option_font2_e", "number_set_10x14", "save_font2_us"};
 
     // x0..x1 (exclusive) and y0..y1 (exclusive) in texels; base is the row
     // the letters without descenders end on (the baseline).
     struct Recipe
     {
-        char c;
+        char32_t c;
         uint8_t donor, x0, x1, y0, y1, base;
     };
     // Found by splitting the phrases of each texture at their known text
@@ -111,12 +119,146 @@ namespace sotc_title_lettering
         {'z', 1, 191, 197, 45, 58, 55},
     };
 
-    inline const Recipe *recipe(char c)
+    // The Portuguese disc's textures: the items' row ("Novo Jogo Carregar
+    // Opções", "(Modo Difícil)"), the Options screen and the memory card
+    // phrases, split the same way; the digits are number_set_10x14's, as above.
+    inline constexpr Recipe kRecipesPt[] = {
+        {U'!', 3, 178, 183, 233, 250, 245},
+        {U'(', 3, 1, 5, 45, 60, 55},
+        {U')', 0, 86, 90, 129, 151, 143},
+        {U'-', 3, 206, 211, 135, 150, 146},
+        {U'.', 3, 135, 139, 45, 60, 55},
+        {U'0', 2, 0, 10, 1, 14, 13},
+        {U'1', 2, 11, 17, 1, 14, 13},
+        {U'2', 2, 20, 30, 1, 14, 13},
+        {U'3', 2, 30, 40, 1, 14, 13},
+        {U'4', 2, 40, 50, 1, 14, 13},
+        {U'5', 2, 50, 60, 1, 14, 13},
+        {U'6', 2, 0, 10, 15, 28, 27},
+        {U'7', 2, 11, 19, 15, 28, 27},
+        {U'8', 2, 20, 30, 15, 28, 27},
+        {U'9', 2, 30, 39, 15, 28, 27},
+        {U':', 2, 51, 55, 15, 28, 27},
+        {U'?', 3, 145, 153, 60, 75, 70},
+        {U'A', 1, 126, 136, 105, 120, 115},
+        {U'B', 3, 246, 254, 233, 250, 245},
+        {U'C', 1, 78, 87, 90, 105, 100},
+        {U'D', 3, 93, 103, 0, 15, 10},
+        {U'E', 3, 13, 22, 0, 15, 10},
+        {U'F', 3, 119, 126, 233, 250, 245},
+        {U'H', 1, 187, 196, 45, 60, 55},
+        {U'I', 1, 91, 94, 30, 45, 40},
+        {U'J', 0, 41, 49, 106, 128, 120},
+        {U'K', 3, 238, 246, 233, 250, 245},
+        {U'L', 3, 167, 173, 168, 185, 180},
+        {U'M', 1, 59, 72, 105, 120, 115},
+        {U'N', 3, 1, 11, 152, 168, 164},
+        {U'O', 0, 170, 180, 106, 128, 120},
+        {U'P', 3, 5, 13, 45, 60, 55},
+        {U'R', 3, 85, 93, 0, 15, 10},
+        {U'S', 3, 228, 236, 15, 30, 25},
+        {U'T', 1, 61, 69, 0, 15, 10},
+        {U'V', 1, 0, 10, 45, 60, 55},
+        {U'Z', 1, 197, 205, 120, 135, 130},
+        {U'a', 1, 177, 185, 180, 195, 190},
+        {U'b', 1, 13, 22, 45, 60, 55},
+        {U'c', 3, 100, 108, 60, 75, 70},
+        {U'd', 3, 188, 197, 0, 15, 10},
+        {U'e', 0, 114, 122, 106, 128, 120},
+        {U'f', 0, 63, 68, 129, 151, 143},
+        {U'g', 3, 206, 214, 45, 60, 55},
+        {U'h', 1, 21, 30, 0, 15, 10},
+        {U'i', 1, 214, 218, 135, 150, 145},
+        {U'j', 3, 139, 143, 135, 150, 146},
+        {U'l', 1, 17, 21, 15, 30, 25},
+        {U'm', 1, 112, 125, 60, 75, 70},
+        {U'n', 1, 178, 187, 135, 150, 145},
+        {U'o', 1, 105, 114, 75, 90, 85},
+        {U'p', 3, 140, 148, 185, 201, 197},
+        {U'q', 3, 223, 232, 168, 185, 180},
+        {U'r', 3, 33, 39, 201, 217, 213},
+        {U's', 3, 205, 212, 0, 15, 10},
+        {U't', 3, 101, 107, 90, 105, 100},
+        {U'u', 1, 72, 81, 105, 120, 115},
+        {U'v', 0, 23, 30, 106, 128, 120},
+        {U'w', 3, 41, 52, 168, 185, 180},
+        {U'x', 1, 196, 203, 90, 105, 100},
+        {U'y', 3, 184, 193, 30, 45, 40},
+        {U'z', 1, 171, 177, 180, 195, 190},
+        {U'Á', 1, 204, 214, 195, 210, 205},
+        {U'á', 3, 198, 206, 135, 150, 146},
+        {U'â', 1, 210, 218, 30, 45, 40},
+        {U'ã', 1, 172, 180, 120, 135, 130},
+        {U'ç', 1, 34, 42, 45, 60, 55},
+        {U'é', 1, 217, 225, 15, 30, 25},
+        {U'ê', 3, 24, 32, 15, 30, 25},
+        {U'í', 0, 68, 71, 129, 151, 143},
+        {U'ó', 3, 164, 172, 90, 105, 100},
+        {U'õ', 1, 146, 155, 75, 90, 85},
+    };
+
+    enum class Language
     {
-        for (const Recipe &r : kRecipes)
-            if (r.c == c)
-                return &r;
+        English,
+        Portuguese
+    };
+    struct Font
+    {
+        Language language;
+        const Recipe *recipes;
+        size_t count;
+        uint32_t fingerprint; // of load_title_font2_us's items' row (see fingerprint())
+    };
+    inline constexpr Font kFonts[] = {
+        {Language::English, kRecipes, std::size(kRecipes), 0x0AD01023u},
+        {Language::Portuguese, kRecipesPt, std::size(kRecipesPt), 0xE546487Bu},
+    };
+    inline constexpr const Font &kEnglish = kFonts[0];
+
+    inline const Recipe *recipe(const Font &font, char32_t c)
+    {
+        for (size_t i = 0; i < font.count; ++i)
+            if (font.recipes[i].c == c)
+                return &font.recipes[i];
         return nullptr;
+    }
+    inline const Recipe *recipe(char c) { return recipe(kEnglish, static_cast<unsigned char>(c)); }
+    // The donors a font takes letters from.
+    inline bool uses(const Font &font, Donor d)
+    {
+        for (size_t i = 0; i < font.count; ++i)
+            if (font.recipes[i].donor == d)
+                return true;
+        return false;
+    }
+    // An accented letter as its plain one.
+    inline char32_t unaccented(char32_t c)
+    {
+        static constexpr std::u32string_view from = U"ÁÀÂÃÄáàâãäÉÈÊËéèêëÍÌÎÏíìîïÓÒÔÕÖóòôõöÚÙÛÜúùûüÇçÑñ";
+        static constexpr std::u32string_view to   = U"AAAAAaaaaaEEEEeeeeIIIIiiiiOOOOOoooooUUUUuuuuCcNn";
+        const size_t i = from.find(c);
+        return i == std::u32string_view::npos ? c : to[i];
+    }
+    // UTF-8 to code points (a stray byte stands for itself).
+    inline std::u32string decode(std::string_view text)
+    {
+        std::u32string out;
+        for (size_t i = 0; i < text.size();)
+        {
+            const auto b = static_cast<unsigned char>(text[i]);
+            const int n = b >= 0xF0u ? 3 : b >= 0xE0u ? 2 : b >= 0xC0u ? 1 : 0;
+            char32_t c = n ? b & (0x3Fu >> n) : b;
+            bool ok = i + static_cast<size_t>(n) < text.size() + (n ? 0 : 1);
+            for (int k = 1; ok && k <= n; ++k)
+            {
+                const auto t = static_cast<unsigned char>(text[i + static_cast<size_t>(k)]);
+                ok = (t & 0xC0u) == 0x80u;
+                c = (c << 6) | (t & 0x3Fu);
+            }
+            out.push_back(ok ? c : b);
+            i += ok ? static_cast<size_t>(n) + 1 : 1;
+        }
+        return out;
     }
     // Letters the game's small font does not have, as the nearest one it has.
     inline char substitute(char c)
@@ -152,7 +294,7 @@ namespace sotc_title_lettering
 
     // The ink of a line of text, kInkStart texels of margin on the left and 3
     // on the right (the halo's room).
-    inline Mask compose(std::string_view text, const Sampler &sample)
+    inline Mask compose(std::string_view text, const Sampler &sample, const Font &font = kEnglish)
     {
         struct Placed
         {
@@ -161,11 +303,15 @@ namespace sotc_title_lettering
         };
         std::vector<Placed> placed;
         int x = kInkStart;
-        for (char c : text)
+        for (char32_t c : decode(text))
         {
-            const Recipe *r = recipe(c);
+            const Recipe *r = recipe(font, c);
             if (!r)
-                r = recipe(substitute(c));
+                r = recipe(font, c = unaccented(c));
+            if (!r && c < 0x80u)
+                r = recipe(font, static_cast<unsigned char>(substitute(static_cast<char>(c))));
+            if (!r && c < 0x80u && std::isalpha(static_cast<int>(c)))
+                r = recipe(font, static_cast<char32_t>(std::isupper(static_cast<int>(c)) ? std::tolower(static_cast<int>(c)) : std::toupper(static_cast<int>(c))));
             if (!r)
             {
                 x += kWordSpace;
@@ -439,6 +585,27 @@ namespace sotc_title_lettering
         std::function<uint32_t(uint32_t, uint32_t, uint32_t)> addr4_;
         std::array<std::array<uint8_t, 4>, 16> palette_{};
     };
+
+    // Which recipes fit this load_title_font2_us: a hash (FNV-1a) of the
+    // colours of its items' row, which no lettering is written over. nullptr
+    // when it is neither the US nor the Portuguese disc's.
+    inline uint32_t fingerprint(const Texture4 &atlas)
+    {
+        uint32_t hash = 0x811C9DC5u;
+        for (uint32_t y = 106; y < 128; ++y)
+            for (uint32_t x = 0; x < 256; ++x)
+                for (uint8_t byte : atlas.palette()[atlas.get(x, y)])
+                    hash = (hash ^ byte) * 0x01000193u;
+        return hash;
+    }
+    inline const Font *fontFor(const Texture4 &atlas)
+    {
+        const uint32_t hash = fingerprint(atlas);
+        for (const Font &f : kFonts)
+            if (f.fingerprint == hash)
+                return &f;
+        return nullptr;
+    }
 
     // Writes a label into the atlas at r (cleared to the transparent colour first).
     inline void write(Texture4 &atlas, const Label &l, const Rect &r)
