@@ -86,6 +86,7 @@ namespace sotc_coop_title
         std::array<uint32_t, SlotCount> part{};
         std::array<std::array<uint8_t, kPartSize>, SlotCount> original{};
         bool ready = false, cleared = false;
+        bool portuguese = false; // the Portuguese disc's atlas (its words and letters)
         int multiplayerId = 2;
         coop_menu::Menu pages;
         coop_menu::Page lastPage = coop_menu::Page::Closed;
@@ -194,8 +195,16 @@ namespace sotc_coop_title
     {
         uint8_t *ram = s.ram;
         std::array<L::Texture4, L::DonorCount> donors;
-        for (int d = 0; d < L::DonorCount; ++d)
-            if (!openTexture(ram, static_cast<L::Donor>(d), donors[static_cast<size_t>(d)]))
+        if (!openTexture(ram, L::LoadTitle, donors[L::LoadTitle]))
+            return false;
+        const L::Font *font = L::fontFor(donors[L::LoadTitle]);
+        if (!font)
+        {
+            std::fprintf(stderr, "[coop-title] load_title_font2_us %08x is not a known disc's\n", L::fingerprint(donors[L::LoadTitle]));
+            return false;
+        }
+        for (int d = 1; d < L::DonorCount; ++d)
+            if (L::uses(*font, static_cast<L::Donor>(d)) && !openTexture(ram, static_cast<L::Donor>(d), donors[static_cast<size_t>(d)]))
                 return false;
         const L::Sampler sample = [&](L::Donor d, int x, int y)
         { return donors[d].ink(static_cast<uint32_t>(x), static_cast<uint32_t>(y)); };
@@ -204,7 +213,7 @@ namespace sotc_coop_title
         for (size_t i = 0; i < rows.size(); ++i)
             if (!rows[i].text.empty())
             {
-                labels[i] = L::halo(L::compose(rows[i].text, sample));
+                labels[i] = L::halo(L::compose(rows[i].text, sample, *font));
                 widths[i] = labels[i].width;
             }
         const std::vector<L::Rect> rects = L::pack(widths);
@@ -294,9 +303,9 @@ namespace sotc_coop_title
     {
         std::vector<Row> rows{{NewGame, ""}};
         if (s.cleared)
-            rows.push_back({NewGameHard, "New Game (Hard Mode)"});
+            rows.push_back({NewGameHard, s.portuguese ? "Novo Jogo (Modo Difícil)" : "New Game (Hard Mode)"});
         rows.push_back({LoadGame, ""});
-        rows.push_back({s.cleared ? HardLabel : NewGameHard, "Multiplayer", true, kCallback});
+        rows.push_back({s.cleared ? HardLabel : NewGameHard, s.portuguese ? "Multijogador" : "Multiplayer", true, kCallback});
         rows.push_back({Options, ""});
         s.multiplayerId = s.cleared ? 3 : 2;
         s.shown.clear();
@@ -431,13 +440,26 @@ namespace sotc_coop_title
         for (uint32_t p : s.part)
             if (!p)
                 return fail("a part is missing");
+        // The words follow the disc's own: its atlas tells English from Portuguese.
+        L::Texture4 atlas;
+        if (!openTexture(rdram, L::LoadTitle, atlas))
+            return fail("no load_title_font2_us");
+        const L::Font *font = L::fontFor(atlas);
+        if (!font)
+        {
+            std::fprintf(stderr, "[coop-title] load_title_font2_us %08x is not a known disc's\n", L::fingerprint(atlas));
+            return fail("unknown lettering: Multiplayer left out");
+        }
+        s.portuguese = font->language == L::Language::Portuguese;
         s.cleared = cleared != 0u || testCleared();
         s.pages = coop_menu::Menu{};
+        s.pages.setPortuguese(s.portuguese);
         s.lastPage = coop_menu::Page::Closed;
         s.ready = true;
         showTitle(s, -1);
         SET_GPR_U32(ctx, 2, 1u); // TITLE_LAYOUT2, whatever the save says
-        std::fprintf(stderr, "[coop-title] Multiplayer added to the title menu (%s)\n", s.cleared ? "finished game" : "new game");
+        std::fprintf(stderr, "[coop-title] Multiplayer added to the title menu (%s, %s)\n", s.cleared ? "finished game" : "new game",
+                     s.portuguese ? "Portuguese" : "English");
     }
 
     // Multiplayer, and every item of the pages, confirmed by the sprite menu.
