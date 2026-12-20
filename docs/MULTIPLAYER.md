@@ -39,6 +39,11 @@ anfitrião também pode escolher **Stop Hosting** no menu do título.
   na próxima carga de área (por exemplo, ao carregar um save ou entrar numa
   luta). Se ficar muito longe, ele volta para perto do primeiro.
 - Se a conexão cair, o segundo Wander fica parado até o convidado voltar.
+- Depois de carregar um save state (estado salvo do launcher), o segundo
+  Wander só volta quando o jogo carregar um save do cartão de memória.
+- Ainda não testado na prática: o golpe do segundo Wander tirando vida de um
+  colosso. A carga da espada já é separada por Wander; se a vida do colosso
+  não cair, mande o log `[coop-wander]` do anfitrião.
 - O convidado vê a imagem em 640 pixels de largura a 30 quadros por segundo,
   com um atraso pequeno numa rede local.
 
