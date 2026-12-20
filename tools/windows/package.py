@@ -129,6 +129,13 @@ def reuse_compiler(root, archive, expected_hash, expected_build_id, *, recipe_re
     print(f"Reused compiler build_id {expected_build_id} from {archive.name}", flush=True)
 
 
+def object_path(entry):
+    if "output" in entry:
+        return entry["output"].replace("\\", "/")
+    arguments = command_arguments(entry)
+    return arguments[arguments.index("-o") + 1].replace("\\", "/") if "-o" in arguments else ""
+
+
 def command_arguments(entry):
     if "arguments" in entry:
         return entry["arguments"]
@@ -192,7 +199,11 @@ def refresh_runtime(root, build, prefix):
             if (vulkan_headers / name).is_dir():
                 shutil.copytree(vulkan_headers / name, host_headers / name)
         for source, archive in RUNTIME_REFRESH.items():
-            matches = [item for item in commands if Path(item["file"]).resolve() == ROOT / source]
+            # Windows-only test executables compile some of these sources too.
+            # Keep the command whose object belongs to the archive's target.
+            target = f"CMakeFiles/{Path(archive).stem.removeprefix('lib')}.dir/"
+            matches = [item for item in commands if Path(item["file"]).resolve() == ROOT / source
+                       and target in object_path(item)]
             if len(matches) != 1 or archive not in manifest["link_inputs"]:
                 raise ValueError(f"Missing compatible build command or archive for {source}")
             entry = matches[0]
