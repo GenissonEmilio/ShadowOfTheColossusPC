@@ -18,11 +18,9 @@
 // or a colossus knocks it down without starting the game over. The first
 // Wander dies as in the original game.
 //
-// Known limit (Linux tests, December 2026): the second Wander walks, jumps
-// and keeps its own life, and its sword is drawn, but its body is not. It is
-// in the layout display group (0x01465828) with display data of its own, yet
-// DispDispObjGroupModel never sends it to DispLayoutObjModel, and drawing it
-// there by hand showed nothing either. Not a public feature until it shows.
+// The Wander's body is an alias layout object of the stage, posed with the
+// first Wander's bone palette; the guest Wander draws it again with its own
+// (modelDisp below).
 //
 // SOTC_COOP_WANDER=0 turns it off; =1 adds it even without a guest (tests).
 #include "ps2_runtime.h"
@@ -59,6 +57,7 @@ namespace sotc_coop_wander
     constexpr uint32_t kPlayerGroup = 0x01465900u;
     constexpr uint32_t kControlled = 0x01465EA4u; // SetSeamlessStageControlObject
     constexpr uint32_t kAttract = 0x01465E38u;
+    constexpr uint32_t kModelDisp = 0x01097118u;   // modelDisp (a0 instance, a1 matrix)
     constexpr uint32_t kTitleActive = 0x01466DB4u; // set while titlemenu runs (opening, backdrop, menu)
     constexpr uint32_t kBoss = 0x01465AD0u;
     constexpr uint32_t kCurrentThread = 0x001E1550u;
@@ -69,7 +68,7 @@ namespace sotc_coop_wander
 
     struct Hooks
     {
-        Fn load, wake, ai, play, firstObject, requestDelete, addHp, setHp;
+        Fn load, wake, ai, play, firstObject, requestDelete, addHp, setHp, modelDisp;
     };
     inline Hooks &hooks()
     {
@@ -478,6 +477,35 @@ namespace sotc_coop_wander
             SET_GPR_U32(c, 2, a.guest);
     }
 
+    // modelDisp (a0 instance, a1 matrix). The Wander's body is not in its own
+    // model: the stage loads alias layout objects whose model instances pose
+    // with the Wander's bone palette (instance +0xC, the chain that uploads
+    // it). The guest Wander has no such aliases, so each one is drawn once
+    // more with the guest's palette chain in place of the host's.
+    inline void modelDisp(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        Hooks &h = hooks();
+        const Actors &a = actors();
+        const uint32_t instance = GPR_U32(c, 4);
+        if (!a.guest || !a.host || !instance)
+            return h.modelDisp(ram, c, rt);
+        const uint32_t hostModel = get(ram, a.host + 0x1D4u), guestModel = get(ram, a.guest + 0x1D4u);
+        const uint32_t hostChain = hostModel ? get(ram, hostModel + 0xCu) : 0u;
+        const uint32_t guestChain = guestModel ? get(ram, guestModel + 0xCu) : 0u;
+        if (!hostChain || !guestChain || instance == hostModel || get(ram, instance + 0xCu) != hostChain)
+            return h.modelDisp(ram, c, rt);
+        const R5900Context entry = *c;
+        h.modelDisp(ram, c, rt);
+        if (c->pc != GPR_U32(&entry, 31))
+            return; // came back early (to resume later): no second drawing
+        const R5900Context after = *c;
+        *c = entry;
+        put(ram, instance + 0xCu, guestChain);
+        h.modelDisp(ram, c, rt);
+        put(ram, instance + 0xCu, hostChain);
+        *c = after;
+    }
+
     // The guest Wander leaves with the host's (stage unload, game over).
     inline void requestDelete(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
     {
@@ -525,7 +553,7 @@ namespace sotc_coop_wander
         if (mode() == 0)
             return;
         const uint32_t needed[] = {kLoadObj, kWake, kAiControl, kPlayControl, kFirstObject,
-                                   kRequestDelete, kAddPlayerHp, kSetPlayerHp};
+                                   kRequestDelete, kAddPlayerHp, kSetPlayerHp, kModelDisp};
         for (uint32_t address : needed)
             if (!runtime.hasFunction(address))
                 return;
@@ -548,6 +576,8 @@ namespace sotc_coop_wander
         runtime.registerFunction(kRequestDelete, requestDelete);
         runtime.registerFunction(kAddPlayerHp, addHp);
         runtime.registerFunction(kSetPlayerHp, setHp);
+        h.modelDisp = runtime.lookupFunction(kModelDisp);
+        runtime.registerFunction(kModelDisp, modelDisp);
     }
 #else
     inline void install(PS2Runtime &) {}
