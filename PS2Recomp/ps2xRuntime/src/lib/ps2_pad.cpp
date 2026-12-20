@@ -17,6 +17,10 @@
 #endif
 #include "runtime/ps2_stats.h"
 #include "ps2_host_backend.h"
+#if !defined(PLATFORM_VITA)
+#include "runtime/coop.h"
+#define PS2X_HAVE_COOP 1
+#endif
 #include <cstring>
 #include <atomic>
 #include <cctype>
@@ -373,11 +377,71 @@ namespace
 
 void PSPadBackend::setScriptMemory(const uint8_t *rdram) { g_scriptRam = rdram; }
 
-bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t size)
+namespace
+{
+    void neutralPad(uint8_t *data)
+    {
+        std::memset(data, 0, 32);
+        data[0] = 0x01;
+        data[1] = kPadAnalogMarker;
+        data[2] = 0xFF;
+        data[3] = 0xFF;
+        data[4] = data[5] = data[6] = data[7] = kPadStickCenter;
+    }
+    bool readLocalPad(uint8_t *data);
+}
+
+bool PSPadBackend::readState(int port, int /*slot*/, uint8_t *data, size_t size)
 {
     if (!data || size < 32)
         return false;
+#ifdef PS2X_HAVE_COOP
+    if (coop::role() == coop::Role::Guest && coop::connected())
+    {
+        neutralPad(data); // this controller plays on the host's game
+        return true;
+    }
+    if (port == 1 && coop::role() == coop::Role::Host)
+    {
+        // The second pad is the guest's controller (released when nobody joined).
+        neutralPad(data);
+        const coop::Pad remote = coop::remotePad();
+        data[2] = static_cast<uint8_t>(remote.buttons & 0xFFu);
+        data[3] = static_cast<uint8_t>(remote.buttons >> 8);
+        data[4] = remote.rx;
+        data[5] = remote.ry;
+        data[6] = remote.lx;
+        data[7] = remote.ly;
+        return true;
+    }
+#else
+    (void)port;
+#endif
+    return readLocalPad(data);
+}
 
+void PSPadBackend::forwardCoopPad()
+{
+#ifdef PS2X_HAVE_COOP
+    if (coop::role() != coop::Role::Guest || !coop::connected())
+        return;
+    uint8_t data[32];
+    if (!readLocalPad(data))
+        neutralPad(data);
+    coop::Pad pad;
+    pad.buttons = static_cast<uint16_t>(data[2] | (data[3] << 8));
+    pad.rx = data[4];
+    pad.ry = data[5];
+    pad.lx = data[6];
+    pad.ly = data[7];
+    coop::sendPad(pad);
+#endif
+}
+
+namespace
+{
+bool readLocalPad(uint8_t *data)
+{
     std::memset(data, 0, 32);
     data[0] = 0x01;
     data[1] = kPadAnalogMarker;
@@ -753,4 +817,5 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
     data[2] = static_cast<uint8_t>(btns & 0xFF);
     data[3] = static_cast<uint8_t>(btns >> 8);
     return true;
+}
 }

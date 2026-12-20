@@ -6,6 +6,9 @@
 #include "runtime/ps2_pad.h"
 #include "runtime/state_manager.h"
 #ifdef PS2X_DESKTOP_VIDEO
+#include "runtime/coop.h"
+#endif
+#ifdef PS2X_DESKTOP_VIDEO
 #include "runtime/native_renderer.h"
 #endif
 
@@ -33,6 +36,7 @@ namespace
     bool g_help = false;
     bool g_quit = false;
     bool g_quitArmed = false; // "Quit game" needs a second Cross
+    bool g_leaveArmed = false; // so does leaving a multiplayer session
     std::atomic<bool> g_holdBlock{false}; // a button pressed in the menu is still held
     int g_tab = 0, g_item = 0;
     Rectangle g_tabRects[8]{};
@@ -112,6 +116,13 @@ namespace
             {"Confirm", "Confirmar"},
             {"Quit game?", "Sair do jogo?"},
             {"Quit game", "Sair do jogo"},
+            {"Multiplayer", "Multijogador"},
+            {"The LAN session. Host or join from Multiplayer in the game's title menu; confirm twice here to leave.",
+             "A sessão na rede local. Hospede ou entre pelo Multiplayer no menu do título do jogo; confirme duas vezes aqui para sair."},
+            {"Confirm again to leave", "Confirme de novo para sair"},
+            {"Hosting", "Hospedando"},
+            {"Joined", "Conectado a"},
+            {"Connecting", "Conectando"},
             {"Arrows", "Setas"},
             {"Overwrite this state?", "Substituir este estado?"},
             {"Load this state?", "Carregar este estado?"},
@@ -220,6 +231,7 @@ namespace
         kQuit,
 #ifdef PS2X_DESKTOP_VIDEO
         kCampaignLanguage,
+        kMultiplayer,
 #endif
     };
 
@@ -265,6 +277,10 @@ namespace
         {kVolume, "Volume", "Volume of the game's sound and music."},
     };
     const Item kSystemItems[] = {
+#ifdef PS2X_DESKTOP_VIDEO
+        {kMultiplayer, "Multiplayer",
+         "The LAN session. Host or join from Multiplayer in the game's title menu; confirm twice here to leave."},
+#endif
         {kLanguage, "Language", "Language of this menu. Automatic follows the system language."},
         {kQuit, "Return to launcher", "Closes the game. Unsaved progress is lost."},
 #ifdef PS2X_DESKTOP_VIDEO
@@ -282,7 +298,11 @@ namespace
         {"Renderer", nullptr, -1},
         {"Debug", nullptr, -1},
         {"Sound", kSoundItems, 1},
+#ifdef PS2X_DESKTOP_VIDEO
+        {"System", kSystemItems, 3}, // Multiplayer, Language, Return to launcher
+#else
         {"System", kSystemItems, 2},
+#endif
         {"States", nullptr, -1},
         {"About", nullptr, 0},
     };
@@ -498,6 +518,25 @@ namespace
         case kCampaignLanguage: return T(kCampaignLanguages[g_campaignPreference]);
 #endif
         case kQuit: return g_quitArmed ? T("Confirm again to return") : "";
+#ifdef PS2X_DESKTOP_VIDEO
+        case kMultiplayer:
+        {
+            if (g_leaveArmed)
+                return T("Confirm again to leave");
+            const std::string peer = coop::peerName();
+            switch (coop::role())
+            {
+            case coop::Role::Off: return T("Off");
+            case coop::Role::Host:
+                if (coop::connected())
+                    return T("Hosting") + std::string(": ") + peer;
+                return T("Hosting") + std::string(" ") + coop::localAddress();
+            case coop::Role::Guest:
+                return coop::connected() ? T("Joined") + std::string(": ") + peer : T("Connecting");
+            }
+            return "";
+        }
+#endif
         }
         return "";
     }
@@ -578,6 +617,20 @@ namespace
                 g_quitArmed = true;
             }
             return;
+#ifdef PS2X_DESKTOP_VIDEO
+        case kMultiplayer:
+            if (dir > 0 && coop::role() != coop::Role::Off)
+            {
+                if (g_leaveArmed)
+                {
+                    coop::leave();
+                    g_leaveArmed = false;
+                }
+                else
+                    g_leaveArmed = true;
+            }
+            return;
+#endif
         }
         save();
     }
@@ -704,7 +757,7 @@ namespace
         g_holdBlock = true; // until the closing button is released
         g_open = false;
         g_help = false;
-        g_quitArmed = false;
+        g_quitArmed = g_leaveArmed = false;
         g_stateConfirm = false;
         g_lastSelect = -1.0;
 #if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
@@ -1158,13 +1211,13 @@ void update()
         const Vector2 pointer = GetMousePosition();
         for (int i = 0; i < kTabCount; ++i) {
             if (CheckCollisionPointRec(pointer, g_tabRects[i])) {
-                g_tab = i; g_item = 0; g_quitArmed = false;
+                g_tab = i; g_item = 0; g_quitArmed = g_leaveArmed = false;
                 return;
             }
         }
         for (const auto &row : g_rowRects) {
             if (CheckCollisionPointRec(pointer, row.first)) {
-                if (g_item != row.second) g_quitArmed = false;
+                if (g_item != row.second) g_quitArmed = g_leaveArmed = false;
                 g_item = row.second;
                 mouseActivate = true;
                 break;
@@ -1177,7 +1230,7 @@ void update()
     {
         g_tab = (g_tab + (pressed(kR1) ? 1 : kTabCount - 1)) % kTabCount;
         g_item = 0;
-        g_quitArmed = false;
+        g_quitArmed = g_leaveArmed = false;
         return;
     }
     const int count = itemCount(g_tab);
@@ -1201,7 +1254,7 @@ void update()
     if (pressed(kUp) || pressed(kDown))
     {
         g_item = (g_item + (pressed(kDown) ? 1 : count - 1)) % count;
-        g_quitArmed = false;
+        g_quitArmed = g_leaveArmed = false;
     }
     if (isTuningTab(g_tab))
     {
@@ -1231,7 +1284,11 @@ void update()
     const ItemId id = tab.items[g_item].id;
     if (mouseActivate || pressed(kCross) || pressed(kRight))
         change(id, +1);
-    else if (pressed(kLeft) && id != kQuit)
+    else if (pressed(kLeft) && id != kQuit
+#ifdef PS2X_DESKTOP_VIDEO
+             && id != kMultiplayer
+#endif
+    )
         change(id, -1);
     if (pressed(kTriangle))
         g_help = true;
