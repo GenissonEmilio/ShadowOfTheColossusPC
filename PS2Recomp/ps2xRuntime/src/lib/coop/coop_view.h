@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <vector>
 
 namespace coop_view
@@ -77,6 +78,7 @@ namespace coop_view
         std::vector<uint8_t> rgba;
         uint64_t serial = 0;
         bool hasPicture = false;
+        uint32_t dumped = 0; // pictures seen (SOTC_COOP_VIEW_DUMP)
     };
     inline GuestView &guestView()
     {
@@ -113,6 +115,15 @@ namespace coop_view
             else
                 UpdateTexture(v.texture, v.rgba.data());
             v.hasPicture = v.texture.id != 0;
+            // Development: SOTC_COOP_VIEW_DUMP=<folder> keeps every 60th
+            // picture the host sent, as the guest received it (tests run in a
+            // hidden window, where the presented picture cannot be seen).
+            static const char *dump = std::getenv("SOTC_COOP_VIEW_DUMP");
+            if (dump && *dump && ++v.dumped % 60u == 1u)
+            {
+                Image image{v.rgba.data(), w, h, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
+                ExportImage(image, TextFormat("%s/guest_%05u.png", dump, v.dumped / 60u));
+            }
         }
         if (!v.hasPicture)
             return true; // black until the first picture arrives

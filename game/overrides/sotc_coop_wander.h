@@ -3,16 +3,26 @@
 // guest's controller (pad port 2, see runtime/coop.h).
 //
 // The second Wander comes from the game's own constructor. When the stage
-// loader builds the first Wander, loadObj runs once more with the same recipe
-// (PR #101's experiment). Life, grip and oxygen are globals of "the player",
-// so they are swapped around the second Wander's sub-thread slice, where its
-// script, damage handler and HUD-free logic run. Its control goes through
+// loader builds the first Wander, its recipe (loadObj's arguments and
+// parameter block) is kept; once that Wander has control outside the title,
+// loadObj runs once more with it, two units to the side. (Building it inside
+// the loader, as PR #101's experiment did, stalled some save loads, and a save
+// loaded over the title's Wander does not run the loader at all.) Life, grip
+// and oxygen are globals of "the player", so they are swapped around the
+// second Wander's sub-thread slice and its control, where its script, damage
+// handler and HUD-free logic run. Its control goes through
 // CharaCtrlPlayableControl with the guest's pad in place of the first pad,
 // and it uses the host's camera (one shared picture).
 //
 // The second Wander cannot die: its life stops at a small floor, so a fall
 // or a colossus knocks it down without starting the game over. The first
 // Wander dies as in the original game.
+//
+// Known limit (Linux tests, December 2026): the second Wander walks, jumps
+// and keeps its own life, and its sword is drawn, but its body is not. It is
+// in the layout display group (0x01465828) with display data of its own, yet
+// DispDispObjGroupModel never sends it to DispLayoutObjModel, and drawing it
+// there by hand showed nothing either. Not a public feature until it shows.
 //
 // SOTC_COOP_WANDER=0 turns it off; =1 adds it even without a guest (tests).
 #include "ps2_runtime.h"
@@ -22,6 +32,7 @@
 #include "runtime/coop.h"
 #endif
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -48,6 +59,7 @@ namespace sotc_coop_wander
     constexpr uint32_t kPlayerGroup = 0x01465900u;
     constexpr uint32_t kControlled = 0x01465EA4u; // SetSeamlessStageControlObject
     constexpr uint32_t kAttract = 0x01465E38u;
+    constexpr uint32_t kTitleActive = 0x01466DB4u; // set while titlemenu runs (opening, backdrop, menu)
     constexpr uint32_t kBoss = 0x01465AD0u;
     constexpr uint32_t kCurrentThread = 0x001E1550u;
     constexpr uint32_t kGameFWork = 0x01465B70u; // entries 11 and 12: maximum life and grip
@@ -75,8 +87,44 @@ namespace sotc_coop_wander
         std::array<uint8_t, 4> sticks{0x80, 0x80, 0x80, 0x80};
         bool inSlice = false;
         bool placed = false;
+        bool tried = false; // one build per first Wander
+        uint32_t ready = 0; // its slices in control so far
         uint32_t slices = 0;
     };
+    // How the stage loader built the first Wander.
+    struct Recipe
+    {
+        uint32_t wander = 0;          // the Wander it built
+        std::array<uint32_t, 6> args{}; // a0-a3, t0, t1
+        uint32_t offset = 0;          // the three vectors' offset in the block
+        std::array<uint8_t, 0xC0> block{};
+    };
+    // The last few, by Wander: a save can be loaded over a Wander built
+    // before the latest one (the title's opening builds another).
+    inline std::array<Recipe, 4> &recipes()
+    {
+        static std::array<Recipe, 4> r;
+        return r;
+    }
+    inline const Recipe *recipeOf(uint32_t wander)
+    {
+        for (const Recipe &r : recipes())
+            if (wander && r.wander == wander)
+                return &r;
+        return nullptr;
+    }
+    inline void keep(const Recipe &taken)
+    {
+        auto &all = recipes();
+        for (Recipe &r : all)
+            if (r.wander == taken.wander)
+            {
+                r = taken;
+                return;
+            }
+        std::move_backward(all.begin(), all.end() - 1, all.end());
+        all[0] = taken;
+    }
     inline Actors &actors()
     {
         static Actors a;
@@ -173,6 +221,41 @@ namespace sotc_coop_wander
         ~GuestPad() { std::memcpy(ram + kPad, saved.data(), saved.size()); }
     };
 
+    // The guest Wander's life, grip and oxygen in the player's globals while it
+    // runs (its slice and its control); the host's are put back after.
+    struct GuestStats
+    {
+        uint8_t *ram;
+        Actors &a;
+        std::array<uint32_t, 3> host{};
+        bool active;
+        GuestStats(uint8_t *r, Actors &actors) : ram(r), a(actors), active(!actors.inSlice)
+        {
+            if (!active)
+                return;
+            if (!a.statsReady)
+                seedStats(ram, a);
+            for (size_t i = 0; i < kStats.size(); ++i)
+            {
+                host[i] = get(ram, kStats[i]);
+                put(ram, kStats[i], a.stats[i]);
+            }
+            a.inSlice = true;
+        }
+        ~GuestStats()
+        {
+            if (!active)
+                return;
+            a.inSlice = false;
+            for (size_t i = 0; i < kStats.size(); ++i)
+            {
+                a.stats[i] = get(ram, kStats[i]);
+                put(ram, kStats[i], host[i]);
+            }
+        }
+        static void seedStats(const uint8_t *ram, Actors &a);
+    };
+
     inline void report(const uint8_t *ram, const char *event)
     {
         const Actors &a = actors();
@@ -188,8 +271,7 @@ namespace sotc_coop_wander
                      get(ram, kControlled), get<int32_t>(ram, kBoss), a.held);
     }
 
-    // loadObj: after the stage loader built the first Wander, build a second
-    // one from the same recipe before the caller releases its vectors.
+    // loadObj: keep the recipe of the first Wander of the player group.
     inline void stageLoad(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
     {
         Hooks &h = hooks();
@@ -206,40 +288,79 @@ namespace sotc_coop_wander
             get(ram, params + 8u) != params + offset + 0x10u || get(ram, params + 12u) != params + offset + 0x20u)
             return h.load(ram, c, rt);
 
-        const R5900Context entry = *c;
-        const uint32_t size = offset + 0x30u;
-        std::array<uint8_t, 0xC0> recipe;
-        std::memcpy(recipe.data(), ram + params, size);
+        Recipe taken;
+        taken.offset = offset;
+        std::memcpy(taken.block.data(), ram + params, offset + 0x30u);
+        const int regs[] = {4, 5, 6, 7, 8, 9};
+        for (size_t k = 0; k < taken.args.size(); ++k)
+            taken.args[k] = GPR_U32(c, regs[k]);
         h.load(ram, c, rt);
         const uint32_t p = GPR_U32(c, 2);
-        if (c->pc != ra || !isWander(ram, p))
+        // The innermost call built it; the outer ones hand back the node's copy.
+        if (c->pc != ra || !isWander(ram, p) || member(ram) != p || actors().guest == p || (recipeOf(p) && !inner))
             return;
-        Actors &a = actors();
-        if (a.host == p && guestWander(ram))
-            return;
-        if (member(ram) != p)
-            return; // not the first Wander of the player group
-        a = {};
-        a.host = p;
-        // Attract demo, and the title tableau without a streaming anchor or an
-        // encounter, which discards its Wander before the opening.
-        if (!wanted() || get(ram, kAttract) || (!get(ram, kControlled) && get(ram, kBoss) == 0xFFFFFFFFu))
-            return;
+        taken.wander = p;
+        keep(taken);
+    }
 
-        const R5900Context result = *c;
-        std::array<uint8_t, 0xC0> after;
-        std::memcpy(after.data(), ram + params, size);
-        std::memcpy(ram + params, recipe.data(), size);
-        put(ram, params + offset, get<float>(ram, params + offset) + 2.0f); // two units to the side
-        *c = entry;
-        h.load(ram, c, rt);
-        const uint32_t other = GPR_U32(c, 2);
-        const bool returned = c->pc == ra && GPR_U32(c, 29) == GPR_U32(&entry, 29);
-        std::memcpy(ram + params, after.data(), size);
-        *c = result;
-        if (!returned || !other || other == p || !member(ram, other))
+    // Build the guest Wander from the first one's recipe, beside it.
+    inline void build(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        Actors &a = actors();
+        const uint32_t p = member(ram);
+        const Recipe *found = recipeOf(p);
+        if (a.host != p)
+            a = {}; // a new first Wander (save loaded, retry)
+        a.host = p;
+        // Only once the first Wander has had control for a second: a save
+        // loading over it still moves it into place, and a second Wander made
+        // before that stalls the load.
+        if (a.tried || !found || !wanted() || get(ram, kAttract) || get(ram, kTitleActive) ||
+            get(ram, kControlled) != p || get(ram, p + 0x9DCu) != 1u)
         {
-            std::fprintf(stderr, "[coop-wander] no second Wander (actor %08x, returned %d)\n", other, int(returned));
+            a.ready = 0;
+            return;
+        }
+        if (++a.ready < 60u)
+            return;
+        const Recipe &r = *found;
+        a.tried = true;
+        const uint32_t sp = GPR_U32(c, 29) & ~15u;
+        const uint32_t frame = sp - 0x400u; // well below the caller's frame
+        if (!valid(frame - 0x1000u, 0x1400u))
+            return;
+        const uint32_t size = r.offset + 0x30u;
+        std::memcpy(ram + frame, r.block.data(), size);
+        put(ram, frame + 4u, frame + r.offset);
+        put(ram, frame + 8u, frame + r.offset + 0x10u);
+        put(ram, frame + 12u, frame + r.offset + 0x20u);
+        // Two units to the side of the first Wander, where it is now.
+        put(ram, frame + r.offset, get<float>(ram, p + 0xA0u) + 2.0f);
+        put(ram, frame + r.offset + 4u, get<float>(ram, p + 0xA4u) + 0.35f);
+        put(ram, frame + r.offset + 8u, get<float>(ram, p + 0xA8u));
+        R5900Context local = *c;
+        const int regs[] = {4, 5, 6, 7, 8, 9};
+        for (size_t k = 0; k < r.args.size(); ++k)
+            SET_GPR_U32(&local, regs[k], r.args[k]);
+        SET_GPR_U32(&local, 5, frame);
+        SET_GPR_U32(&local, 29, frame - 0x10u);
+        constexpr uint32_t kBack = 0x01354CE0u; // as the loader's own recursive call
+        SET_GPR_U32(&local, 31, kBack);
+        local.pc = kLoadObj;
+        // The node keeps the object it built (+8): without clearing it for the
+        // call, loadObj hands back the first Wander.
+        const uint32_t node = r.args[0];
+        const bool cached = valid(node, 12u) && get(ram, node + 8u) == p;
+        if (cached)
+            put(ram, node + 8u, 0u);
+        hooks().load(ram, &local, rt);
+        if (cached)
+            put(ram, node + 8u, p);
+        const uint32_t other = GPR_U32(&local, 2);
+        if (local.pc != kBack || !other || other == p || !member(ram, other) || member(ram) != p)
+        {
+            std::fprintf(stderr, "[coop-wander] no second Wander (actor %08x, returned %d, first %08x)\n", other,
+                         int(local.pc == kBack), member(ram));
             return;
         }
         a.guest = other;
@@ -247,7 +368,7 @@ namespace sotc_coop_wander
     }
 
     // Seed the guest Wander's life and grip at the saved maxima.
-    inline void seedStats(const uint8_t *ram, Actors &a)
+    inline void GuestStats::seedStats(const uint8_t *ram, Actors &a)
     {
         for (size_t i = 0; i < kStats.size(); ++i)
             a.stats[i] = get(ram, kStats[i]);
@@ -305,27 +426,15 @@ namespace sotc_coop_wander
     {
         Hooks &h = hooks();
         Actors &a = actors();
+        if (!a.guest && !a.inSlice && GPR_U32(c, 4) == member(ram))
+            build(ram, c, rt);
         if (!a.guest || GPR_U32(c, 4) != a.guest || a.inSlice || !guestWander(ram))
             return h.wake(ram, c, rt);
         regroup(ram, c, rt);
-        if (!a.statsReady)
-            seedStats(ram, a);
-        std::array<uint32_t, 3> host;
-        for (size_t i = 0; i < kStats.size(); ++i)
         {
-            host[i] = get(ram, kStats[i]);
-            put(ram, kStats[i], a.stats[i]);
-        }
-        {
+            GuestStats stats(ram, a);
             GuestPad pad(ram, a);
-            a.inSlice = true;
             h.wake(ram, c, rt);
-            a.inSlice = false;
-        }
-        for (size_t i = 0; i < kStats.size(); ++i)
-        {
-            a.stats[i] = get(ram, kStats[i]);
-            put(ram, kStats[i], host[i]);
         }
         if (++a.slices == 1 || a.slices % 600 == 0)
             report(ram, "slice");
@@ -350,6 +459,7 @@ namespace sotc_coop_wander
             put(ram, a.guest + 0x9DCu, 1u);
         }
         readGuestPad(a);
+        GuestStats stats(ram, a);
         GuestPad pad(ram, a);
         h.play(ram, c, rt);
     }
