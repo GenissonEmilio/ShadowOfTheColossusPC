@@ -77,6 +77,7 @@ public final class TouchControlsView extends View {
     private boolean gameplayControlsEnabled;
     private boolean hideWithController;
     private boolean physicalControllerConnected;
+    private boolean showMenuButton;
     private boolean editing;
     private boolean cameraIdlePosted;
     private boolean touchSequence;
@@ -114,6 +115,7 @@ public final class TouchControlsView extends View {
         invertCameraY = preferences.getBoolean("invert-camera-y", false);
         gameplayControlsEnabled = preferences.getBoolean("gameplay-controls-enabled", true);
         hideWithController = preferences.getBoolean("hide-with-controller", true);
+        showMenuButton = preferences.getBoolean("show-menu-button", true);
         input.configureCamera(cameraSensitivity, invertCameraX, invertCameraY);
         for (Control control : controls) restoreControlPosition(control);
         restoreControlPosition(menu);
@@ -223,6 +225,19 @@ public final class TouchControlsView extends View {
         updateGameplayControlsVisibility(wasVisible);
     }
 
+    boolean showsMenuButton() {
+        return showMenuButton;
+    }
+
+    // A hidden Menu keeps its touch area and accessibility action, so tapping
+    // the same spot (or a controller's Home/Guide button) still opens it.
+    void setShowMenuButton(boolean enabled) {
+        if (showMenuButton == enabled) return;
+        showMenuButton = enabled;
+        preferences.edit().putBoolean("show-menu-button", enabled).apply();
+        invalidate();
+    }
+
     void setPhysicalControllerConnected(boolean connected) {
         if (physicalControllerConnected == connected) return;
         boolean wasVisible = gameplayControlsVisible();
@@ -301,6 +316,7 @@ public final class TouchControlsView extends View {
         invertCameraY = false;
         gameplayControlsEnabled = true;
         hideWithController = true;
+        showMenuButton = true;
         applyCameraSettings();
         clearSavedLayout(preferences.edit().clear());
     }
@@ -687,7 +703,7 @@ public final class TouchControlsView extends View {
                 }
             }
         }
-        drawButton(canvas, menu, menuPointer != -1 || editing);
+        if (editing || showMenuButton) drawButton(canvas, menu, menuPointer != -1 || editing);
         canvas.restore();
     }
 
