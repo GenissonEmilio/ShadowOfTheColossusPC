@@ -104,11 +104,17 @@ namespace sotc_native
     constexpr uint32_t kPalBloomBegin = 0x010996F8u, kPalBloomEnd = 0x0109AF60u;
     constexpr uint32_t kPalBloomParams = 0x01195AF4u, kUsaBloomParams = 0x0118C094u;
 
-    struct PalViewport
+    // USA (iosGsSetMode at 0x1c15f8): the same display / draw pairs. Progressive
+    // scan shows a 640 x 448 display and draws into 512 x 416; interlaced
+    // uses 512 x 448 for both.
+    constexpr uint32_t kUsaDisplayWidth = 0x00213810u;
+    constexpr uint32_t kUsaDrawWidth = 0x00213818u;
+
+    struct Viewport
     {
         uint32_t width = 512u, height = 448u;
         uint32_t drawWidth = 512u, drawHeight = 448u;
-    } g_palViewport;
+    } g_viewport;
 
     bool palComparisonSpan(uint32_t addr, uint32_t bytes)
     {
@@ -223,17 +229,27 @@ namespace sotc_native
         g_sceneryTrace = {};
     }
 
+    uint32_t viewportDimension(uint32_t address, uint32_t fallback)
+    {
+        const uint32_t value = word(address);
+        return value >= 64u && value <= 2048u ? value : fallback;
+    }
+
+    void sampleUsaViewport()
+    {
+        // drawDemoBar, fadeScreen and drawFrontFog cover the draw size; the
+        // display copy stretches it over the whole picture.
+        g_viewport = {viewportDimension(kUsaDisplayWidth, 512u), viewportDimension(kUsaDisplayWidth + 4u, 448u),
+                      viewportDimension(kUsaDrawWidth, 512u), viewportDimension(kUsaDrawWidth + 4u, 448u)};
+    }
+
     void samplePalViewport(const PS2Runtime &runtime)
     {
         // The SDK exposes separate draw and display buffers. A display copy
         // can stretch the drawing, so the GS coordinates remain in draw pixels.
         const bool pal50Hz = runtime.eeScheduler().palVideoMode();
-        const auto dimension = [](uint32_t address, uint32_t fallback) {
-            const uint32_t value = word(address);
-            return value >= 64u && value <= 2048u ? value : fallback;
-        };
-        g_palViewport = {dimension(kPalDisplayWidth, 512u), dimension(kPalDisplayWidth + 4u, pal50Hz ? 512u : 448u),
-                         dimension(kPalDrawWidth, 512u), dimension(kPalDrawWidth + 4u, pal50Hz ? 416u : 448u)};
+        g_viewport = {viewportDimension(kPalDisplayWidth, 512u), viewportDimension(kPalDisplayWidth + 4u, pal50Hz ? 512u : 448u),
+                      viewportDimension(kPalDrawWidth, 512u), viewportDimension(kPalDrawWidth + 4u, pal50Hz ? 416u : 448u)};
     }
 
     // A vertex as the batch gives it: model space, or bind pose with up to
@@ -2373,8 +2389,8 @@ namespace sotc_native
                     if (g_palNativePreview)
                     {
                         const float scale = std::clamp(native_renderer::tuning().renderScale, 0.5f, 4.0f);
-                        const auto width = static_cast<uint32_t>(g_palViewport.width * scale + 0.5f);
-                        const auto height = static_cast<uint32_t>(g_palViewport.height * scale + 0.5f);
+                        const auto width = static_cast<uint32_t>(g_viewport.width * scale + 0.5f);
+                        const auto height = static_cast<uint32_t>(g_viewport.height * scale + 0.5f);
                         native_renderer::setFog(g_fog);
                         native_renderer::setBloom(g_palBloom);
                         if (g_palSolarFlare.enabled || g_palSolarFlare.resetHistory || g_palSolarFlare.fadeHistory)
@@ -2417,6 +2433,7 @@ namespace sotc_native
             frameLog();
             native_renderer::beginFrame();
             g_frame = frame;
+            sampleUsaViewport();
             sampleButtonPrompts();
             gcovDump(frame);
             g_frameDraws = 0;
@@ -2724,8 +2741,9 @@ namespace sotc_native
     {
         Assembler &a = g_2d;
         native_renderer::Vertex o{};
-        const float halfWidth = g_palNativePreview ? g_palViewport.drawWidth * 0.5f : 256.0f;
-        const float halfHeight = g_palNativePreview ? g_palViewport.drawHeight * 0.5f : 224.0f;
+        // GS positions are 12.4 draw pixels centred on 2048.
+        const float halfWidth = g_viewport.drawWidth * 0.5f;
+        const float halfHeight = g_viewport.drawHeight * 0.5f;
         o.x = ((static_cast<float>(xyz & 0xFFFFu) / 16.0f) - 2048.0f) / halfWidth;
         o.y = -((static_cast<float>((xyz >> 16) & 0xFFFFu) / 16.0f) - 2048.0f) / halfHeight;
         o.nz = 1.0f;
@@ -2751,10 +2769,13 @@ namespace sotc_native
         if (((a.alpha >> 4) & 3u) == 2u) // C = FIX
             o.a = static_cast<uint8_t>(std::min<uint64_t>((a.alpha >> 32) & 0xFFu, 0x80u));
         // kScreenCopy: 0x10f37c8's 256 x 256 copy of the screen.
-        if ((a.prim & 0x100u) && a.header == kPreviousFrame) // the display buffer, 512 x 448
+        if ((a.prim & 0x100u) && a.header == kPreviousFrame) // the display buffer
         {
-            o.u = (static_cast<float>(a.u) / 16.0f) / 512.0f;
-            o.v = (static_cast<float>(a.v) / 16.0f) / 448.0f;
+            // feedbackBlur spans the display size (USA progressive: 640 x 448).
+            const float width = g_palNativePreview ? 512.0f : static_cast<float>(g_viewport.width);
+            const float height = g_palNativePreview ? 448.0f : static_cast<float>(g_viewport.height);
+            o.u = (static_cast<float>(a.u) / 16.0f) / width;
+            o.v = (static_cast<float>(a.v) / 16.0f) / height;
         }
         else if (a.prim & 0x100u) // FST: UV in texels, 12.4
         {
@@ -2782,8 +2803,8 @@ namespace sotc_native
         case 0: // GS point: one logical pixel, also used by dotted effects
         {
             native_renderer::Vertex q[4] = {o, o, o, o};
-            q[1].x += 2.0f / 512.0f;
-            q[2].y -= 2.0f / 448.0f;
+            q[1].x += 1.0f / halfWidth;
+            q[2].y -= 1.0f / halfHeight;
             q[3].x = q[1].x;
             q[3].y = q[2].y;
             emit(q[0], q[1], q[2]);
@@ -2795,11 +2816,11 @@ namespace sotc_native
             if (n >= 2)
             {
                 native_renderer::Vertex p0 = v[n - 2], p1 = v[n - 1];
-                float dx = (p1.x - p0.x) * 256.0f, dy = (p1.y - p0.y) * 224.0f;
+                float dx = (p1.x - p0.x) * halfWidth, dy = (p1.y - p0.y) * halfHeight;
                 const float len = std::sqrt(dx * dx + dy * dy);
                 if (len > 0.0f)
                 {
-                    const float nx = -dy / len * 0.5f / 256.0f, ny = dx / len * 0.5f / 224.0f;
+                    const float nx = -dy / len * 0.5f / halfWidth, ny = dx / len * 0.5f / halfHeight;
                     native_renderer::Vertex q[4] = {p0, p0, p1, p1};
                     q[0].x += nx; q[0].y += ny; q[1].x -= nx; q[1].y -= ny;
                     q[2].x += nx; q[2].y += ny; q[3].x -= nx; q[3].y -= ny;
@@ -2992,8 +3013,8 @@ namespace sotc_native
                 return;
             g_palSolarFlare.enabled = false;
             g_palSolarFlare.vertexCount = g_palSolarFlare.spriteMask = 0;
-            g_palSolarFlare.drawWidth = g_palViewport.drawWidth;
-            g_palSolarFlare.drawHeight = g_palViewport.drawHeight;
+            g_palSolarFlare.drawWidth = g_viewport.drawWidth;
+            g_palSolarFlare.drawHeight = g_viewport.drawHeight;
             g_palSolarFlare.zA = real(g_cameraContext + 0x4C8u);
             g_palSolarFlare.zB = real(g_cameraContext + 0x4D8u);
             g_palSolarFlare.strength = native_renderer::tuning().bloomStrength;
@@ -4455,8 +4476,9 @@ namespace sotc_native
         b.scale = ctx->f[13];
         b.order = GPR_U32(ctx, 4);
         b.steps = static_cast<int32_t>(GPR_U32(ctx, 7));
-        b.dx = static_cast<float>(static_cast<int32_t>(GPR_U32(ctx, 8)));
-        b.dy = static_cast<float>(static_cast<int32_t>(GPR_U32(ctx, 9)));
+        // Draw pixels, as in the PAL hook (512 x 416 in progressive scan).
+        b.dx = static_cast<float>(static_cast<int32_t>(GPR_U32(ctx, 8))) * (512.0f / static_cast<float>(g_viewport.drawWidth));
+        b.dy = static_cast<float>(static_cast<int32_t>(GPR_U32(ctx, 9))) * (448.0f / static_cast<float>(g_viewport.drawHeight));
         if (native_renderer::tuning().screenBlur && b.steps > 0 && b.steps < 64)
             native_renderer::addScreenBlur(b);
         g_screenBlur(rdram, ctx, runtime);
@@ -4474,8 +4496,8 @@ namespace sotc_native
         const auto dx = static_cast<int32_t>(GPR_U32(ctx, 8));
         const auto dy = static_cast<int32_t>(GPR_U32(ctx, 9));
         // The guest shifts in draw pixels. The native blur expects 512 x 448 units.
-        b.dx = static_cast<float>(dx) * (512.0f / static_cast<float>(g_palViewport.drawWidth));
-        b.dy = static_cast<float>(dy) * (448.0f / static_cast<float>(g_palViewport.drawHeight));
+        b.dx = static_cast<float>(dx) * (512.0f / static_cast<float>(g_viewport.drawWidth));
+        b.dy = static_cast<float>(dy) * (448.0f / static_cast<float>(g_viewport.drawHeight));
         // The renderers ignore turns below the guest's minimum angle.
         constexpr float minAngle = 0.01570796f;
         const bool identity = b.scale == 1.0f && b.dx == 0.0f && b.dy == 0.0f && std::fabs(b.angle) < minAngle;
