@@ -112,6 +112,10 @@ namespace coop::wire
             std::string s(reinterpret_cast<const char *>(p), n);
             p += n;
             left -= n;
+            // Names reach menus, fonts and Java strings: keep printable ASCII.
+            for (char &c : s)
+                if (c < 0x20 || c > 0x7e)
+                    c = '?';
             return s;
         }
         const uint8_t *raw(size_t n)
