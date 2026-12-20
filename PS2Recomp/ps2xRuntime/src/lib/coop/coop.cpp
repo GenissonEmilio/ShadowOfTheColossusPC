@@ -516,6 +516,13 @@ namespace
         std::atomic<uint64_t> localPad{0};  // guest: packed coop::Pad
         std::atomic<bool> peerConnected{false};
 
+        ~Session()
+        {
+            quit = true; // a program that exits while still in a session
+            if (thread.joinable())
+                thread.join();
+        }
+
         // ----
         Identity identity{"", "", ""}; // configure() fills the name
         std::atomic<Role> role{Role::Off}; // read without the lock (audio thread)
@@ -535,6 +542,7 @@ namespace
                 error = Error::None;
         }
     };
+
 
     Session &session()
     {
@@ -682,6 +690,9 @@ namespace
     void runHost(uint16_t port, Sock listener, Sock discovery)
     {
         Session &s = session();
+        // Names this session in lobby answers.
+        const uint64_t sessionId = (nowUs() << 16) ^ (static_cast<uint64_t>(port) << 48) ^
+                                   static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&s) >> 4);
         Connection guest;
         std::vector<Connection> refusing; // told "full" or "incompatible", closing
         std::vector<uint8_t> jpeg;
@@ -758,6 +769,7 @@ namespace
                     wire::Answer answer;
                     answer.port = port;
                     answer.open = !s.peerConnected;
+                    answer.session = sessionId;
                     answer.identity = identityCopy();
                     const auto bytes = wire::encode(answer);
                     ::sendto(discovery, reinterpret_cast<const char *>(bytes.data()), static_cast<int>(bytes.size()), 0,
@@ -1079,6 +1091,12 @@ namespace
         };
         std::map<std::string, Seen> hosts;
         std::vector<std::string> targets;
+        ~Lobby()
+        {
+            quit = true;
+            if (thread.joinable())
+                thread.join();
+        }
     };
 
     Lobby &lobbyState()
@@ -1146,8 +1164,14 @@ namespace
                 e.version = answer->identity.version;
                 e.open = answer->open;
                 e.compatible = wire::compatible(answer->protocol, identityCopy(), answer->identity);
+                // One entry per session: a host answering through several
+                // interfaces keeps the address it was first heard on.
                 std::lock_guard lock(l.mutex);
-                l.hosts[e.address + ":" + std::to_string(e.port)] = {e, Clock::now()};
+                const std::string key = std::to_string(answer->session);
+                const auto known = l.hosts.find(key);
+                if (known != l.hosts.end())
+                    e.address = known->second.entry.address;
+                l.hosts[key] = {e, Clock::now()};
             }
         }
         closeSocket(sock);
