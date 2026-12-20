@@ -28,6 +28,10 @@ namespace
     bool projectionReady = false;
     bool widescreenBackdropTexture = false;
     bool texturedSprite = false;
+    // The first vertex after a sprite's PRIM write decides whether the
+    // sprite starts right of the 4:3 frame.
+    bool spriteFirstVertex = false;
+    bool spriteBeyondFrame = false;
 
     template <uint32_t Address>
     PS2Runtime::RecompiledFunction original = nullptr;
@@ -212,7 +216,11 @@ namespace
         const uint32_t reg = GPR_U32(ctx, 4);
         const uint32_t caller = GPR_U32(ctx, 31);
         if (reg == 0u && isSpriteCoordinate(caller)) // GS PRIM, bit 4 is TME
+        {
             texturedSprite = (GPR_U32(ctx, 5) & 0x10u) != 0u;
+            spriteFirstVertex = true;
+            spriteBeyondFrame = false;
+        }
         const bool loading = isLoadingCoordinate(caller);
         if ((reg != 0x4u && reg != 0x5u && reg != 0xCu && reg != 0xDu) || !(loading || isUiCoordinate(caller)))
             return original<kGsReg>(rdram, ctx, runtime);
@@ -226,6 +234,17 @@ namespace
         // The indicator stays in the lower-right corner. Other UI uses the
         // center of the original 4:3 layout.
         const int32_t anchor = loading ? right : center;
+        // Some menus park sprites past the right edge of the 4:3 frame, such
+        // as a stray glyph on the memory card screen. Scaling them toward the
+        // center would bring them into a wider picture, so they keep their place.
+        if (isSpriteCoordinate(caller) && !loading)
+        {
+            if (spriteFirstVertex)
+                spriteBeyondFrame = static_cast<int32_t>(value & 0xFFFFu) >= right;
+            spriteFirstVertex = false;
+            if (spriteBeyondFrame)
+                return original<kGsReg>(rdram, ctx, runtime);
+        }
         const auto x = static_cast<int32_t>(value & 0xFFFFu) - anchor;
         const float scale = hostmenu::kOriginalAspect / aspect;
         SET_GPR_U64(ctx, 5, (value & ~uint64_t{0xFFFFu}) | static_cast<uint64_t>(anchor + uiX(x, scale)));
