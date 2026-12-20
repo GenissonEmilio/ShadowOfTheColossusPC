@@ -132,4 +132,11 @@
         <item>Cargar</item>
         <item>Eliminar</item>
     </string-array>
+    <string name="game_coop">Multijugador</string>
+    <string name="game_coop_hosting">Anfitrión en %1$s</string>
+    <string name="game_coop_with">Jugando con %1$s</string>
+    <string name="game_coop_connecting">Conectando</string>
+    <string name="game_coop_joined">Conectado a %1$s</string>
+    <string name="game_coop_leave">Salir del multijugador</string>
+    <string name="game_coop_leave_confirm">¿Salir de la sesión multijugador? El otro jugador se desconectará.</string>
 </resources>

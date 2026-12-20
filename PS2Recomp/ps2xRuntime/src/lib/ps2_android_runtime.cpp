@@ -4,6 +4,7 @@
 #include "android_pad_input.h"
 #include "runtime/achievement_recomp.h"
 #include "runtime/achievements.h"
+#include "runtime/coop.h"
 #include "android_state_archive.h"
 #include "runtime/desktop_video.h"
 #include "runtime/host_menu.h"
@@ -745,4 +746,36 @@ Java_com_genisson_sotc_NativeGameActivity_nativeRequestState(JNIEnv *, jclass, j
         return JNI_FALSE;
     constexpr savestates::Action actions[] = {savestates::Action::Save, savestates::Action::Load, savestates::Action::Delete};
     return savestates::tryRequest(actions[action], slot) ? JNI_TRUE : JNI_FALSE;
+}
+
+// The multiplayer row of the Android game menu. Sessions start from the
+// title menu; this only reports one and leaves it.
+// 0 no session, 1 hosting and waiting, 2 hosting with a guest,
+// 3 connecting to a host, 4 joined.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_genisson_sotc_NativeGameActivity_nativeCoopStatus(JNIEnv *, jclass)
+{
+    const coop::State state = coop::state();
+    if (state == coop::State::Off || state == coop::State::Failed)
+        return 0;
+    if (coop::role() == coop::Role::Host)
+        return coop::connected() ? 2 : 1;
+    if (coop::role() == coop::Role::Guest)
+        return coop::connected() ? 4 : 3;
+    return 0;
+}
+
+// The other player's name once connected, otherwise the address others
+// type to join this device.
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_genisson_sotc_NativeGameActivity_nativeCoopDetail(JNIEnv *env, jclass)
+{
+    const std::string detail = coop::connected() ? coop::peerName() : coop::localAddress();
+    return env->NewStringUTF(detail.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_genisson_sotc_NativeGameActivity_nativeCoopLeave(JNIEnv *, jclass)
+{
+    coop::leave();
 }
