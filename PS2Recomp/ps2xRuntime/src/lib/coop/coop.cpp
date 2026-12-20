@@ -517,7 +517,7 @@ namespace
         std::atomic<bool> peerConnected{false};
 
         // ----
-        Identity identity{"", "", "Wander"};
+        Identity identity{"", "", ""}; // configure() fills the name
         std::atomic<Role> role{Role::Off}; // read without the lock (audio thread)
         State state = State::Off;
         Error error = Error::None;
@@ -1179,14 +1179,40 @@ void configure(const Identity &identity)
 {
     Session &s = session();
     std::lock_guard lock(s.mutex);
+    const Identity previous = s.identity;
     s.identity = identity;
+    if (s.identity.edition.empty())
+        s.identity.edition = previous.edition;
+    if (s.identity.version.empty())
+        s.identity.version = previous.version;
     if (s.identity.name.empty())
-        s.identity.name = "Wander";
+    {
+        // The computer's name; phones all call themselves "localhost".
+        char name[256]{};
+        if (startup() && gethostname(name, sizeof(name) - 1) == 0 && name[0] && std::strcmp(name, "localhost") != 0)
+            s.identity.name = name;
+        else
+#if defined(__ANDROID__)
+            s.identity.name = "Android";
+#else
+            s.identity.name = "Wander";
+#endif
+    }
+}
+
+namespace
+{
+    void ensureName()
+    {
+        if (identityCopy().name.empty())
+            configure({});
+    }
 }
 
 bool host(uint16_t port)
 {
     stopSession();
+    ensureName();
     Session &s = session();
     const auto fail = [&](Error e)
     {
@@ -1247,6 +1273,7 @@ bool host(uint16_t port)
 bool join(const std::string &address, uint16_t port)
 {
     stopSession();
+    ensureName();
     Session &s = session();
     sockaddr_in target{};
     if (!startup() || !resolve(address, port, target))
