@@ -194,6 +194,23 @@ int main()
     assert(xyz(loadingVertex, 1u, 0x8C00u) == 0x8C00u); // RGBAQ
     assert(xyz(0x001C30D0u, 5u, 0x8C00u) == 0x8C00u); // Adjacent function
     assert(xyz(0x013F6B24u, 5u, 0x8C00u) == 0x8900u); // HUD uses the center.
+
+    // A sprite that starts right of the 4:3 frame stays out of the picture.
+    constexpr uint32_t cursorVertex = 0x010A3F3Cu;
+    const auto spritePrim = [&] {
+        SET_GPR_U32(&ctx, 31, cursorVertex);
+        SET_GPR_U32(&ctx, 4, 0u);
+        SET_GPR_U32(&ctx, 5, 0x16u);
+        gsReg(rdram.data(), &ctx, nullptr);
+    };
+    spritePrim();
+    assert(xyz(cursorVertex, 4u, 0x9180u) == 0x9180u);
+    assert(xyz(cursorVertex, 4u, 0x8C00u) == 0x8C00u); // Rest of the same sprite
+    spritePrim();
+    assert(xyz(cursorVertex, 4u, 0x8C00u) == 0x8900u);
+    assert(xyz(cursorVertex, 4u, 0x9180u) == 0x8D20u); // Straddles the edge
+    spritePrim();
+
     selectAspect(ultrawide);
     refreshProjection(rdram.data(), requestedAspect());
     assert(xyz(loadingVertex, 5u, 0x8C00u) == 0x8E00u);
@@ -227,7 +244,6 @@ int main()
         assert(ctx.f[12] == inputX && ctx.f[13] == 17.25f);
         return static_cast<uint32_t>(0x8000 + static_cast<int32_t>(ctx.f[0] * 16.0f));
     };
-    constexpr uint32_t cursorVertex = 0x010A3F3Cu;
     constexpr uint32_t trailVertices[] = {0x01407850u, 0x01407A30u, 0x01407C40u, 0x01407C6Cu};
     for (const float aspect : {hostmenu::kWidescreenAspect, ultrawide, hostmenu::kOriginalAspect, 0.0f})
     {

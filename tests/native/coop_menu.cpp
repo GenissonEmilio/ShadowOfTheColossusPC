@@ -159,6 +159,23 @@ int main()
     menu.press(Input::Cancel);
     check(menu.page() == Page::Multiplayer && selected(menu.view()) == "Join Game", "Cancel goes back to Join Game");
 
+    // A network or broadcast address (the phone's prefix ending in .0 or .255)
+    // is refused before dialing.
+    menu.setAddress("127.0.0.255");
+    menu.press(Input::Confirm); // Join Game, editing the address
+    menu.press(Input::Confirm); // done editing: Connect
+    menu.press(Input::Confirm); // connect
+    check(menu.view().note == "That address is not valid" && coop::role() == coop::Role::Off, "x.x.x.255 is refused");
+    menu.press(Input::Cancel);
+
+    // The Portuguese disc: the same pages in Portuguese.
+    menu.setPortuguese(true);
+    menu.press(Input::Cancel);
+    menu.show();
+    v = menu.view();
+    check(v.lines.size() == 4 && v.lines[0].text == "Hospedar Partida" && v.lines[3].text == "Voltar", "Portuguese pages");
+    check(coop_menu::errorText(coop::Error::Address, true) == "Endereço inválido", "Portuguese errors");
+
     if (failures)
     {
         std::fprintf(stderr, "%d menu checks failed\n", failures);
