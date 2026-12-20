@@ -51,14 +51,28 @@ namespace
     constexpr uint16_t PAD_R2 = 0x0200u;
     constexpr uint16_t PAD_L2 = 0x0100u;
 
-    float stickDeadZone()
+    float readDeadZone(const char *name, float fallback)
     {
-        static const float value = []
-        {
-            const char *env = std::getenv("PS2X_STICK_DEADZONE");
-            return std::clamp(env ? static_cast<float>(std::atof(env)) : 0.18f, 0.0f, 0.9f);
+        const char *text = std::getenv(name);
+        if (!text)
+            return fallback;
+        char *end = nullptr;
+        const float value = std::strtof(text, &end);
+        if (end == text || !std::isfinite(value))
+            return fallback;
+        while (std::isspace(static_cast<unsigned char>(*end)))
+            ++end;
+        return *end ? fallback : std::clamp(value, 0.0f, 0.9f);
+    }
+
+    const std::array<float, 2> &stickDeadZones()
+    {
+        static const auto values = [] {
+            const float shared = readDeadZone("PS2X_STICK_DEADZONE", 0.18f);
+            return std::array{readDeadZone("PS2X_LEFT_STICK_DEADZONE", shared),
+                              readDeadZone("PS2X_RIGHT_STICK_DEADZONE", shared)};
         }();
-        return value;
+        return values;
     }
 
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
@@ -102,8 +116,9 @@ namespace
                 if (b != GAMEPAD_BUTTON_LEFT_TRIGGER_2 && b != GAMEPAD_BUTTON_RIGHT_TRIGGER_2 && b != GAMEPAD_BUTTON_MIDDLE)
                     pressed |= current.buttons[b] && !previous.buttons[b];
 
-            const float threshold = std::max(0.45f, stickDeadZone() + 0.05f);
+            const auto &deadZones = stickDeadZones();
             for (int i = 0; i < 2; ++i) {
+                const float threshold = std::max(0.45f, deadZones[i] + 0.05f);
                 const float x = current.axes[GAMEPAD_AXIS_LEFT_X + i * 2];
                 const float y = current.axes[GAMEPAD_AXIS_LEFT_Y + i * 2];
                 const float limit = sticks[i] ? threshold - 0.10f : threshold;
@@ -324,10 +339,9 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
         float ry = gamepad.axes[GAMEPAD_AXIS_RIGHT_Y];
         // A modern stick at rest reads a few percent off centre and never
         // still; the DualShock 2 came back to 0x80. Games aim with the raw
-        // values (SotC's sword follows them every frame), so a radial dead
-        // zone rescaled to the full range: PS2X_STICK_DEADZONE (0..0.9, 0.18).
-        static const float deadZone = stickDeadZone();
-        auto shape = [](float &x, float &y)
+        // values (SotC's sword follows them every frame), so give each stick a
+        // radial dead zone and rescale its remaining travel to the full range.
+        auto shape = [](float &x, float &y, float deadZone)
         {
             const float m = std::sqrt(x * x + y * y);
             if (m <= deadZone)
@@ -346,8 +360,9 @@ bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t s
             if (++every % 30 == 0)
                 std::fprintf(stderr, "[pad] raw L %+.3f %+.3f R %+.3f %+.3f\n", lx, ly, rx, ry);
         }
-        shape(lx, ly);
-        shape(rx, ry);
+        const auto &deadZones = stickDeadZones();
+        shape(lx, ly, deadZones[0]);
+        shape(rx, ry, deadZones[1]);
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
         rx = desktop_input::cameraStickX(rx);
 #endif
