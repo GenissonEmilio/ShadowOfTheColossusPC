@@ -2702,7 +2702,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 return;
             glBindVertexArray(v);
             boundVao = v;
+#if defined(__ANDROID__)
             ++calls.vaos;
+#endif
         }
         // Quads, uploads and other passes use the shared vertex array.
         void bindGlobalVao() { bindVao(vao); }
@@ -3736,7 +3738,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         };
                         const uint32_t triangles = m.count / 3u;
                         const int meshKind = classify({m.alphaMin, m.alphaMax});
-#if !defined(__ANDROID__)
+                        // Android too: these single and paired draws replace
+                        // per-triangle ranges, and the driver's per-draw cost
+                        // dominated its render thread.
                         if (meshKind < 0 && alphaBatching())
                         {
                             // Every fragment takes FB_ONLY. Keep the depth test and colour
@@ -3752,10 +3756,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                             }
                             continue;
                         }
-#endif
                         setDepthMask(1);
                         uniform4(uAlphaTest, alphaTest, 1);
-#if !defined(__ANDROID__)
                         const bool depthWritersOverwrite = d.state.blend == native_renderer::Blend::Opaque ||
                             (d.state.blend == native_renderer::Blend::Normal && d.state.alphaReference >= 128u);
                         if (!meshKind && triangles > 1u && depthWritersOverwrite && alphaBatching())
@@ -3780,7 +3782,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                             // Refractive/screen-copy draws never take this path.
                             continue;
                         }
-#endif
                         if (triangles)
                             bindMeshIndices(m);
                         const bool batch = !meshKind && alphaBatching() && target.width && target.height &&
@@ -3960,6 +3961,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             }
             if (!writeAlpha)
                 glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+#if PS2X_GL_MESH_VAO
+            bindGlobalVao(); // the attributes below belong to the shared array, not a mesh's
+#endif
             for (GLuint i = 1; i < 6; ++i)
                 glDisableVertexAttribArray(i);
         };
