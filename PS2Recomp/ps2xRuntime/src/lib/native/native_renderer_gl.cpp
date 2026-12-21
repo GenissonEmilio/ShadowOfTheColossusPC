@@ -970,6 +970,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         GLuint quadPrograms[12] = {}; // by mode (8 and 11: the bloom mask's, see kQuadFragment)
 #endif
         GLuint quadBuffer = 0, blurBuffer = 0, vao = 0;
+#if defined(__ANDROID__)
+        // GL work per frame, logged every 5 s by the render thread.
+        struct CallCounts { uint64_t frames = 0, meshDraws = 0, quads = 0, targets = 0, vaos = 0; } calls;
+        uint64_t nextCallLogUs = 0;
+#endif
 #if PS2X_GL_MESH_VAO
         GLuint boundVao = 0;
         GLuint arenaVaos[3][2] = {}; // by arena buffer, plain or skinned
@@ -2384,6 +2389,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             glViewport(0, 0, static_cast<GLsizei>(t.width), static_cast<GLsizei>(t.height));
             boundFbo = t.fbo;
             ++stats.targets;
+#if defined(__ANDROID__)
+            ++calls.targets;
+#endif
         }
 
 #if defined(__ANDROID__)
@@ -2456,6 +2464,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             for (GLuint i = 1; i < 4; ++i)
                 glDisableVertexAttribArray(i);
             glDrawArrays(GL_TRIANGLES, 0, corners ? 6 : 3);
+#if defined(__ANDROID__)
+            ++calls.quads;
+#endif
         }
 
 #if defined(PS2X_NATIVE_GL_DESKTOP)
@@ -2691,6 +2702,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 return;
             glBindVertexArray(v);
             boundVao = v;
+            ++calls.vaos;
         }
         // Quads, uploads and other passes use the shared vertex array.
         void bindGlobalVao() { bindVao(vao); }
@@ -2763,6 +2775,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         {
 #if PS2X_GL_MESH_VAO
             bindMeshVertices(mesh); // a quad between may have bound the shared array
+#endif
+#if defined(__ANDROID__)
+            ++calls.meshDraws;
 #endif
             if (!mesh.indexed)
             {
@@ -5687,7 +5702,23 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 }
 #if defined(__ANDROID__)
                 if (hintStart)
+                {
                     ps2x::android::hint::reportWork(ps2x::android::hint::nowNs() - hintStart);
+                    auto &calls = r->calls;
+                    ++calls.frames;
+                    const uint64_t now = native_renderer::nowUs();
+                    if (!r->nextCallLogUs)
+                        r->nextCallLogUs = now + 5000000u;
+                    else if (now >= r->nextCallLogUs)
+                    {
+                        const double frames = static_cast<double>(std::max<uint64_t>(calls.frames, 1u));
+                        std::fprintf(stderr, "[gl-calls] frames=%llu per_frame: mesh_draws=%.0f quads=%.0f targets=%.0f vao_binds=%.0f\n",
+                                     static_cast<unsigned long long>(calls.frames), calls.meshDraws / frames, calls.quads / frames,
+                                     calls.targets / frames, calls.vaos / frames);
+                        calls = {};
+                        r->nextCallLogUs = now + 5000000u;
+                    }
+                }
 #endif
                 lock.lock();
 #if defined(__ANDROID__)
