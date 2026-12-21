@@ -15,7 +15,11 @@ shader importado e registra a falha em `last-game.log` e `shader-status.txt`.
 
 Use **F1 → Vídeo → Resolução da janela** para escolher um tamanho de janela.
 Em tela cheia, o jogo usa a resolução do monitor. **F1 → Qualidade → Resolução**
-controla a resolução interna da renderização, a partir de 512 × 448.
+controla a resolução interna da renderização, a partir de 512 × 448, de 0,5x
+a 8x. Acima do maior tamanho de textura ou framebuffer da GPU, ou de um tamanho
+cujos alvos não puderam ser criados, o jogo usa a maior escala que ela consegue
+desenhar, e o menu mostra esse limite. Em 8x (4096 × 3584) a renderização usa
+bem mais memória de vídeo e tempo de GPU que em 4x.
 
 ### Perfis gráficos
 

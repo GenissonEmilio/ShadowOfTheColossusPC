@@ -819,6 +819,12 @@ namespace native_renderer::detail
         {
             if (!m_context.initialize(options, error))
                 return false;
+            {
+                const auto &limits = m_context.properties.limits;
+                native_renderer::detail::setRenderTargetLimit(std::min({limits.maxImageDimension2D, limits.maxFramebufferWidth,
+                                                                        limits.maxFramebufferHeight, limits.maxViewportDimensions[0],
+                                                                        limits.maxViewportDimensions[1]}));
+            }
 
             const VkFormatFeatureFlags colorFeatures = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
                 VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
@@ -3152,7 +3158,11 @@ namespace native_renderer::detail
                     return draw.state.background && !draw.state.reflectionSource;
                 });
 #endif
-            const bool drawReady = !held && width && height && createTarget({width, height}) &&
+            // A size the GPU cannot hold lowers the render scale from the next frame on.
+            const bool targetReady = !held && width && height && createTarget({width, height});
+            if (!held && width && height && !targetReady)
+                native_renderer::detail::noteRenderTargetFailure(width, height);
+            const bool drawReady = targetReady &&
                 prepareEffects() && prepareScreenEffects();
             const uint64_t prepareDrawsStart = profile && drawReady ? ps2_stats::nowUs() : 0;
             const bool render = drawReady && prepareDraws();
