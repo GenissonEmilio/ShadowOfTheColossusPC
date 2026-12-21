@@ -482,6 +482,28 @@ namespace sotc_coop_wander
         report(ram, "regroup");
     }
 
+    // The guest's gauges for its picture: the game draws only the host's.
+    inline void sendStatus(const uint8_t *ram, const Actors &a)
+    {
+        if (coop::role() != coop::Role::Host || !a.statsReady)
+            return;
+        coop::Status status;
+        status.shown = true;
+        status.life = std::bit_cast<float>(a.stats[0]);
+        status.grip = std::bit_cast<float>(a.stats[1]);
+        status.charge = std::bit_cast<float>(a.stats[3]);
+        const uint32_t maxima = get(ram, kGameFWork);
+        if (valid(maxima, 13u * 4u))
+        {
+            status.lifeMax = get<float>(ram, maxima + 11u * 4u);
+            status.gripMax = get<float>(ram, maxima + 12u * 4u);
+        }
+        // Whole units: a change below that is not worth a message.
+        for (float *v : {&status.life, &status.lifeMax, &status.grip, &status.gripMax, &status.charge})
+            *v = std::isfinite(*v) ? std::round(*v) : 0.0f;
+        coop::submitStatus(status);
+    }
+
     // A loaded state brings back the game's memory as it was saved, with or
     // without a second Wander: take the Wanders from the player group again.
     // The guest's life and grip, kept here, carry over.
@@ -538,6 +560,7 @@ namespace sotc_coop_wander
             GuestPad pad(ram, a);
             h.wake(ram, c, rt);
         }
+        sendStatus(ram, a);
         if (++a.slices == 1 || a.slices % 600 == 0)
             report(ram, "slice");
     }
@@ -739,6 +762,8 @@ namespace sotc_coop_wander
             const uint32_t guest = member(ram, a.guest);
             const uint32_t horse = isHorse(ram, a.horse) ? a.horse : 0u;
             a = {};
+            if (coop::role() == coop::Role::Host)
+                coop::submitStatus({}); // no gauges until the guest stands again
             if (horse)
             {
                 R5900Context local = *c;

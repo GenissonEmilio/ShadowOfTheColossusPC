@@ -72,6 +72,15 @@ namespace coop
         bool operator==(const Pad &) const = default;
     };
 
+    // The second player's gauges, sent with the picture: the host's game
+    // draws only the first player's.
+    struct Status
+    {
+        bool shown = false; // the second player is in the game
+        float life = 0, lifeMax = 0, grip = 0, gripMax = 0, charge = 0;
+        bool operator==(const Status &) const = default;
+    };
+
     void configure(const Identity &identity);
 
     bool host(uint16_t port = kPort);
@@ -107,6 +116,11 @@ namespace coop
     void submitVideo(const uint8_t *rgba, int width, int height, int stride);
     // Host: the mixed game sound, interleaved stereo. Audio thread safe.
     void submitAudio(const int16_t *pcm, size_t frames);
+
+    // Host: the second player's gauges, sent when they change.
+    void submitStatus(const Status &status);
+    // Guest: the newest gauges from the host (shown false when none).
+    Status latestStatus();
 
     // Guest: this machine's controller, sent to the host as its second pad.
     void sendPad(const Pad &pad);
