@@ -454,6 +454,7 @@ Efeitos do renderizador	Rendering effects	Efectos de renderizado	描画エフェ
 Transparências precisas	Exact transparency	Transparencia precisa	正確な透過処理
 Bloom	Bloom	Bloom	ブルーム
 Névoa por distância	Distance fog	Niebla por distancia	距離フォグ
+Névoa suave	Smooth fog	Niebla suave	なめらかなフォグ
 Névoa de profundidade	Depth fog	Niebla de profundidad	深度フォグ
 Brilho das cenas	Scene glow	Resplandor de las escenas	シーンの発光
 Profundidade de campo	Depth of field	Profundidad de campo	被写界深度

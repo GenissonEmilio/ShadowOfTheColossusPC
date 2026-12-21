@@ -242,7 +242,7 @@ layout(location = 2) in vec4 aColor;
 layout(location = 3) in vec2 aUV;
 uniform vec4 uClip[4], uDirections[4], uColours[4]; // matrix columns
 uniform vec4 uMisc;  // lit, opacity, uv offset
-uniform vec4 uFogB;  // clip near, unused, vertex fog, base
+uniform vec4 uFogB;  // clip near, fog per pixel, vertex fog, base
 uniform vec4 uFogC;  // scale, lod K, lod scale, max lod
 #ifdef GL_ES
 uniform bool uClampShadowDepth;
@@ -285,6 +285,7 @@ in vec4 vColor;
 in vec4 vScreen;
 uniform sampler2D uTex, uBackground, uReflection, uRefraction;
 uniform vec4 uFogA;      // start, width, steps, fogged
+uniform vec4 uFogB;      // clip near, fog per pixel, vertex fog, base
 uniform vec4 uFogC;      // scale, lod K, lod scale, max lod (-1: hardware footprint)
 uniform vec4 uFogColour; // rgb, textured mode
 uniform vec4 uDebug;
@@ -375,7 +376,13 @@ void main()
         return;
     }
     vec3 rgb = clamp(t.rgb * vColor.rgb, 0.0, 1.0);
-    rgb = mix(uFogColour.rgb, rgb, vUV.w / vUV.z);
+    // The GS spreads the clamped vertex fog linearly across the screen. Large
+    // walls and ceilings that cross the fog's range then show creases
+    // along their triangle edges; per pixel the same curve stays smooth.
+    float fog = vUV.w / vUV.z;
+    if (uFogB.z > 0.5 && uFogB.y > 0.5)
+        fog = clamp(uFogB.w + uFogC.x / max(vUV.z, 1e-3), 0.0, 255.0) / 255.0;
+    rgb = mix(uFogColour.rgb, rgb, fog);
     if (uFogA.w > 0.5)
     {
         float f = clamp((depth - uFogA.x) / uFogA.y, 0.0, 1.0);
@@ -3309,7 +3316,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 const bool zFogged = false;
 #endif
                 const float fogA[4] = {fog.start, fog.width, static_cast<float>(fog.steps), (!backgroundOnly && fogOn && (d.state.fogged || zFogged)) ? 1.0f : 0.0f};
-                const float fogB[4] = {d.nearClip, 0.0f, vertexFog ? 1.0f : 0.0f, fog.base};
+                const float fogB[4] = {d.nearClip, native_renderer::tuning().smoothFog ? 1.0f : 0.0f, vertexFog ? 1.0f : 0.0f, fog.base};
                 // The mirror's ripple (t, H) where a reflection reads no mip level.
                 const float fogC[4] = {fog.scale, d.state.reflectionSample ? d.state.mirrorRipple[0] : d.state.lodK,
                                        d.state.reflectionSample ? d.state.mirrorRipple[1] : d.state.lodScale, d.state.reflectionSample ? 0.0f : maxLod};

@@ -248,6 +248,19 @@ void testSkinning(Backend &backend, Image &image)
 #endif
 }
 
+// Smooth fog follows SOTC_SMOOTH_FOG in this build ("" = the default, on).
+void setSmoothFog(const char *value)
+{
+#if defined(_WIN32)
+    _putenv_s("SOTC_SMOOTH_FOG", value);
+#else
+    if (*value)
+        setenv("SOTC_SMOOTH_FOG", value, 1);
+    else
+        unsetenv("SOTC_SMOOTH_FOG");
+#endif
+}
+
 void testEyeClipping(Backend &backend, Image &image)
 {
     // Projection maps Z to W. From the behind-eye tip to either base
@@ -298,6 +311,8 @@ void testEyeClipping(Backend &backend, Image &image)
         pixel(image, 31, 43, blue, "the face ends at its original base");
     }
 
+    // The GS's screen-linear fog (Smooth fog off).
+    setSmoothFog("0");
     backend.beginFrame();
     Fog fog;
     fog.vertexFog = true;
@@ -311,6 +326,7 @@ void testEyeClipping(Backend &backend, Image &image)
     // The projected tip and base are at rows 69 and 41.4, with fog
     // factors 255 and 159.096. The sample at y=19.5 interpolates to 83.
     pixel(image, 31, 19, {83, 0, 0, 255}, "vertex fog stays screen-linear through the near-plane cut");
+    setSmoothFog("");
 }
 
 void testAlphaPhasePairing(Backend &backend)

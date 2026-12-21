@@ -108,6 +108,16 @@ namespace native_renderer::detail
         }
 #endif
 
+        bool smoothFog()
+        {
+#if defined(PS2X_HAVE_VULKAN)
+            return vulkanTuning().smoothFog;
+#else
+            const char *value = std::getenv("SOTC_SMOOTH_FOG");
+            return !value || std::atoi(value) != 0;
+#endif
+        }
+
         bool showBackdrop()
         {
 #if defined(PS2X_HAVE_VULKAN)
@@ -2088,8 +2098,9 @@ namespace native_renderer::detail
             uniforms.state[0] = textureMode;
             uniforms.state[1] = state.fresnel ? kLightFresnel : (state.lit ? kLightDiffuse : kLightNone);
             const bool suppressMaterialFog = !state.background && state.order == 18u && state.backgroundVertexFog;
+            // 2: the fog worked out for each pixel (Smooth fog).
             uniforms.state[2] = m_fog.vertexFog && !state.screen && !suppressMaterialFog &&
-                (!state.background || state.backgroundVertexFog) ? 1u : 0u;
+                (!state.background || state.backgroundVertexFog) ? (smoothFog() ? 2u : 1u) : 0u;
             uniforms.state[3] = alphaMode;
             uniforms.alphaReference = state.alphaReference;
             uniforms.paletteOffset = paletteOffset;

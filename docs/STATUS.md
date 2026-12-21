@@ -44,7 +44,7 @@ renderer (`PS2Recomp/ps2xRuntime/src/lib/native/`):
 - shadow volumes;
 - particles;
 - all 2D (sprites, fades, cinema bars, subtitles, HUD, menus);
-- GS vertex fog, the zFog into the sky;
+- GS vertex fog, the zFog into the sky; by default the vertex fog is worked out for each pixel (Smooth fog), which removes the creases the GS's screen-linear fog leaves on large walls and ceilings, such as the Shrine of Worship's (`SOTC_SMOOTH_FOG=0` keeps the GS's way);
 - bloom, the boss-death glow;
 - depth of field;
 - screen blur;

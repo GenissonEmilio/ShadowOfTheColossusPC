@@ -32,6 +32,10 @@ namespace native_renderer
         float bloomSpread = 1.0f;   // each further round's growth (SOTC_BLOOM_SPREAD)
         bool vertexFog = true;      // the GS fog by distance (SOTC_NATIVE_NOVFOG)
         float vertexFogAmount = 0.55f; // x the fog's share (0: none, 1: the game's; SOTC_FOG_AMOUNT)
+        // The distance fog worked out for each pixel instead of spread from
+        // the vertices, which leaves creases on large walls and ceilings
+        // (SOTC_SMOOTH_FOG=0 for the GS's way).
+        bool smoothFog = true;
         bool zFog = true;           // fade into the sky by depth (SOTC_NATIVE_ZFOG=0)
         bool glow = true;           // layer 8 glow (SOTC_NATIVE_NOGLOW)
         bool depthOfField = true;   // SOTC_NATIVE_NODOF

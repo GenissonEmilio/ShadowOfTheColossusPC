@@ -162,6 +162,7 @@ namespace native_renderer
             d.bloomSpread = number("SOTC_BLOOM_SPREAD", 1.0f);
             d.vertexFog = !on("SOTC_NATIVE_NOVFOG");
             d.vertexFogAmount = number("SOTC_FOG_AMOUNT", d.vertexFogAmount);
+            d.smoothFog = !on("SOTC_SMOOTH_FOG") || std::atoi(std::getenv("SOTC_SMOOTH_FOG")) != 0;
             d.zFog = !on("SOTC_NATIVE_ZFOG") || std::atoi(std::getenv("SOTC_NATIVE_ZFOG")) != 0;
             d.glow = !on("SOTC_NATIVE_NOGLOW");
             d.depthOfField = !on("SOTC_NATIVE_NODOF");
@@ -283,6 +284,8 @@ namespace native_renderer
             add("SOTC_NATIVE_NOVFOG=1");
         if (t.vertexFogAmount != d.vertexFogAmount)
             add("SOTC_FOG_AMOUNT=" + number(t.vertexFogAmount));
+        if (!t.smoothFog)
+            add("SOTC_SMOOTH_FOG=0");
         if (!t.zFog)
             add("SOTC_NATIVE_ZFOG=0");
         const std::pair<bool, const char *> offs[] = {{t.glow, "SOTC_NATIVE_NOGLOW=1"}, {t.depthOfField, "SOTC_NATIVE_NODOF=1"}, {t.shadows, "SOTC_NATIVE_NOSHADOWS=1"},
@@ -403,6 +406,10 @@ namespace native_renderer
              "A névoa do PS2 que apaga o que está longe na cor do ar.", &Tuning::vertexFog, nullptr, 0, 1, 1, "SOTC_NATIVE_NOVFOG"},
             {"fog_amount", "Fog amount", "Quantidade de névoa", "Times the game's fog: 1 is the game's own.",
              "Vezes a névoa do jogo: 1 é a do próprio jogo.", nullptr, &Tuning::vertexFogAmount, 0.0f, 2.0f, 0.05f, "SOTC_FOG_AMOUNT"},
+            {"smooth_fog", "Smooth fog", "Névoa suave",
+             "The distance fog worked out for each pixel. Off: spread from the corners like the PS2, with creases on large walls and ceilings.",
+             "A névoa por distância calculada em cada pixel. Desligada: espalhada a partir dos cantos como no PS2, com vincos em paredes e tetos grandes.",
+             &Tuning::smoothFog, nullptr, 0, 1, 1, "SOTC_SMOOTH_FOG"},
             {"zfog", "Depth fog", "Névoa de profundidade", "Far scenery fades into the sky.", "O cenário distante some no céu.",
              &Tuning::zFog, nullptr, 0, 1, 1, "SOTC_NATIVE_ZFOG"},
             {"glow", "Glow", "Brilho (glow)", "The cutscenes' glowing layer.", "A camada brilhante das cenas.", &Tuning::glow, nullptr, 0, 1, 1,

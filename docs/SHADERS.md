@@ -49,6 +49,14 @@ quando a área de exibição é maior que a imagem renderizada, nos modos Ajusta
 e Esticar. A resolução interna pode ser reduzida para aliviar a renderização.
 O modo Nítido mantém o fator de escala inteiro.
 
+### Névoa suave
+
+**F1 → Qualidade → Névoa suave** (ligada por padrão, também na aba Gráficos
+do launcher) calcula a névoa por distância em cada pixel. O GS espalha a névoa
+dos vértices de forma linear na tela, e paredes e tetos grandes, como os do
+Santuário, mostram vincos nas bordas dos triângulos. Desligada, a névoa segue o
+cálculo do PS2 (`SOTC_SMOOTH_FOG=0`).
+
 ## Interface do fragment shader
 
 ```glsl
