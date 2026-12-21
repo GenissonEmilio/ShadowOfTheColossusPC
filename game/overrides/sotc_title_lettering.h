@@ -464,15 +464,19 @@ namespace sotc_title_lettering
     // load_title_font2_us: right of "(Hard Mode)", and two rows under the phrases.
     inline constexpr std::array<Shelf, 3> kShelves{{{90, 129, 166}, {0, 198, 256}, {0, 221, 256}}};
 
-    // Places labels of these widths on the shelves, widest first. A label that
-    // does not fit gets w = 0.
-    inline std::vector<Rect> pack(const std::vector<int> &widths)
+    // Places labels of these widths on the shelves, the labels marked first
+    // before the others, each group widest first. A label that does not fit
+    // gets w = 0.
+    inline std::vector<Rect> pack(const std::vector<int> &widths, const std::vector<bool> &first = {})
     {
         std::vector<Rect> out(widths.size());
         std::vector<size_t> order(widths.size());
         for (size_t i = 0; i < order.size(); ++i)
             order[i] = i;
-        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return widths[a] > widths[b]; });
+        const auto marked = [&](size_t i) { return i < first.size() && first[i]; };
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            return marked(a) != marked(b) ? marked(a) : widths[a] > widths[b];
+        });
         std::array<int, kShelves.size()> used{};
         for (size_t i : order)
             for (size_t s = 0; s < kShelves.size(); ++s)
