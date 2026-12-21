@@ -2197,7 +2197,7 @@ namespace sotc_native
         g_bloomRan = false;
         // Drawn larger than the PS2's 512 x 448 (F10 / SOTC_RENDER_SCALE): the
         // geometry has no resolution; the effects measure in PS2 pixels.
-        const float scale = std::clamp(native_renderer::tuning().renderScale, 0.5f, 4.0f);
+        const float scale = native_renderer::effectiveRenderScale();
         native_renderer::endFrame(static_cast<uint32_t>(512.0f * scale + 0.5f), static_cast<uint32_t>(448.0f * scale + 0.5f));
         static const bool show = std::atoi(std::getenv("SOTC_NATIVE")) != 2; // 2: draw, keep the emulated picture
         // Leave the GS drawing if the native worker could not initialize.
@@ -2388,7 +2388,7 @@ namespace sotc_native
                 {
                     if (g_palNativePreview)
                     {
-                        const float scale = std::clamp(native_renderer::tuning().renderScale, 0.5f, 4.0f);
+                        const float scale = native_renderer::effectiveRenderScale();
                         const auto width = static_cast<uint32_t>(g_viewport.width * scale + 0.5f);
                         const auto height = static_cast<uint32_t>(g_viewport.height * scale + 0.5f);
                         native_renderer::setFog(g_fog);

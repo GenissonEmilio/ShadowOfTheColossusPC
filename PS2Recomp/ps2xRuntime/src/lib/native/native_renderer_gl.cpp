@@ -1558,6 +1558,21 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
 #if !defined(PS2X_NATIVE_VITA)
             maxAnisotropy = queryMaxAnisotropy();
+            {
+                // The render targets are textures with framebuffers.
+                GLint texture = 0, renderbuffer = 0, viewport[2] = {};
+                glGetIntegerv(GL_MAX_TEXTURE_SIZE, &texture);
+                glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &renderbuffer);
+                glGetIntegerv(GL_MAX_VIEWPORT_DIMS, viewport);
+                GLint limit = texture;
+                for (const GLint other : {renderbuffer, viewport[0], viewport[1]})
+                    if (other > 0)
+                        limit = limit > 0 ? std::min(limit, other) : other;
+                if (limit > 0)
+                    native_renderer::detail::setRenderTargetLimit(static_cast<uint32_t>(limit));
+                std::cerr << "[native:gl] render targets up to " << limit << " pixels (render scale up to "
+                          << native_renderer::renderScaleLimit() << "x)" << std::endl;
+            }
 #if defined(__ANDROID__)
             ps2x::android::setMaxAnisotropy(maxAnisotropy);
 #endif
@@ -1831,8 +1846,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         {
             if (color.texture && width == w && height == h)
                 return;
-            makeTarget(color, w, h, true);
-            makeTarget(background, w, h, true);
+            // A size the GPU cannot hold (its memory) lowers the render
+            // scale from the next frame on.
+            if (!makeTarget(color, w, h, true) || !makeTarget(background, w, h, true))
+                native_renderer::detail::noteRenderTargetFailure(w, h);
             makeTarget(snapshot, w, h, false);
             makeTarget(shadowMask, w, h, false);
             if (!makeTarget(previous, w, h, false))

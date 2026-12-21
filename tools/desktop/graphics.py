@@ -40,7 +40,7 @@ DESKTOP_PRESETS = {
 GAME_SETTINGS = {
     "vsync": (1, 0, 1), "exact_alpha": (1, 0, 1),
     "frame_generation": (0, 0, 1), "cap30": (0, 0, 1), "volume": (10, 0, 10),
-    "render_scale": (1, 0.5, 4), "msaa": (0, 0, 3), "texture_filter": (2, 0, 6),
+    "render_scale": (1, 0.5, 8), "msaa": (0, 0, 3), "texture_filter": (2, 0, 6),
     "model_detail": (0, 0, 2), "water_detail": (0, 0, 2), "fxaa": (0, 0, 1),
     "bloom": (1, 0, 1), "bloom_strength": (1, 0, 2), "bloom_rounds": (1, 1, 6),
     "bloom_spread": (1, 0, 4), "vertex_fog": (1, 0, 1), "fog_amount": (0.55, 0, 2),
