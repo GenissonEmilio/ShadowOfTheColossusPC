@@ -19,6 +19,7 @@ namespace coop_view
     {
         RenderTexture2D target{};
         double last = -1.0;
+        double lastGuestView = -10.0; // a frame with the guest's camera arrived
     };
     inline HostCapture &hostCapture()
     {
@@ -26,8 +27,27 @@ namespace coop_view
         return c;
     }
 
+    inline void sendPicture(const Texture2D &shown, int width, int height, bool flipY, float aspect);
+
     // Host: copy the game picture (before the menus and overlays) for the guest.
     inline void capture(const Texture2D &shown, int width, int height, bool flipY, float aspect)
+    {
+        HostCapture &c = hostCapture();
+        // Frames drawn with the guest's camera are sent instead, while they come.
+        if (coop::wantsVideo() && GetTime() - c.lastGuestView < 0.5)
+            return;
+        sendPicture(shown, width, height, flipY, aspect);
+    }
+
+    // Host: a frame drawn with the guest's camera, for the guest only.
+    inline void captureGuestView(const Texture2D &frame, float aspect)
+    {
+        HostCapture &c = hostCapture();
+        c.lastGuestView = GetTime();
+        sendPicture(frame, frame.width, frame.height, false, aspect);
+    }
+
+    inline void sendPicture(const Texture2D &shown, int width, int height, bool flipY, float aspect)
     {
         HostCapture &c = hostCapture();
         if (!coop::wantsVideo())
