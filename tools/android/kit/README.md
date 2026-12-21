@@ -60,7 +60,7 @@ An older preparation can reuse its objects while creating the plan on its
 first relink. Subsequent launches reuse the verified runner for the installed
 kit. Keep the launcher on screen
 during initial preparation. Debug diagnostics are in
-`files/on-device/<kit-id>/work/static-o1/` and `work/o1/` under the kit directory.
+`files/on-device/<kit-id>/work/static-o2/` and `work/o2/` under the kit directory.
 The fallback captures use separate temporary memory cards. Gameplay uses
 `files/memcards`.
 

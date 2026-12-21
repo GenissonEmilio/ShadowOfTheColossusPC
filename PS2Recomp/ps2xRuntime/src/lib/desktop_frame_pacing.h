@@ -16,6 +16,17 @@ namespace desktop_video
         return 60;
     }
 
+    // Android: refreshes per swap. Present at 60 (30 with the cap) on a
+    // faster display, never below that rate; frame generation keeps every
+    // refresh up to 120 Hz.
+    constexpr int androidSwapInterval(int displayHz, bool cap30, bool frameGeneration)
+    {
+        if (displayHz <= 0)
+            return 1;
+        const int target = cap30 ? 30 : frameGeneration ? 120 : 60;
+        return std::max(1, displayHz / target);
+    }
+
     // Windows OpenGL can stall in the final drawing stage while the guest
     // continues submitting frames. Only change pacing for this play session.
     class OpenGlVsyncRecovery

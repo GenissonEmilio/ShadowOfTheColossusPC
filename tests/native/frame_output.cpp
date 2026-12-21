@@ -52,6 +52,15 @@ int main()
     static_assert(presentationLimit(120, true, false, true) == 132);
     static_assert(presentationLimit(120, true, true, true) == 30);
     static_assert(presentationLimit(60, false, false, true) == 60);
+    using desktop_video::androidSwapInterval;
+    static_assert(androidSwapInterval(60, false, false) == 1);
+    static_assert(androidSwapInterval(90, false, false) == 1);
+    static_assert(androidSwapInterval(120, false, false) == 2);
+    static_assert(androidSwapInterval(144, false, false) == 2);
+    static_assert(androidSwapInterval(60, true, false) == 2);
+    static_assert(androidSwapInterval(120, true, false) == 4);
+    static_assert(androidSwapInterval(120, false, true) == 1);
+    static_assert(androidSwapInterval(0, false, false) == 1);
     static_assert(!desktop_video::presentationStalled(99999u));
     static_assert(desktop_video::presentationStalled(100000u));
     using desktop_video::OpenGlVsyncRecovery;
