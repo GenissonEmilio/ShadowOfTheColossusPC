@@ -819,12 +819,14 @@ namespace native_renderer::detail
         {
             if (!m_context.initialize(options, error))
                 return false;
+#if defined(PS2X_HAVE_VULKAN)
             {
                 const auto &limits = m_context.properties.limits;
                 native_renderer::detail::setRenderTargetLimit(std::min({limits.maxImageDimension2D, limits.maxFramebufferWidth,
                                                                         limits.maxFramebufferHeight, limits.maxViewportDimensions[0],
                                                                         limits.maxViewportDimensions[1]}));
             }
+#endif
 
             const VkFormatFeatureFlags colorFeatures = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
                 VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
@@ -3160,8 +3162,10 @@ namespace native_renderer::detail
 #endif
             // A size the GPU cannot hold lowers the render scale from the next frame on.
             const bool targetReady = !held && width && height && createTarget({width, height});
+#if defined(PS2X_HAVE_VULKAN)
             if (!held && width && height && !targetReady)
                 native_renderer::detail::noteRenderTargetFailure(width, height);
+#endif
             const bool drawReady = targetReady &&
                 prepareEffects() && prepareScreenEffects();
             const uint64_t prepareDrawsStart = profile && drawReady ? ps2_stats::nowUs() : 0;
