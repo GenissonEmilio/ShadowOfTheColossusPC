@@ -20,6 +20,7 @@
 
 #if defined(__ANDROID__)
 #include <EGL/egl.h>
+#include "../android_performance_hint.h"
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
 #include <malloc.h>
@@ -4738,7 +4739,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             const bool measureWorker = timed || logSlowWorker;
             const uint64_t start = (measureWorker || m_measureAndroidFrames) ? native_renderer::nowUs() : 0u;
             std::unique_lock<std::mutex> lock(m_mutex);
-            waitIdle(lock);
+            {
+#if defined(__ANDROID__)
+                ps2x::android::hint::IdleScope hintIdle;
+#endif
+                waitIdle(lock);
+            }
             const uint64_t waitEnd = measureWorker ? native_renderer::nowUs() : 0u;
             const uint64_t waitedPrevious = waitEnd ? waitEnd - start : 0u;
             const auto previous = r->stats;
@@ -4825,6 +4831,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 ++m_androidFrameStats.submitted;
                 m_androidFrameStats.handoffUs += native_renderer::nowUs() - start;
             }
+            if (lock.owns_lock())
+                lock.unlock();
+            ps2x::android::hint::reportFrame(); // the game thread's frame
 #endif
         }
         bool resetStateFrame() override
@@ -5514,6 +5523,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 lock.unlock();
                 const bool measure = timed || m_measureAndroidFrames;
                 uint64_t elapsed = 0;
+#if defined(__ANDROID__)
+                const int64_t hintStart = uploadsOnly ? 0 : ps2x::android::hint::nowNs();
+#endif
                 {
                     Lock gl;
                     const uint64_t start = !uploadsOnly && measure ? native_renderer::nowUs() : 0u;
@@ -5539,6 +5551,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                             r->stats.renderUs += elapsed - r->stats.presentUs - r->stats.readbackUs;
                     }
                 }
+#if defined(__ANDROID__)
+                if (hintStart)
+                    ps2x::android::hint::reportWork(ps2x::android::hint::nowNs() - hintStart);
+#endif
                 lock.lock();
 #if defined(__ANDROID__)
                 if (!uploadsOnly && m_measureAndroidFrames)
