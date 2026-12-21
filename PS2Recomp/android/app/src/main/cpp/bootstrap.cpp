@@ -53,6 +53,7 @@ Java_com_genisson_sotc_NativeGameActivity_nativeAttachRunner(JNIEnv *env, jclass
         {"nativeCoopStatus", "()I", true},
         {"nativeCoopDetail", "()Ljava/lang/String;", true},
         {"nativeCoopLeave", "()V", true},
+        {"nativeTitleMenuVisible", "()Z", true},
     };
     JNINativeMethod bindings[sizeof(methods) / sizeof(methods[0])]{};
     unsigned bindingCount = 0;

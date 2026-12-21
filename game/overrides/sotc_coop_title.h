@@ -35,7 +35,10 @@
 #if !defined(PLATFORM_VITA)
 #include "../../PS2Recomp/ps2xRuntime/src/lib/coop/coop_menu.h"
 #include "runtime/coop.h"
+#include "runtime/host_menu.h"
 #endif
+
+#include <chrono>
 
 #include <array>
 #include <cstdio>
@@ -487,6 +490,8 @@ namespace sotc_coop_title
         State &s = state();
         if (ctx->pc == kMenuUpdate && s.ready && GPR_U32(ctx, 4) == s.menu && get(rdram, kTitleActive) == 1u)
         {
+            hostmenu::settings().titleMenuSeenMs.store(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count(), std::memory_order_relaxed);
             if (s.pages.open())
             {
                 const uint16_t pressed = get<uint16_t>(rdram, kPad + 8u), repeat = get<uint16_t>(rdram, kPad + 0x10u);

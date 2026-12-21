@@ -7,10 +7,13 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
+import android.graphics.RecordingCanvas;
 import android.graphics.Rect;
+import android.graphics.RenderNode;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.os.Build;
 import android.os.SystemClock;
 import android.util.TypedValue;
 import android.view.MotionEvent;
@@ -80,6 +83,8 @@ public final class TouchControlsView extends View {
     private float editorDragSize;
     private float editorFinishSize;
     private Listener listener;
+    private RenderNode staticLayer;
+    private boolean staticDirty = true;
     private EditorListener editorListener;
     private Control selected;
     private boolean preview;
@@ -95,6 +100,7 @@ public final class TouchControlsView extends View {
     private boolean hideWithController;
     private boolean physicalControllerConnected;
     private boolean showMenuButton;
+    private boolean menuMode;
     private boolean editing;
     private boolean cameraIdlePosted;
     private boolean touchSequence;
@@ -176,7 +182,7 @@ public final class TouchControlsView extends View {
         }
         updateEditorTextSizes();
         setContentDescription(editing ? editorFinish : menuDescription);
-        invalidate();
+        redraw();
     }
 
     private void setControlLabel(Control control, Context labels) {
@@ -233,7 +239,7 @@ public final class TouchControlsView extends View {
             selected = null;
             setContentDescription(editing ? editorFinish : menuDescription);
             notifySelection();
-            invalidate();
+            redraw();
         }
     }
 
@@ -246,7 +252,7 @@ public final class TouchControlsView extends View {
         this.preview = preview;
         setClickable(!preview);
         setImportantForAccessibility(preview ? IMPORTANT_FOR_ACCESSIBILITY_NO : IMPORTANT_FOR_ACCESSIBILITY_AUTO);
-        invalidate();
+        redraw();
     }
 
     boolean hasSelection() {
@@ -279,7 +285,7 @@ public final class TouchControlsView extends View {
         positionControl(control, x, y);
         if (control == movement) input.configureGeometry(movement.x, movement.y, .67f * movement.radius, shortSide);
         notifySelection();
-        invalidate();
+        redraw();
     }
 
     private void notifySelection() {
@@ -324,7 +330,7 @@ public final class TouchControlsView extends View {
         if (showMenuButton == enabled) return;
         showMenuButton = enabled;
         preferences.edit().putBoolean("show-menu-button", enabled).apply();
-        invalidate();
+        redraw();
     }
 
     void setPhysicalControllerConnected(boolean connected) {
@@ -334,6 +340,30 @@ public final class TouchControlsView extends View {
         updateGameplayControlsVisibility(wasVisible);
     }
 
+    /**
+     * Menu mode (the game's title menu) keeps only the D-pad, confirm (Agro,
+     * the cross button), back (Action, the circle button) and Menu, so the
+     * other buttons do not cover the menu.
+     */
+    void setMenuMode(boolean enabled) {
+        if (menuMode == enabled) return;
+        menuMode = enabled;
+        if (!editing) releaseAll();
+        redraw();
+    }
+
+    boolean isMenuMode() {
+        return menuMode;
+    }
+
+    private boolean shownInMenuMode(Control control) {
+        return control == dpad || control.button == TouchInputState.CROSS || control.button == TouchInputState.CIRCLE;
+    }
+
+    private boolean visibleNow(Control control) {
+        return editing || !menuMode || shownInMenuMode(control);
+    }
+
     private boolean gameplayControlsVisible() {
         return gameplayControlsEnabled && !(hideWithController && physicalControllerConnected);
     }
@@ -341,7 +371,7 @@ public final class TouchControlsView extends View {
     private void updateGameplayControlsVisibility(boolean wasVisible) {
         if (wasVisible == gameplayControlsVisible()) return;
         if (!editing) releaseAll();
-        invalidate();
+        redraw();
     }
 
     public float getControlScale() {
@@ -362,7 +392,7 @@ public final class TouchControlsView extends View {
     public void setOpacity(float opacity) {
         this.opacity = clamp(opacity, .2f, 1, DEFAULT_OPACITY);
         preferences.edit().putFloat("opacity", this.opacity).apply();
-        invalidate();
+        redraw();
     }
 
     public float getCameraSensitivity() {
@@ -441,6 +471,10 @@ public final class TouchControlsView extends View {
     @Override
     protected void onDetachedFromWindow() {
         releaseAll();
+        if (staticLayer != null) {
+            staticLayer.discardDisplayList();
+            staticLayer = null;
+        }
         super.onDetachedFromWindow();
     }
 
@@ -468,7 +502,7 @@ public final class TouchControlsView extends View {
         }
         updateLabelSize(menu);
         updateEditorTextSizes();
-        invalidate();
+        redraw();
     }
 
     @Override
@@ -490,7 +524,7 @@ public final class TouchControlsView extends View {
         layoutControl(menu, controlScale);
         input.configureGeometry(movement.x, movement.y, .67f * movement.radius, shortSide);
         updateEditorTextSizes();
-        invalidate();
+        redraw();
     }
 
     private void layoutControl(Control control, float scale) {
@@ -525,7 +559,7 @@ public final class TouchControlsView extends View {
         boolean changed = (menuPointer == -1) != (pointer == -1);
         menuPointer = pointer;
         if (changed && !editing) {
-            invalidate();
+            redraw();
         }
     }
 
@@ -590,7 +624,7 @@ public final class TouchControlsView extends View {
                     selected = control;
                     notifySelection();
                 }
-                invalidate();
+                redraw();
             } else if (dragControl != null && pinchPointer == -1) {
                 // A second finger turns the drag into a pinch that resizes the held control.
                 int dragIndex = event.findPointerIndex(dragPointer);
@@ -629,7 +663,7 @@ public final class TouchControlsView extends View {
                     resize(dragControl, pinchStartSize * distance / pinchStartDistance);
                 } else if (index >= 0 && positionControl(dragControl, event.getX(index) + dragOffsetX,
                         event.getY(index) + dragOffsetY)) {
-                    postInvalidateOnAnimation();
+                    redraw();
                 }
             }
             return;
@@ -701,7 +735,7 @@ public final class TouchControlsView extends View {
         dragPointer = -1;
         dragControl = null;
         input.configureGeometry(movement.x, movement.y, .67f * movement.radius, shortSide);
-        invalidate();
+        redraw();
     }
 
     private void saveControl(Control control) {
@@ -720,7 +754,7 @@ public final class TouchControlsView extends View {
         Control closest = null;
         float bestDistance = Float.POSITIVE_INFINITY;
         for (Control control : controls) {
-            if (control != dpad && hit(control, x, y)) {
+            if (control != dpad && visibleNow(control) && hit(control, x, y)) {
                 float distance = normalizedDistanceSquared(control, x, y);
                 if (distance < bestDistance) {
                     bestDistance = distance;
@@ -786,7 +820,8 @@ public final class TouchControlsView extends View {
 
     private void dispatchInput() {
         input.expireCamera(SystemClock.uptimeMillis());
-        boolean redraw = input.buttons != drawnButtons || input.moveX != drawnMoveX || input.moveY != drawnMoveY;
+        boolean buttonsChanged = input.buttons != drawnButtons;
+        boolean redraw = buttonsChanged || input.moveX != drawnMoveX || input.moveY != drawnMoveY;
         if (redraw || input.cameraX != sentCameraX || input.cameraY != sentCameraY) {
             drawnButtons = input.buttons;
             drawnMoveX = input.moveX;
@@ -796,7 +831,10 @@ public final class TouchControlsView extends View {
             if (listener != null) {
                 listener.onInput(drawnButtons, drawnMoveX, drawnMoveY, sentCameraX, sentCameraY);
             }
-            if (redraw) {
+            if (buttonsChanged) {
+                redraw();
+            } else if (redraw) {
+                // Only the stick knob moved: keep the cached static layer.
                 postInvalidateOnAnimation();
             }
         }
@@ -817,6 +855,40 @@ public final class TouchControlsView extends View {
         if (shortSide == 0) {
             return;
         }
+        // Everything except the stick knob changes only on press, drag or a
+        // settings change. On the GPU path it lives in a cached compositing
+        // layer, so moving the stick replays one texture plus the knob instead
+        // of every outline, glyph and label.
+        if (Build.VERSION.SDK_INT >= 29 && canvas.isHardwareAccelerated()) {
+            if (staticLayer == null) {
+                staticLayer = new RenderNode("touch-controls");
+                staticLayer.setUseCompositingLayer(true, null);
+                staticDirty = true;
+            }
+            if (staticDirty || staticLayer.getWidth() != getWidth() || staticLayer.getHeight() != getHeight()) {
+                staticLayer.setPosition(0, 0, getWidth(), getHeight());
+                RecordingCanvas layer = staticLayer.beginRecording(getWidth(), getHeight());
+                try {
+                    drawStatic(layer);
+                } finally {
+                    staticLayer.endRecording();
+                }
+                staticDirty = false;
+            }
+            canvas.drawRenderNode(staticLayer);
+        } else {
+            drawStatic(canvas);
+        }
+        if ((editing || gameplayControlsVisible()) && visibleNow(movement)) drawKnob(canvas);
+    }
+
+    /** Marks the cached static controls stale and schedules a frame. */
+    private void redraw() {
+        staticDirty = true;
+        postInvalidateOnAnimation();
+    }
+
+    private void drawStatic(Canvas canvas) {
         canvas.save();
         canvas.clipRect(safeLeft, safeTop, safeRight, safeBottom);
         if (editing) {
@@ -825,7 +897,9 @@ public final class TouchControlsView extends View {
         if (editing || gameplayControlsVisible()) {
             drawDpad(canvas);
             for (Control control : controls) {
-                if (control == movement) {
+                if (!visibleNow(control)) {
+                    continue;
+                } else if (control == movement) {
                     drawMovement(canvas);
                 } else if (control != dpad) {
                     drawButton(canvas, control, (drawnButtons & control.button) != 0);
@@ -860,7 +934,6 @@ public final class TouchControlsView extends View {
         canvas.translate(movement.x, movement.y);
         canvas.scale(movement.radius, movement.radius);
         float visibility = visibility();
-        boolean moving = drawnMoveX != 0 || drawnMoveY != 0;
         drawRim(canvas, visibility, false, movement);
         stroke(INNER, visibility, .016f);
         canvas.drawCircle(0, 0, .64f, paint);
@@ -874,6 +947,16 @@ public final class TouchControlsView extends View {
             canvas.rotate(90);
         }
 
+        canvas.restore();
+    }
+
+    private void drawKnob(Canvas canvas) {
+        canvas.save();
+        canvas.clipRect(safeLeft, safeTop, safeRight, safeBottom);
+        canvas.translate(movement.x, movement.y);
+        canvas.scale(movement.radius, movement.radius);
+        float visibility = visibility();
+        boolean moving = drawnMoveX != 0 || drawnMoveY != 0;
         float x = drawnMoveX * .67f;
         float y = drawnMoveY * .67f;
         fill(moving ? PRESSED_FILL : KNOB, visibility);

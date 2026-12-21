@@ -58,6 +58,7 @@ public final class NativeGameActivity extends NativeActivity {
     private static native int nativeCoopStatus();
     private static native String nativeCoopDetail();
     private static native void nativeCoopLeave();
+    private static native boolean nativeTitleMenuVisible();
     // Values of nativeCoopStatus. Sessions start from the game's title menu.
     static final int COOP_OFF = 0, COOP_HOSTING = 1, COOP_HOSTING_GUEST = 2, COOP_CONNECTING = 3, COOP_JOINED = 4;
     private TouchControlsView controls;
@@ -92,6 +93,8 @@ public final class NativeGameActivity extends NativeActivity {
     private final Runnable refreshAchievement = this::refreshAchievementToast;
     private final Runnable refreshCoop = this::refreshCoop;
     private boolean coopBridge = true;
+    private final Runnable refreshTitleMenu = this::refreshTitleMenu;
+    private boolean titleMenuBridge = true;
     private WifiManager.MulticastLock lobbyLock;
 
     @Override protected void onCreate(Bundle state) {
@@ -336,6 +339,24 @@ public final class NativeGameActivity extends NativeActivity {
         if (resumed && coopBridge) decor.postDelayed(refreshCoop, 1000);
     }
 
+    // On the title menu the HUD keeps only the D-pad, confirm, back and Menu,
+    // so gameplay buttons do not cover the menu rows.
+    private void refreshTitleMenu() {
+        View decor = getWindow().getDecorView();
+        decor.removeCallbacks(refreshTitleMenu);
+        if (!titleMenuBridge || controls == null) return;
+        if (!editing && (menu == null || !menu.isShowing())) {
+            try {
+                controls.setMenuMode(nativeTitleMenuVisible());
+            } catch (UnsatisfiedLinkError legacyRunner) {
+                titleMenuBridge = false;
+                controls.setMenuMode(false);
+                return;
+            }
+        }
+        if (resumed) decor.postDelayed(refreshTitleMenu, 250);
+    }
+
     // Many phones drop Wi-Fi broadcasts unless an app holds a multicast lock.
     // A waiting host needs them to answer the LAN Lobby of the other player.
     private void holdLobbyLock(boolean hold) {
@@ -577,6 +598,7 @@ public final class NativeGameActivity extends NativeActivity {
         resumed = false;
         getWindow().getDecorView().removeCallbacks(reportRenderer);
         getWindow().getDecorView().removeCallbacks(refreshCoop);
+        getWindow().getDecorView().removeCallbacks(refreshTitleMenu);
         holdLobbyLock(false);
         releaseInputs();
         if (gameAttached) {
@@ -592,6 +614,7 @@ public final class NativeGameActivity extends NativeActivity {
             updatePauseState();
             reportRendererFallback();
             refreshCoop();
+            refreshTitleMenu();
         }
     }
     @Override public void onBackPressed() {
@@ -602,6 +625,7 @@ public final class NativeGameActivity extends NativeActivity {
         resumed = false;
         if (achievementToast != null) achievementToast.removeCallbacks(refreshAchievement);
         getWindow().getDecorView().removeCallbacks(refreshCoop);
+        getWindow().getDecorView().removeCallbacks(refreshTitleMenu);
         holdLobbyLock(false);
         if (displays != null) displays.unregisterDisplayListener(refreshListener);
         if (menu != null) menu.dispose();
