@@ -43,7 +43,7 @@ GAME_SETTINGS = {
     "render_scale": (1, 0.5, 4), "msaa": (0, 0, 3), "texture_filter": (2, 0, 6),
     "model_detail": (0, 0, 2), "water_detail": (0, 0, 2), "fxaa": (0, 0, 1),
     "bloom": (1, 0, 1), "bloom_strength": (1, 0, 2), "bloom_rounds": (1, 1, 6),
-    "bloom_spread": (1, 0, 4), "vertex_fog": (1, 0, 1), "fog_amount": (0.55, 0, 2),
+    "bloom_spread": (1, 0, 4), "vertex_fog": (1, 0, 1), "smooth_fog": (1, 0, 1), "fog_amount": (0.55, 0, 2),
     "zfog": (1, 0, 1), "glow": (1, 0, 1), "dof": (1, 0, 1), "shadows": (1, 0, 1),
     "particles": (1, 0, 1), "screen_blur": (1, 0, 1), "feedback": (1, 0, 1),
     "reflections": (1, 0, 1), "refraction": (1, 0, 1),

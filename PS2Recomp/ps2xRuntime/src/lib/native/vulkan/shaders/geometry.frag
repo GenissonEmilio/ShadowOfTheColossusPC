@@ -106,7 +106,14 @@ void main()
 
     vec3 rgb = clamp(texel.rgb * colour.rgb, vec3(0.0), vec3(1.0));
     if (draw.state.z != 0u)
-        rgb = mix(draw.fog.rgb, rgb, fogTimesW * gl_FragCoord.w);
+    {
+        // The GS spreads the clamped vertex fog linearly across the screen;
+        // per pixel (2) the curve stays smooth across large walls and ceilings.
+        float fog = draw.state.z == 2u
+            ? clamp(draw.fog.w + draw.textureParams.w / max(depth, 0.001), 0.0, 255.0) / 255.0
+            : fogTimesW * gl_FragCoord.w;
+        rgb = mix(draw.fog.rgb, rgb, fog);
+    }
     if (draw.depthFog.w > 0.0)
     {
         float amount = clamp((depth - draw.depthFog.x) / draw.depthFog.y, 0.0, 1.0);
