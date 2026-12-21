@@ -60,6 +60,13 @@ extern "C" unsigned int _newlib_heap_size_user;      // ps2_vita_runtime.cpp
 #define PS2X_NATIVE_GL_DESKTOP 1
 #include "../desktop_frame_pacing.h"
 #endif
+// Kept meshes get vertex array objects of their own (Android: the driver's
+// per-call cost dominated the render thread).
+#if defined(__ANDROID__)
+#define PS2X_GL_MESH_VAO 1
+#else
+#define PS2X_GL_MESH_VAO 0
+#endif
 #if defined(PS2X_NATIVE_GL_DESKTOP) || defined(__ANDROID__)
 #define PS2X_NATIVE_GL_SHARED 1
 #include "shared_presentation_slot.h"
@@ -741,6 +748,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         uint32_t firstIndex = 0;
         GLuint indexBuffer = 0;
         bool skinned = false; // uploadSkinnedMesh: SkinVertex, posed by skinProgram
+#if PS2X_GL_MESH_VAO
+        // The vertex layout and index buffer of a kept mesh, made at its
+        // first draw: one bind per mesh change instead of 13 GL calls.
+        mutable GLuint vao = 0;
+#endif
         uint64_t frame = 0;   // the arena it went into (debugging)
         uint64_t used = 0;    // the last frame that drew it (eviction)
         uint64_t bytes = 0;
@@ -958,6 +970,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         GLuint quadPrograms[12] = {}; // by mode (8 and 11: the bloom mask's, see kQuadFragment)
 #endif
         GLuint quadBuffer = 0, blurBuffer = 0, vao = 0;
+#if PS2X_GL_MESH_VAO
+        GLuint boundVao = 0;
+        GLuint arenaVaos[3][2] = {}; // by arena buffer, plain or skinned
+        std::vector<GLuint> deadVaos;
+#endif
         // Uniform locations by (program, name): the names are string literals,
         // so their address is the key (no string built per call: that was 41%
         // of the Vita's time).
@@ -1288,6 +1305,15 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         std::vector<Upload> uploads;
         std::vector<FrameMesh> frameMeshes;
         std::vector<GLuint> deadBuffers, deadTextures; // evicted (GlBackend::evictKept): deleted before the next frame
+#if PS2X_GL_MESH_VAO
+        void releaseVao(const Mesh &mesh)
+        {
+            if (!mesh.vao)
+                return;
+            deadVaos.push_back(mesh.vao);
+            mesh.vao = 0;
+        }
+#endif
         void applyUploads();
         void applyUploadList(std::vector<Upload> &list); // and empties it
         void uploadMesh(uint64_t id, const native_renderer::Vertex *vertices, uint32_t count);
@@ -2421,6 +2447,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             glUniform4fv(uniform(false, "uA"), 1, a ? a : zero);
             glUniform4fv(uniform(false, "uB"), 1, b ? b : zero);
             glUniform4fv(uniform(false, "uQuad"), 1, quadParams ? quadParams : zero);
+#if PS2X_GL_MESH_VAO
+            bindGlobalVao();
+#endif
             glBindBuffer(GL_ARRAY_BUFFER, corners ? blurBuffer : quadBuffer);
             glEnableVertexAttribArray(0);
             glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
@@ -2655,10 +2684,71 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         // A mesh's triangles: the list as it is, or the indexed one's
         // indices (the frame's index buffer, bound with the frame's
         // vertices: the indices count from the start of the arena).
+#if PS2X_GL_MESH_VAO
+        void bindVao(GLuint v)
+        {
+            if (v == boundVao)
+                return;
+            glBindVertexArray(v);
+            boundVao = v;
+        }
+        // Quads, uploads and other passes use the shared vertex array.
+        void bindGlobalVao() { bindVao(vao); }
+        static void setMeshAttributes(bool skinned)
+        {
+            const GLsizei stride = skinned ? sizeof(native_renderer::SkinVertex) : sizeof(native_renderer::Vertex);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void *>(offsetof(native_renderer::Vertex, x)));
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void *>(offsetof(native_renderer::Vertex, nx)));
+            glEnableVertexAttribArray(2);
+            glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_FALSE, stride, reinterpret_cast<const void *>(offsetof(native_renderer::Vertex, r)));
+            glEnableVertexAttribArray(3);
+            glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void *>(offsetof(native_renderer::Vertex, u)));
+            for (GLuint i = 4; i < 6; ++i)
+            {
+                if (!skinned)
+                {
+                    glDisableVertexAttribArray(i);
+                    continue;
+                }
+                glEnableVertexAttribArray(i);
+                glVertexAttribPointer(i, 3, GL_FLOAT, GL_FALSE, stride,
+                                      reinterpret_cast<const void *>(i == 4 ? offsetof(native_renderer::SkinVertex, bone) : offsetof(native_renderer::SkinVertex, weight)));
+            }
+        }
+        // The mesh's vertex array: its own for a kept mesh, the frame
+        // arena's for a dynamic one. Made the first time it is drawn.
+        void bindMeshVertices(const Mesh &mesh)
+        {
+            GLuint &v = mesh.dynamic ? arenaVaos[arenaIndex][mesh.skinned ? 1 : 0] : mesh.vao;
+            if (v)
+            {
+                bindVao(v);
+                return;
+            }
+            if (mesh.dynamic && !arenaBuffers[arenaIndex])
+                glGenBuffers(1, &arenaBuffers[arenaIndex]); // the array keeps this buffer's name
+            glGenVertexArrays(1, &v);
+            bindVao(v);
+            glBindBuffer(GL_ARRAY_BUFFER, mesh.dynamic ? arenaBuffers[arenaIndex] : mesh.buffer);
+            setMeshAttributes(mesh.skinned);
+            if (!mesh.dynamic && mesh.indexed)
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh.indexBuffer);
+        }
+#endif
+
         void bindMeshIndices(const Mesh &mesh)
         {
+#if PS2X_GL_MESH_VAO
+            bindMeshVertices(mesh);
+            // A kept mesh's vertex array holds its index buffer.
+            if (mesh.indexed && mesh.dynamic)
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffers[arenaIndex]);
+#else
             if (mesh.indexed)
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh.dynamic ? indexBuffers[arenaIndex] : mesh.indexBuffer);
+#endif
         }
 
         void drawMesh(const Mesh &mesh, GLint firstVertex)
@@ -2671,6 +2761,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         // uniforms/masks do not change that binding.
         void drawMeshRange(const Mesh &mesh, GLint firstVertex, uint32_t from, uint32_t count)
         {
+#if PS2X_GL_MESH_VAO
+            bindMeshVertices(mesh); // a quad between may have bound the shared array
+#endif
             if (!mesh.indexed)
             {
                 glDrawArrays(GL_TRIANGLES, firstVertex + static_cast<GLint>(from), static_cast<GLsizei>(count));
@@ -2730,6 +2823,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     glDeleteBuffers(1, &m.buffer);
                 if (m.indexBuffer)
                     glDeleteBuffers(1, &m.indexBuffer);
+#if PS2X_GL_MESH_VAO
+                releaseVao(m);
+#endif
                 forget(m);
                 it = meshes.erase(it);
             }
@@ -2742,6 +2838,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
     {
         Mesh &mesh = meshes[id];
         forget(mesh);
+#if PS2X_GL_MESH_VAO
+        bindGlobalVao();
+        releaseVao(mesh); // the layout may change (plain or skinned)
+#endif
         mesh.used = arenaFrame;
         mesh.dynamic = mesh.indexed = mesh.skinned = false;
         if (!mesh.buffer)
@@ -2780,6 +2880,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
     {
         Mesh &mesh = meshes[id];
         forget(mesh);
+#if PS2X_GL_MESH_VAO
+        bindGlobalVao();
+        releaseVao(mesh); // the layout may change (plain or skinned)
+#endif
         mesh.used = arenaFrame;
         mesh.dynamic = false;
         mesh.skinned = true;
@@ -2909,6 +3013,14 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
     // asked for it: what eviction let go, the uploads, the per-frame meshes.
     void Renderer::applyUploads()
     {
+#if PS2X_GL_MESH_VAO
+        bindGlobalVao(); // index buffer binds below must not land in a mesh's array
+        if (!deadVaos.empty())
+        {
+            glDeleteVertexArrays(static_cast<GLsizei>(deadVaos.size()), deadVaos.data());
+            deadVaos.clear();
+        }
+#endif
         if (!deadBuffers.empty())
             glDeleteBuffers(static_cast<GLsizei>(deadBuffers.size()), deadBuffers.data());
         if (!deadTextures.empty())
@@ -2919,6 +3031,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         for (const FrameMesh &f : frameMeshes)
         {
             Mesh &mesh = meshes[f.id];
+#if PS2X_GL_MESH_VAO
+            releaseVao(mesh);
+#endif
             mesh.dynamic = true;
             mesh.frame = arenaFrame;
             mesh.first = f.first;
@@ -2972,6 +3087,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             std::any_of(draws.begin(), draws.end(), [](const Draw &d) { return d.state.screenCopy && d.state.order == 19u; });
         waterCopyTraceDraws = 0;
         if (waterCopyTraceActive) ++waterCopyTraceFrames;
+#endif
+#if PS2X_GL_MESH_VAO
+        bindGlobalVao();
 #endif
         if (!arena.empty())
         {
@@ -3282,6 +3400,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 const size_t base = 0u;
                 const GLint firstVertex = mesh->second.dynamic ? static_cast<GLint>(mesh->second.first) : 0;
                 const GLuint vertexBuffer = mesh->second.dynamic ? arenaBuffers[arenaIndex] : mesh->second.buffer;
+#if PS2X_GL_MESH_VAO
+                (void)base;
+                (void)stride;
+                bindMeshVertices(mesh->second);
+                cache.buffer = vertexBuffer;
+#else
                 if (vertexBuffer != cache.buffer) // the frame's dynamic meshes share one buffer: set once
                 {
                     cache.buffer = vertexBuffer;
@@ -3306,6 +3430,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                                               reinterpret_cast<const void *>(i == 4 ? offsetof(native_renderer::SkinVertex, bone) : offsetof(native_renderer::SkinVertex, weight)));
                     }
                 }
+#endif
                 if (stencilOnly)
                     glUniform4fv(shadowClipLocation, 4, d.clip);
                 else
@@ -3994,6 +4119,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
                 const float zero[4] = {0, 0, 0, 0};
                 glUniform4fv(uniform(false, "uQuad"), 1, zero);
+#if PS2X_GL_MESH_VAO
+                bindGlobalVao();
+#endif
                 glBindBuffer(GL_ARRAY_BUFFER, quadBuffer);
                 glEnableVertexAttribArray(0);
                 glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
@@ -4181,6 +4309,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             glDisable(GL_CULL_FACE);
             glDisable(GL_STENCIL_TEST);
             glDepthMask(GL_FALSE);
+#if PS2X_GL_MESH_VAO
+            bindGlobalVao();
+#endif
             glBindBuffer(GL_ARRAY_BUFFER, quadBuffer);
             glEnableVertexAttribArray(0);
             glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
@@ -5406,6 +5537,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         r->deadBuffers.push_back(it->second.buffer);
                     if (it->second.indexBuffer)
                         r->deadBuffers.push_back(it->second.indexBuffer);
+#if PS2X_GL_MESH_VAO
+                    r->releaseVao(it->second);
+#endif
                     r->forget(it->second);
                     r->meshes.erase(it);
                     m_knownMeshes.erase(c.id);
