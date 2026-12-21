@@ -60,7 +60,17 @@ namespace sotc_coop_wander
     constexpr uint32_t kControlled = 0x01465EA4u; // SetSeamlessStageControlObject
     constexpr uint32_t kAttract = 0x01465E38u;
     constexpr uint32_t kModelDisp = 0x01097118u;   // modelDisp (a0 instance, a1 matrix)
+    constexpr uint32_t kModelClipSkin = 0x01098450u; // modelClipSkin (a0 instance, a1 matrix)
+    constexpr uint32_t kModelClipSolid = 0x01098840u; // modelClipSolid (the same)
     constexpr uint32_t kUpdateCamera = 0x01162E30u; // update_camera_obj (a0 camera, eye at +0x1E0)
+    constexpr uint32_t kCameraObject = 0x01073660u; // the game camera (eye +0x1E0, forward +0x1F0, up +0x200)
+    constexpr uint32_t kCameraBytes = 0x800u;
+    // The parts of the camera object its update derives from the eye and axes
+    // (eye copies, axes, view and world matrices).
+    constexpr std::array<std::pair<uint32_t, uint32_t>, 3> kCameraViews{{{0x20u, 0x80u}, {0x1E0u, 0x390u}, {0x740u, 0x780u}}};
+    // The guest camera's turn per guest frame at full stick (about 2 turns of
+    // 180 degrees a second at 30 guest frames a second).
+    constexpr float kTurnStep = 0.09f;
     constexpr uint32_t kTitleActive = 0x01466DB4u; // set while titlemenu runs (opening, backdrop, menu)
     constexpr uint32_t kBoss = 0x01465AD0u;
     constexpr uint32_t kCurrentThread = 0x001E1550u;
@@ -74,7 +84,7 @@ namespace sotc_coop_wander
 
     struct Hooks
     {
-        Fn load, wake, ai, play, firstObject, requestDelete, addHp, setHp, modelDisp, camera;
+        Fn load, wake, ai, play, firstObject, requestDelete, addHp, setHp, modelDisp, camera, clipSkin, clipSolid;
     };
     inline Hooks &hooks()
     {
@@ -101,6 +111,12 @@ namespace sotc_coop_wander
         bool hostBodySeen = false, guestBodySeen = false;
         uint32_t headChain = 0; // the host head's chain at its last drawing
         bool guestView = false; // the frame being drawn uses the guest's camera
+        std::array<uint32_t, 16> aliases{}; // the host body's alias instances seen drawn
+        float viewYaw = 0.0f, viewPitch = 0.0f; // the guest's turn of its camera (right stick)
+        // The camera object as each camera's last update left it (its eye,
+        // axes and the matrices derived from them, which the controls read).
+        std::array<uint8_t, kCameraBytes> hostCamera{}, guestCamera{};
+        bool hostCameraReady = false, guestCameraReady = false;
         // The guest's horse, built from the first horse's recipe once the
         // guest Wander stands.
         uint32_t horse = 0;
@@ -552,6 +568,32 @@ namespace sotc_coop_wander
         std::fprintf(stderr, "[coop-wander] state loaded: first %08x, second %08x\n", a.host, a.guest);
     }
 
+    // While the frames alternate, a Wander runs with its own player's camera
+    // in the camera object: the game steers it relative to that camera.
+    struct OwnCamera
+    {
+        uint8_t *ram;
+        std::array<uint8_t, kCameraBytes> saved;
+        bool active;
+        OwnCamera(uint8_t *r, const std::array<uint8_t, kCameraBytes> &own, bool ready) : ram(r), active(ready)
+        {
+            if (!active)
+                return;
+            for (const auto &[from, to] : kCameraViews)
+            {
+                std::memcpy(saved.data() + from, ram + kCameraObject + from, to - from);
+                std::memcpy(ram + kCameraObject + from, own.data() + from, to - from);
+            }
+        }
+        ~OwnCamera()
+        {
+            if (active)
+                for (const auto &[from, to] : kCameraViews)
+                    std::memcpy(ram + kCameraObject + from, saved.data() + from, to - from);
+        }
+    };
+    inline bool splitting(const Actors &a) { return a.hostCameraReady && a.guestCameraReady; }
+
     // The guest Wander's sub-thread slice runs with its own life, grip,
     // oxygen and pad.
     inline void wake(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
@@ -562,12 +604,16 @@ namespace sotc_coop_wander
         if (!a.guest && !a.inSlice && GPR_U32(c, 4) == member(ram))
             build(ram, c, rt);
         if (!a.guest || GPR_U32(c, 4) != a.guest || a.inSlice || !guestWander(ram))
+        {
+            OwnCamera view(ram, a.hostCamera, splitting(a) && a.guest && GPR_U32(c, 4) == a.host);
             return h.wake(ram, c, rt);
+        }
         regroup(ram, c, rt);
         buildHorse(ram, c, rt);
         {
             GuestStats stats(ram, a);
             GuestPad pad(ram, a);
+            OwnCamera view(ram, a.guestCamera, splitting(a));
             h.wake(ram, c, rt);
         }
         sendStatus(ram, a);
@@ -584,7 +630,10 @@ namespace sotc_coop_wander
         const bool fromAi = c->pc == kAiControl;
         if (!a.guest || GPR_U32(c, 4) != a.guest || !guestWander(ram) ||
             (fromAi && GPR_U32(c, 31) != 0x01367B40u))
+        {
+            OwnCamera view(ram, a.hostCamera, splitting(a) && a.guest && GPR_U32(c, 4) == a.host);
             return (fromAi ? h.ai : h.play)(ram, c, rt);
+        }
         if (fromAi)
         {
             // DebugControl's tail call into the playable control, with the same camera in a1.
@@ -596,6 +645,7 @@ namespace sotc_coop_wander
         readGuestPad(a);
         GuestStats stats(ram, a);
         GuestPad pad(ram, a);
+        OwnCamera view(ram, a.guestCamera, splitting(a));
         h.play(ram, c, rt);
     }
 
@@ -758,7 +808,42 @@ namespace sotc_coop_wander
         }
         if (!hostChain || !guestChain || get(ram, instance + 0xCu) != hostChain)
             return h.modelDisp(ram, c, rt);
+        if (std::find(a.aliases.begin(), a.aliases.end(), instance) == a.aliases.end())
+            if (auto free = std::find(a.aliases.begin(), a.aliases.end(), 0u); free != a.aliases.end())
+                *free = instance;
         return drawAgain(ram, c, rt, guestChain, nullptr);
+    }
+
+    // modelClipSkin (a0 instance, a1 its matrix; f0 below zero: not seen).
+    // The guest Wander's body and head are drawn with the host's (modelDisp),
+    // so in the guest's frames the host's are kept when the guest's would be
+    // seen: clipped once more from the guest's place.
+    template <bool Skin>
+    inline void modelClip(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        Hooks &h = hooks();
+        Actors &a = actors();
+        const R5900Context before = *c;
+        const Fn clip = Skin ? h.clipSkin : h.clipSolid;
+        clip(ram, c, rt);
+        if (!a.guestView || !a.guest || !a.host || c->f[0] >= 0.0f)
+            return;
+        const uint32_t instance = GPR_U32(&before, 4);
+        const uint32_t head = get(ram, a.host + 0xD98u);
+        if (instance != get(ram, a.host + 0x1D4u) && !(head && instance >= head && instance < head + 0x8000u) &&
+            std::find(a.aliases.begin(), a.aliases.end(), instance) == a.aliases.end())
+            return;
+        const uint32_t matrix = GPR_U32(&before, 5) & PS2_RAM_MASK & ~0xFu;
+        if (!valid(matrix, 64u))
+            return;
+        std::array<float, 3> saved;
+        std::memcpy(saved.data(), ram + matrix + 48u, sizeof(saved));
+        for (int k = 0; k < 3; ++k)
+            put(ram, matrix + 48u + 4u * k,
+                saved[k] + get<float>(ram, a.guest + 0xA0u + 4u * k) - get<float>(ram, a.host + 0xA0u + 4u * k));
+        *c = before;
+        clip(ram, c, rt);
+        std::memcpy(ram + matrix + 48u, saved.data(), sizeof(saved));
     }
 
     // The guest Wander leaves with the host's (stage unload, game over).
@@ -836,8 +921,18 @@ namespace sotc_coop_wander
         // tag it reads then is the one for the frame it ends.
         native_renderer::frameView.store(a.guestView ? 1u : 0u, std::memory_order_relaxed);
         a.guestView = split && !a.guestView;
+        if (!guestWander(ram))
+            a.viewYaw = a.viewPitch = 0.0f;
         if (!a.guestView)
-            return h.camera(ram, c, rt);
+        {
+            h.camera(ram, c, rt);
+            a.hostCameraReady = split && camera == kCameraObject;
+            if (a.hostCameraReady)
+                std::memcpy(a.hostCamera.data(), ram + kCameraObject, a.hostCamera.size());
+            else
+                a.guestCameraReady = false;
+            return;
+        }
         std::array<float, 3> eye;
         std::memcpy(eye.data(), ram + camera + 0x1E0u, sizeof(eye));
         std::array<float, 3> moved = eye;
@@ -845,10 +940,69 @@ namespace sotc_coop_wander
             moved[k] += get<float>(ram, a.guest + 0xA0u + 4u * k) - get<float>(ram, a.host + 0xA0u + 4u * k);
         if (!std::isfinite(moved[0] + moved[1] + moved[2]))
             return h.camera(ram, c, rt);
+        // The guest's right stick turns its camera around the guest Wander:
+        // yaw about the world's up axis, pitch about the camera's side.
+        const auto axis = [](uint8_t v)
+        {
+            const float f = (v - 128.0f) / 128.0f;
+            return std::fabs(f) < 0.25f ? 0.0f : f;
+        };
+        // Right turns the view right; up looks up (the eye goes down).
+        a.viewYaw = std::remainder(a.viewYaw - axis(a.sticks[2]) * kTurnStep, 6.2831853f);
+        a.viewPitch = std::clamp(a.viewPitch - axis(a.sticks[3]) * kTurnStep, -0.8f, 0.45f);
+        std::array<uint8_t, 0x20> axes; // forward (+0x1F0) and up (+0x200)
+        std::memcpy(axes.data(), ram + camera + 0x1F0u, axes.size());
+        if (a.viewYaw != 0.0f || a.viewPitch != 0.0f)
+        {
+            using V = std::array<float, 3>;
+            const auto load = [&](uint32_t at) { return V{get<float>(ram, at), get<float>(ram, at + 4u), get<float>(ram, at + 8u)}; };
+            const auto store = [&](uint32_t at, const V &v) { for (int k = 0; k < 3; ++k) put(ram, at + 4u * k, v[k]); };
+            // Rodrigues: v turned by angle about the unit axis k.
+            const auto turn = [](const V &v, const V &k, float angle)
+            {
+                const float co = std::cos(angle), si = std::sin(angle);
+                const float d = k[0] * v[0] + k[1] * v[1] + k[2] * v[2];
+                const V x{k[1] * v[2] - k[2] * v[1], k[2] * v[0] - k[0] * v[2], k[0] * v[1] - k[1] * v[0]};
+                V out;
+                for (int i = 0; i < 3; ++i)
+                    out[i] = v[i] * co + x[i] * si + k[i] * d * (1.0f - co);
+                return out;
+            };
+            const V pivot{get<float>(ram, a.guest + 0xA0u), get<float>(ram, a.guest + 0xA4u) + 1.2f, get<float>(ram, a.guest + 0xA8u)};
+            V offset{moved[0] - pivot[0], moved[1] - pivot[1], moved[2] - pivot[2]};
+            V forward = load(camera + 0x1F0u), up = load(camera + 0x200u);
+            const V vertical{0.0f, 1.0f, 0.0f};
+            offset = turn(offset, vertical, a.viewYaw);
+            forward = turn(forward, vertical, a.viewYaw);
+            up = turn(up, vertical, a.viewYaw);
+            V side{forward[1] * up[2] - forward[2] * up[1], forward[2] * up[0] - forward[0] * up[2], forward[0] * up[1] - forward[1] * up[0]};
+            const float length = std::sqrt(side[0] * side[0] + side[1] * side[1] + side[2] * side[2]);
+            if (length > 1e-4f)
+            {
+                for (float &v : side)
+                    v /= length;
+                offset = turn(offset, side, a.viewPitch);
+                forward = turn(forward, side, a.viewPitch);
+                up = turn(up, side, a.viewPitch);
+            }
+            for (int k = 0; k < 3; ++k)
+                moved[k] = pivot[k] + offset[k];
+            if (std::isfinite(moved[0] + moved[1] + moved[2] + forward[0] + forward[1] + forward[2] + up[0] + up[1] + up[2]))
+            {
+                store(camera + 0x1F0u, forward);
+                store(camera + 0x200u, up);
+            }
+            else
+                moved = eye;
+        }
         std::memcpy(ram + camera + 0x1E0u, moved.data(), sizeof(moved));
         h.camera(ram, c, rt);
+        a.guestCameraReady = camera == kCameraObject;
+        if (a.guestCameraReady)
+            std::memcpy(a.guestCamera.data(), ram + kCameraObject, a.guestCamera.size());
         // The camera's own state keeps following the host.
         std::memcpy(ram + camera + 0x1E0u, eye.data(), sizeof(eye));
+        std::memcpy(ram + camera + 0x1F0u, axes.data(), axes.size());
     }
 
     // After the other overrides, which may own some of these addresses.
@@ -857,7 +1011,7 @@ namespace sotc_coop_wander
         if (mode() == 0)
             return;
         const uint32_t needed[] = {kLoadObj, kWake, kAiControl, kPlayControl, kFirstObject,
-                                   kRequestDelete, kAddPlayerHp, kSetPlayerHp, kModelDisp};
+                                   kRequestDelete, kAddPlayerHp, kSetPlayerHp, kModelDisp, kModelClipSkin, kModelClipSolid};
         for (uint32_t address : needed)
             if (!runtime.hasFunction(address))
                 return;
@@ -882,6 +1036,10 @@ namespace sotc_coop_wander
         runtime.registerFunction(kSetPlayerHp, setHp);
         h.modelDisp = runtime.lookupFunction(kModelDisp);
         runtime.registerFunction(kModelDisp, modelDisp);
+        h.clipSkin = runtime.lookupFunction(kModelClipSkin);
+        runtime.registerFunction(kModelClipSkin, modelClip<true>);
+        h.clipSolid = runtime.lookupFunction(kModelClipSolid);
+        runtime.registerFunction(kModelClipSolid, modelClip<false>);
         if (runtime.hasFunction(kUpdateCamera))
         {
             h.camera = runtime.lookupFunction(kUpdateCamera);
