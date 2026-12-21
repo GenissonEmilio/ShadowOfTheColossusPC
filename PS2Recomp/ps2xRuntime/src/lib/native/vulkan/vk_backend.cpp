@@ -113,7 +113,8 @@ namespace native_renderer::detail
 #if defined(PS2X_HAVE_VULKAN)
             return vulkanTuning().smoothFog;
 #else
-            return true;
+            const char *value = std::getenv("SOTC_SMOOTH_FOG");
+            return !value || std::atoi(value) != 0;
 #endif
         }
 
