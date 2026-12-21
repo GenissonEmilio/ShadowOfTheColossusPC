@@ -379,7 +379,14 @@ namespace sotc_coop_wander
     {
         Actors &a = actors();
         const Recipe &r = horseRecipe();
-        if (a.horseTried || !a.guest || !r.wander || !isHorse(ram, r.wander) || ++a.horseReady < 180u)
+        // Off unless SOTC_COOP_HORSE=1: the horse still follows the host's
+        // Wander and the guest cannot ride it yet.
+        static const bool wantedHorse = []
+        {
+            const char *text = std::getenv("SOTC_COOP_HORSE");
+            return text && std::atoi(text) == 1;
+        }();
+        if (!wantedHorse || a.horseTried || !a.guest || !r.wander || !isHorse(ram, r.wander) || ++a.horseReady < 180u)
             return;
         a.horseTried = true;
         const uint32_t q = a.guest;
