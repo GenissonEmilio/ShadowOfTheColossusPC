@@ -184,6 +184,13 @@ namespace
                 for (size_t i = 0; i < 480; ++i)
                     tone[i * 2] = tone[i * 2 + 1] = static_cast<int16_t>(8000 * std::sin(i * 0.1));
                 coop::submitAudio(tone.data(), 480);
+                coop::Status status;
+                status.shown = true;
+                status.life = 120.0f;
+                status.lifeMax = 137.0f;
+                status.grip = 300.0f;
+                status.gripMax = 400.0f;
+                coop::submitStatus(status);
                 const coop::Pad pad = coop::remotePad();
                 sawCross |= pad.buttons == 0xBFFFu && pad.lx == 0x20u;
             }
@@ -230,6 +237,9 @@ namespace
         int w = 0, h = 0;
         uint64_t serial = 0;
         check(waitFor([&] { return coop::latestVideo(rgba, w, h, serial); }, 5000), "guest receives a picture");
+        check(waitFor([] { const coop::Status s = coop::latestStatus(); return s.shown && s.life == 120.0f && s.lifeMax == 137.0f &&
+                                                                         s.grip == 300.0f && s.gripMax == 400.0f; }, 3000),
+              "guest receives the second player's gauges");
         check(w == 320 && h == 180 && rgba.size() == 320u * 180u * 4u, "picture size");
         const uint64_t first = serial;
         check(waitFor([&] { return coop::latestVideo(rgba, w, h, serial) && serial != first; }, 3000), "pictures keep coming");
