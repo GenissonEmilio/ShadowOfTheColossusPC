@@ -489,7 +489,7 @@ public final class TouchControlsView extends View {
     @Override
     protected void onDetachedFromWindow() {
         releaseAll();
-        if (staticLayer != null) {
+        if (staticLayer != null && Build.VERSION.SDK_INT >= 29) {
             staticLayer.discardDisplayList();
             staticLayer = null;
         }
