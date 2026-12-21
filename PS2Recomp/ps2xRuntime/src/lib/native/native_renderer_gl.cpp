@@ -1317,6 +1317,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         native_renderer::GlowComposite glow;
         native_renderer::DepthOfField dof;
         bool hold = false; // holdFrame: uploads only, not drawn or shown
+        uint32_t view = 0; // native_renderer::frameView at endFrame
 
         native_renderer::detail::FrameOutput output;
         std::vector<uint8_t> readbackPixels;
@@ -1328,6 +1329,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             GLsync sampled = nullptr; // presenter finished reading
             uint64_t revision = 0;
             uint64_t publishedAt = 0;
+            uint32_t view = 0;
             bool leased = false;
         };
         // The presenter can keep the current and previous frames for
@@ -2014,6 +2016,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 output.width = w;
                 output.height = h;
                 slot.revision = ++output.revision;
+                slot.view = view;
                 if (bufferPresentation)
                     slot.publishedAt = native_renderer::nowUs();
             }
@@ -4498,6 +4501,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             r->glow = m_rec.glow;
             r->dof = m_rec.dof;
             r->hold = m_rec.hold || m_skipStateFrame;
+            r->view = native_renderer::frameView.load(std::memory_order_relaxed);
             m_skipStateFrame = false;
             m_rec.hold = false;
             clearFrame();
@@ -4674,6 +4678,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 frame.texture = slot->target.texture;
                 frame.width = slot->target.width;
                 frame.height = slot->target.height;
+                frame.view = slot->view;
                 if (revision == slot->revision && slot->leased)
                     return FrameRead::Unchanged;
                 slot->leased = true;

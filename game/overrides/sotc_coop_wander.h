@@ -29,6 +29,7 @@
 #if !defined(PLATFORM_VITA)
 #include "runtime/coop.h"
 #include "runtime/state_manager.h"
+#include "runtime/native_renderer.h"
 #endif
 
 #include <algorithm>
@@ -59,6 +60,7 @@ namespace sotc_coop_wander
     constexpr uint32_t kControlled = 0x01465EA4u; // SetSeamlessStageControlObject
     constexpr uint32_t kAttract = 0x01465E38u;
     constexpr uint32_t kModelDisp = 0x01097118u;   // modelDisp (a0 instance, a1 matrix)
+    constexpr uint32_t kUpdateCamera = 0x01162E30u; // update_camera_obj (a0 camera, eye at +0x1E0)
     constexpr uint32_t kTitleActive = 0x01466DB4u; // set while titlemenu runs (opening, backdrop, menu)
     constexpr uint32_t kBoss = 0x01465AD0u;
     constexpr uint32_t kCurrentThread = 0x001E1550u;
@@ -72,7 +74,7 @@ namespace sotc_coop_wander
 
     struct Hooks
     {
-        Fn load, wake, ai, play, firstObject, requestDelete, addHp, setHp, modelDisp;
+        Fn load, wake, ai, play, firstObject, requestDelete, addHp, setHp, modelDisp, camera;
     };
     inline Hooks &hooks()
     {
@@ -98,6 +100,7 @@ namespace sotc_coop_wander
         std::array<float, 16> hostBody{}, guestBody{};
         bool hostBodySeen = false, guestBodySeen = false;
         uint32_t headChain = 0; // the host head's chain at its last drawing
+        bool guestView = false; // the frame being drawn uses the guest's camera
         // The guest's horse, built from the first horse's recipe once the
         // guest Wander stands.
         uint32_t horse = 0;
@@ -810,6 +813,44 @@ namespace sotc_coop_wander
         hooks().setHp(ram, c, rt);
     }
 
+    // While a guest watches, every other frame is drawn with the guest's
+    // camera: the host's camera moved by the step from the host's Wander to
+    // the guest's, so it looks the same way and the host's controls keep
+    // their directions. The window shows the host's frames and the guest gets
+    // the others (native_renderer::frameView). Each player sees about half
+    // the frames. SOTC_COOP_GUEST_CAMERA=0 sends the host's picture instead.
+    inline void updateCamera(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        Hooks &h = hooks();
+        Actors &a = actors();
+        static const bool enabled = []
+        {
+            const char *text = std::getenv("SOTC_COOP_GUEST_CAMERA");
+            return !text || std::atoi(text) != 0;
+        }();
+        const uint32_t camera = GPR_U32(c, 4) & PS2_RAM_MASK;
+        const bool split = enabled && (coop::wantsVideo() || mode() == 2) &&
+                           native_renderer::frameViewsShown.load(std::memory_order_relaxed) && guestWander(ram) &&
+                           isWander(ram, a.host) && valid(camera + 0x1E0u, 16u) && !get(ram, kAttract);
+        // The renderer ends a frame after the next frame's camera is set: the
+        // tag it reads then is the one for the frame it ends.
+        native_renderer::frameView.store(a.guestView ? 1u : 0u, std::memory_order_relaxed);
+        a.guestView = split && !a.guestView;
+        if (!a.guestView)
+            return h.camera(ram, c, rt);
+        std::array<float, 3> eye;
+        std::memcpy(eye.data(), ram + camera + 0x1E0u, sizeof(eye));
+        std::array<float, 3> moved = eye;
+        for (int k = 0; k < 3; ++k)
+            moved[k] += get<float>(ram, a.guest + 0xA0u + 4u * k) - get<float>(ram, a.host + 0xA0u + 4u * k);
+        if (!std::isfinite(moved[0] + moved[1] + moved[2]))
+            return h.camera(ram, c, rt);
+        std::memcpy(ram + camera + 0x1E0u, moved.data(), sizeof(moved));
+        h.camera(ram, c, rt);
+        // The camera's own state keeps following the host.
+        std::memcpy(ram + camera + 0x1E0u, eye.data(), sizeof(eye));
+    }
+
     // After the other overrides, which may own some of these addresses.
     inline void install(PS2Runtime &runtime)
     {
@@ -841,6 +882,11 @@ namespace sotc_coop_wander
         runtime.registerFunction(kSetPlayerHp, setHp);
         h.modelDisp = runtime.lookupFunction(kModelDisp);
         runtime.registerFunction(kModelDisp, modelDisp);
+        if (runtime.hasFunction(kUpdateCamera))
+        {
+            h.camera = runtime.lookupFunction(kUpdateCamera);
+            runtime.registerFunction(kUpdateCamera, updateCamera);
+        }
     }
 #else
     inline void install(PS2Runtime &) {}

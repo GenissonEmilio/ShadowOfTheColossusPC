@@ -5,6 +5,7 @@
 // macOS), with no PS2 hardware in between. The picture can replace the
 // emulated one on screen (native_renderer::setShown).
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -12,6 +13,13 @@
 
 namespace native_renderer
 {
+    // Co-op: whose camera the frame being drawn uses (0 the host's, 1 the
+    // guest's). Set by the game before its draws; a shared presentation
+    // frame carries it to the window.
+    inline std::atomic<uint32_t> frameView{0};
+    // Set by the window once frames arrive tagged (the shared GL path): only
+    // then does the game draw frames for the guest's camera.
+    inline std::atomic<bool> frameViewsShown{false};
     // A set of 64-bit ids (meshes, textures, packets) in one flat table, a
     // power of two long, probed in a line: looked up a few thousand times a
     // frame, where std::unordered_set's prime bucket count costs an integer
@@ -402,6 +410,7 @@ namespace native_renderer
         // Elapsed time waiting for a new publication, even if the frame repeated.
         uint64_t waitUs = 0;
         PresentationWait wait = PresentationWait::NotRequested;
+        uint32_t view = 0; // frameView when the frame was drawn
     };
     // Called on the window's current GL context. An updated texture is leased
     // until releasePresentationFrame, after all draws that sample it. A zero
