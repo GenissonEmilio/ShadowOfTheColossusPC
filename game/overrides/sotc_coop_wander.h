@@ -98,6 +98,11 @@ namespace sotc_coop_wander
         std::array<float, 16> hostBody{}, guestBody{};
         bool hostBodySeen = false, guestBodySeen = false;
         uint32_t headChain = 0; // the host head's chain at its last drawing
+        // The guest's horse, built from the first horse's recipe once the
+        // guest Wander stands.
+        uint32_t horse = 0;
+        bool horseTried = false;
+        uint32_t horseReady = 0;
     };
     // How the stage loader built the first Wander.
     struct Recipe
@@ -133,6 +138,12 @@ namespace sotc_coop_wander
         std::move_backward(all.begin(), all.end() - 1, all.end());
         all[0] = taken;
     }
+    // The latest horse the stage loader built, other than the guest's.
+    inline Recipe &horseRecipe()
+    {
+        static Recipe r;
+        return r;
+    }
     inline Actors &actors()
     {
         static Actors a;
@@ -160,6 +171,12 @@ namespace sotc_coop_wander
     {
         return ram && valid(p, 0x1230u) && ram[p + 8u] == 9u && !(ram[p + 10u] & 1u) &&
                get<uint16_t>(ram, p + 0x400u) == 2u;
+    }
+    // Agro: the chara kind after the Wander's.
+    inline bool isHorse(const uint8_t *ram, uint32_t p)
+    {
+        return ram && valid(p, 0x1230u) && ram[p + 8u] == 9u && !(ram[p + 10u] & 1u) &&
+               get<uint16_t>(ram, p + 0x400u) == 3u;
     }
     // Walk only the player group: an address alone can be reused after a stage unloads.
     inline uint32_t member(const uint8_t *ram, uint32_t wanted = 0)
@@ -306,11 +323,75 @@ namespace sotc_coop_wander
             taken.args[k] = GPR_U32(c, regs[k]);
         h.load(ram, c, rt);
         const uint32_t p = GPR_U32(c, 2);
+        if (c->pc == ra && isHorse(ram, p) && p != actors().horse &&
+            (horseRecipe().wander != p || inner))
+        {
+            taken.wander = p;
+            horseRecipe() = taken;
+            return;
+        }
         // The innermost call built it; the outer ones hand back the node's copy.
         if (c->pc != ra || !isWander(ram, p) || member(ram) != p || actors().guest == p || (recipeOf(p) && !inner))
             return;
         taken.wander = p;
         keep(taken);
+    }
+
+    // Run the stage loader once more with a recipe, the object placed at x,
+    // y, z. The loader's node keeps the object it built (+8): it is cleared
+    // for the call, or the loader hands back the first one.
+    inline uint32_t spawn(uint8_t *ram, R5900Context *c, PS2Runtime *rt, const Recipe &r, float x, float y, float z)
+    {
+        const uint32_t sp = GPR_U32(c, 29) & ~15u;
+        const uint32_t frame = sp - 0x400u; // well below the caller's frame
+        if (!valid(frame - 0x1000u, 0x1400u))
+            return 0;
+        const uint32_t size = r.offset + 0x30u;
+        std::memcpy(ram + frame, r.block.data(), size);
+        put(ram, frame + 4u, frame + r.offset);
+        put(ram, frame + 8u, frame + r.offset + 0x10u);
+        put(ram, frame + 12u, frame + r.offset + 0x20u);
+        put(ram, frame + r.offset, x);
+        put(ram, frame + r.offset + 4u, y);
+        put(ram, frame + r.offset + 8u, z);
+        R5900Context local = *c;
+        const int regs[] = {4, 5, 6, 7, 8, 9};
+        for (size_t k = 0; k < r.args.size(); ++k)
+            SET_GPR_U32(&local, regs[k], r.args[k]);
+        SET_GPR_U32(&local, 5, frame);
+        SET_GPR_U32(&local, 29, frame - 0x10u);
+        constexpr uint32_t kBack = 0x01354CE0u; // as the loader's own recursive call
+        SET_GPR_U32(&local, 31, kBack);
+        local.pc = kLoadObj;
+        const uint32_t node = r.args[0];
+        const bool cached = valid(node, 12u) && get(ram, node + 8u) == r.wander;
+        if (cached)
+            put(ram, node + 8u, 0u);
+        hooks().load(ram, &local, rt);
+        if (cached)
+            put(ram, node + 8u, r.wander);
+        const uint32_t built = GPR_U32(&local, 2);
+        return local.pc == kBack && built != r.wander ? built : 0u;
+    }
+
+    // The guest's horse, beside the guest Wander a few seconds after it.
+    inline void buildHorse(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        Actors &a = actors();
+        const Recipe &r = horseRecipe();
+        if (a.horseTried || !a.guest || !r.wander || !isHorse(ram, r.wander) || ++a.horseReady < 180u)
+            return;
+        a.horseTried = true;
+        const uint32_t q = a.guest;
+        const uint32_t horse = spawn(ram, c, rt, r, get<float>(ram, q + 0xA0u) + 3.0f, get<float>(ram, q + 0xA4u) + 0.35f,
+                                     get<float>(ram, q + 0xA8u));
+        if (!isHorse(ram, horse))
+        {
+            std::fprintf(stderr, "[coop-wander] no second horse (returned %08x)\n", horse);
+            return;
+        }
+        a.horse = horse;
+        std::fprintf(stderr, "[coop-wander] second horse %08x beside %08x (first %08x)\n", horse, q, r.wander);
     }
 
     // Build the guest Wander from the first one's recipe, beside it.
@@ -335,42 +416,12 @@ namespace sotc_coop_wander
             return;
         const Recipe &r = *found;
         a.tried = true;
-        const uint32_t sp = GPR_U32(c, 29) & ~15u;
-        const uint32_t frame = sp - 0x400u; // well below the caller's frame
-        if (!valid(frame - 0x1000u, 0x1400u))
-            return;
-        const uint32_t size = r.offset + 0x30u;
-        std::memcpy(ram + frame, r.block.data(), size);
-        put(ram, frame + 4u, frame + r.offset);
-        put(ram, frame + 8u, frame + r.offset + 0x10u);
-        put(ram, frame + 12u, frame + r.offset + 0x20u);
         // Two units to the side of the first Wander, where it is now.
-        put(ram, frame + r.offset, get<float>(ram, p + 0xA0u) + 2.0f);
-        put(ram, frame + r.offset + 4u, get<float>(ram, p + 0xA4u) + 0.35f);
-        put(ram, frame + r.offset + 8u, get<float>(ram, p + 0xA8u));
-        R5900Context local = *c;
-        const int regs[] = {4, 5, 6, 7, 8, 9};
-        for (size_t k = 0; k < r.args.size(); ++k)
-            SET_GPR_U32(&local, regs[k], r.args[k]);
-        SET_GPR_U32(&local, 5, frame);
-        SET_GPR_U32(&local, 29, frame - 0x10u);
-        constexpr uint32_t kBack = 0x01354CE0u; // as the loader's own recursive call
-        SET_GPR_U32(&local, 31, kBack);
-        local.pc = kLoadObj;
-        // The node keeps the object it built (+8): without clearing it for the
-        // call, loadObj hands back the first Wander.
-        const uint32_t node = r.args[0];
-        const bool cached = valid(node, 12u) && get(ram, node + 8u) == p;
-        if (cached)
-            put(ram, node + 8u, 0u);
-        hooks().load(ram, &local, rt);
-        if (cached)
-            put(ram, node + 8u, p);
-        const uint32_t other = GPR_U32(&local, 2);
-        if (local.pc != kBack || !other || other == p || !member(ram, other) || member(ram) != p)
+        const uint32_t other = spawn(ram, c, rt, r, get<float>(ram, p + 0xA0u) + 2.0f, get<float>(ram, p + 0xA4u) + 0.35f,
+                                     get<float>(ram, p + 0xA8u));
+        if (!other || other == p || !member(ram, other) || member(ram) != p)
         {
-            std::fprintf(stderr, "[coop-wander] no second Wander (actor %08x, returned %d, first %08x)\n", other,
-                         int(local.pc == kBack), member(ram));
+            std::fprintf(stderr, "[coop-wander] no second Wander (actor %08x, first %08x)\n", other, member(ram));
             return;
         }
         a.guest = other;
@@ -446,6 +497,11 @@ namespace sotc_coop_wander
         a = {};
         a.stats = kept.stats;
         a.statsReady = kept.statsReady;
+        if (isHorse(ram, kept.horse) && kept.horse != horseRecipe().wander)
+        {
+            a.horse = kept.horse;
+            a.horseTried = true;
+        }
         const uint32_t controlled = get(ram, kControlled);
         a.host = member(ram, controlled) ? controlled : member(ram);
         uint16_t i = get<uint16_t>(ram, kPlayerGroup);
@@ -476,6 +532,7 @@ namespace sotc_coop_wander
         if (!a.guest || GPR_U32(c, 4) != a.guest || a.inSlice || !guestWander(ram))
             return h.wake(ram, c, rt);
         regroup(ram, c, rt);
+        buildHorse(ram, c, rt);
         {
             GuestStats stats(ram, a);
             GuestPad pad(ram, a);
@@ -680,7 +737,14 @@ namespace sotc_coop_wander
         if (a.guest && p == a.host)
         {
             const uint32_t guest = member(ram, a.guest);
+            const uint32_t horse = isHorse(ram, a.horse) ? a.horse : 0u;
             a = {};
+            if (horse)
+            {
+                R5900Context local = *c;
+                SET_GPR_U32(&local, 4, horse);
+                h.requestDelete(ram, &local, rt);
+            }
             if (guest)
             {
                 R5900Context local = *c;
@@ -691,6 +755,8 @@ namespace sotc_coop_wander
         }
         else if (a.guest && p == a.guest)
             a.guest = 0;
+        else if (a.horse && p == a.horse)
+            a.horse = 0;
         h.requestDelete(ram, c, rt);
     }
 
