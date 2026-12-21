@@ -42,6 +42,8 @@ constexpr GLsizei kDisjointVertices = 18;
 std::atomic<bool> countAlphaDraws{false};
 std::atomic<unsigned> alphaDraws{0};
 std::atomic<unsigned> groupedAlphaDraws{0};
+std::atomic<unsigned> wholeMeshAlphaDraws{0};
+constexpr GLsizei kWholeMeshVertices = 21; // checkAlphaDepth's seven triangles
 
 void require(bool ok, const char *label)
 {
@@ -423,6 +425,7 @@ void checkAlphaDepth(bool probe)
     }
     alphaDraws = 0;
     groupedAlphaDraws = 0;
+    wholeMeshAlphaDraws = 0;
     countAlphaDraws = true;
     finish(kSide);
     countAlphaDraws = false;
@@ -436,9 +439,12 @@ void checkAlphaDepth(bool probe)
     for (const uint8_t byte : pixels) hash = (hash ^ byte) * 1099511628211ull;
     std::printf("alpha/depth probe=%u: %u GL draws, %u six-triangle draws, RGBA hash %016llx\n",
                 static_cast<unsigned>(probe), alphaDraws.load(), groupedAlphaDraws.load(), static_cast<unsigned long long>(hash));
-    const unsigned expectedGroups = alphaPhasesPaired() ? 1u : alphaBatchingEnabled() ? 2u : 0u;
-    require(groupedAlphaDraws == expectedGroups,
-            "six disjoint triangles share both phases, or share the depth phase with the next triangle");
+    // An opaque mesh's depth writes overwrite earlier colour, so with batching
+    // its seven triangles are one depth draw and one colour draw (as on
+    // desktop) and no six-triangle range is left to group.
+    const unsigned expectedWholeMesh = alphaBatchingEnabled() ? 2u : 0u;
+    require(groupedAlphaDraws == 0u && wholeMeshAlphaDraws == expectedWholeMesh,
+            "an opaque alpha-tested mesh takes one depth draw and one colour draw when batched");
 }
 
 void checkPairedAlphaDepth()
@@ -491,8 +497,14 @@ void checkPairedAlphaDepth()
             const auto grouped = render(true, probeDepth, pairedDraws);
             const auto ordered = render(false, probeDepth, orderedDraws);
             require(grouped == ordered, "pairing preserves every RGBA byte across overlapping triangles and the depth probe");
+            // Opaque depth writers overwrite earlier colour: batched, the
+            // grouped mesh is one depth draw and one colour draw (as on desktop),
+            // fewer than the separate triangles take.
+            const bool overwrites = blend == Blend::Opaque && alphaBatchingEnabled();
             const unsigned expectedSavings = alphaPhasesPaired() ? triangles.size() / 3u - 1u : 0u;
-            require(pairedDraws + expectedSavings == orderedDraws, "phase pairing combines GL ranges only when enabled");
+            require(overwrites ? orderedDraws > pairedDraws
+                               : pairedDraws + expectedSavings == orderedDraws,
+                    "phase pairing combines GL ranges only when enabled");
             std::printf("phase pairing blend=%u probe=%u: %u versus %u GL draws, identical RGBA\n",
                         static_cast<unsigned>(blend), static_cast<unsigned>(probeDepth), pairedDraws, orderedDraws);
         }
@@ -604,6 +616,7 @@ extern "C" void __wrap_glDrawArrays(GLenum mode, GLint first, GLsizei count)
         require(attachments == 0, "the linked draw program has released its shader objects");
         ++alphaDraws;
         if (count == kDisjointVertices) ++groupedAlphaDraws;
+        if (count == kWholeMeshVertices) ++wholeMeshAlphaDraws;
     }
     __real_glDrawArrays(mode, first, count);
 }
