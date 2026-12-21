@@ -178,6 +178,8 @@ public final class TouchControlsView extends View {
         editorFinish = labels.getString(R.string.hud_editor_finish);
         setControlLabel(menu, labels);
         for (Control control : controls) {
+            if (control.button == TouchInputState.CROSS) control.menuLabel = labels.getString(R.string.hud_confirm);
+            if (control.button == TouchInputState.CIRCLE) control.menuLabel = labels.getString(R.string.hud_back);
             if (control.label != 0) setControlLabel(control, labels);
         }
         updateEditorTextSizes();
@@ -191,13 +193,24 @@ public final class TouchControlsView extends View {
     }
 
     private void updateLabelSize(Control control) {
+        control.labelSize = labelSize(control, control.localizedLabel);
+        control.labelBaseline = labelBaseline(control, control.localizedLabel, control.labelSize);
+        if (control.menuLabel != null) {
+            control.menuLabelSize = labelSize(control, control.menuLabel);
+            control.menuLabelBaseline = labelBaseline(control, control.menuLabel, control.menuLabelSize);
+        }
+    }
+
+    private float labelSize(Control control, String text) {
         float radius = control.radius;
         float preferred = Math.max(radius * .365f, textPixels(10));
-        control.labelSize = fitText(control.localizedLabel, Math.min(preferred, radius * .49f),
-                radius * 1.54f, radius * .42f);
-        paint.setTextSize(control.labelSize);
-        paint.getTextBounds(control.localizedLabel, 0, control.localizedLabel.length(), textBounds);
-        control.labelBaseline = radius * .50f - textBounds.exactCenterY();
+        return fitText(text, Math.min(preferred, radius * .49f), radius * 1.54f, radius * .42f);
+    }
+
+    private float labelBaseline(Control control, String text, float size) {
+        paint.setTextSize(size);
+        paint.getTextBounds(text, 0, text.length(), textBounds);
+        return control.radius * .50f - textBounds.exactCenterY();
     }
 
     private float textPixels(float sp) {
@@ -239,7 +252,7 @@ public final class TouchControlsView extends View {
             selected = null;
             setContentDescription(editing ? editorFinish : menuDescription);
             notifySelection();
-            redraw();
+            layoutControls();
         }
     }
 
@@ -349,7 +362,7 @@ public final class TouchControlsView extends View {
         if (menuMode == enabled) return;
         menuMode = enabled;
         if (!editing) releaseAll();
-        redraw();
+        layoutControls();
     }
 
     boolean isMenuMode() {
@@ -358,6 +371,11 @@ public final class TouchControlsView extends View {
 
     private boolean shownInMenuMode(Control control) {
         return control == dpad || control.button == TouchInputState.CROSS || control.button == TouchInputState.CIRCLE;
+    }
+
+    /** Confirm and back show what they do on menus instead of their gameplay action. */
+    private boolean menuLabels(Control control) {
+        return menuMode && !editing && control.menuLabel != null;
     }
 
     private boolean visibleNow(Control control) {
@@ -522,6 +540,12 @@ public final class TouchControlsView extends View {
             layoutControl(control, controlScale);
         }
         layoutControl(menu, controlScale);
+        if (menuMode && !editing) {
+            // Menus are driven by the arrows: put them where the thumb rests
+            // on the stick, which menu mode hides.
+            dpad.radius = movement.radius * .9f;
+            positionControl(dpad, movement.x, movement.y);
+        }
         input.configureGeometry(movement.x, movement.y, .67f * movement.radius, shortSide);
         updateEditorTextSizes();
         redraw();
@@ -1002,6 +1026,24 @@ public final class TouchControlsView extends View {
             canvas.scale(.72f, .72f);
             stroke(GLYPH, visibility, .052f);
             drawSigil(canvas);
+        } else if (menuLabels(control)) {
+            canvas.translate(0, -.20f);
+            stroke(GLYPH, visibility, .07f);
+            path.rewind();
+            if (control.button == TouchInputState.CROSS) {
+                path.moveTo(-.27f, -.01f);
+                path.lineTo(-.08f, .18f);
+                path.lineTo(.28f, -.21f);
+            } else {
+                path.moveTo(.25f, .24f);
+                path.lineTo(.25f, -.01f);
+                path.quadTo(.25f, -.19f, .07f, -.19f);
+                path.lineTo(-.25f, -.19f);
+                path.moveTo(-.11f, -.33f);
+                path.lineTo(-.25f, -.19f);
+                path.lineTo(-.11f, -.05f);
+            }
+            canvas.drawPath(path, paint);
         } else {
             canvas.translate(0, -.20f);
             drawButtonSymbol(canvas, control.button, pressed ? GLYPH_PRESSED : GLYPH, visibility);
@@ -1019,8 +1061,10 @@ public final class TouchControlsView extends View {
                 paint.setTextSize(control.radius * .54f);
                 canvas.drawText("L1", control.x, control.y - control.radius * .03f, paint);
             }
-            paint.setTextSize(control.labelSize);
-            canvas.drawText(control.localizedLabel, control.x, control.y + control.labelBaseline, paint);
+            boolean menuText = menuLabels(control);
+            paint.setTextSize(menuText ? control.menuLabelSize : control.labelSize);
+            canvas.drawText(menuText ? control.menuLabel : control.localizedLabel, control.x,
+                    control.y + (menuText ? control.menuLabelBaseline : control.labelBaseline), paint);
             paint.clearShadowLayer();
         }
     }
@@ -1243,6 +1287,9 @@ public final class TouchControlsView extends View {
         float radius;
         float size = 1;
         float labelSize;
+        String menuLabel;
+        float menuLabelSize;
+        float menuLabelBaseline;
         float labelBaseline;
 
         Control(String key, int label, int button, float anchorX, float anchorY, float baseRadius) {

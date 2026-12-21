@@ -14,6 +14,8 @@
     <string name="hud_editor_drag">Arrastra para mover. Pellizca con dos dedos para cambiar el tamaño</string>
     <string name="hud_movement">Joystick</string>
     <string name="hud_dpad">Cruceta</string>
+    <string name="hud_confirm">Aceptar</string>
+    <string name="hud_back">Volver</string>
     <string name="hud_editor_finish">Toca Menú para terminar</string>
     <string name="game_options">Opciones del juego</string>
     <string name="game_quality">Calidad gráfica</string>
