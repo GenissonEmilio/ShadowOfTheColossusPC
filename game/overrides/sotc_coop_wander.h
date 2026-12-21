@@ -92,6 +92,11 @@ namespace sotc_coop_wander
         bool tried = false; // one build per first Wander
         uint32_t ready = 0; // its slices in control so far
         uint32_t slices = 0;
+        // The Wanders' body matrices as modelDisp last drew them (row
+        // vectors, translation in the last row): the head follows its body.
+        std::array<float, 16> hostBody{}, guestBody{};
+        bool hostBodySeen = false, guestBodySeen = false;
+        uint32_t headChain = 0; // the host head's chain at its last drawing
     };
     // How the stage loader built the first Wander.
     struct Recipe
@@ -488,28 +493,120 @@ namespace sotc_coop_wander
     // with the Wander's bone palette (instance +0xC, the chain that uploads
     // it). The guest Wander has no such aliases, so each one is drawn once
     // more with the guest's palette chain in place of the host's.
-    inline void modelDisp(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    // a * b for 4x4 row-vector matrices.
+    inline std::array<float, 16> multiply(const std::array<float, 16> &a, const std::array<float, 16> &b)
+    {
+        std::array<float, 16> m{};
+        for (int r = 0; r < 4; ++r)
+            for (int k = 0; k < 4; ++k)
+                for (int i = 0; i < 4; ++i)
+                    m[r * 4 + k] += a[r * 4 + i] * b[i * 4 + k];
+        return m;
+    }
+
+    // The inverse of an affine row-vector matrix (3x3 part and translation).
+    inline bool invertAffine(const std::array<float, 16> &m, std::array<float, 16> &out)
+    {
+        const float a = m[0], b = m[1], c = m[2], d = m[4], e = m[5], f = m[6], g = m[8], h = m[9], i = m[10];
+        const float det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+        if (!(std::fabs(det) > 1e-8f))
+            return false;
+        const float s = 1.0f / det;
+        out = {(e * i - f * h) * s, (c * h - b * i) * s, (b * f - c * e) * s, 0.0f,
+               (f * g - d * i) * s, (a * i - c * g) * s, (c * d - a * f) * s, 0.0f,
+               (d * h - e * g) * s, (b * g - a * h) * s, (a * e - b * d) * s, 0.0f,
+               0.0f, 0.0f, 0.0f, 1.0f};
+        for (int k = 0; k < 3; ++k)
+            out[12 + k] = -(m[12] * out[k] + m[13] * out[4 + k] + m[14] * out[8 + k]);
+        return true;
+    }
+
+    // The first block of a Wander's palette chain: a DMA "next" tag and 15
+    // quadwords, the body's transform.
+    constexpr uint32_t kBodyBlockTag = 0x2000000Fu;
+    constexpr size_t kBodyBlockBytes = 15u * 16u;
+
+    // modelDisp once more for the guest Wander: the same instance, with its
+    // palette chain and matrix swapped in for the call.
+    inline void drawAgain(uint8_t *ram, R5900Context *c, PS2Runtime *rt, uint32_t chain, const float *matrix)
     {
         Hooks &h = hooks();
-        const Actors &a = actors();
         const uint32_t instance = GPR_U32(c, 4);
-        if (!a.guest || !a.host || !instance)
-            return h.modelDisp(ram, c, rt);
-        const uint32_t hostModel = get(ram, a.host + 0x1D4u), guestModel = get(ram, a.guest + 0x1D4u);
-        const uint32_t hostChain = hostModel ? get(ram, hostModel + 0xCu) : 0u;
-        const uint32_t guestChain = guestModel ? get(ram, guestModel + 0xCu) : 0u;
-        if (!hostChain || !guestChain || instance == hostModel || get(ram, instance + 0xCu) != hostChain)
-            return h.modelDisp(ram, c, rt);
+        const uint32_t matrixAddress = GPR_U32(c, 5) & PS2_RAM_MASK & ~0xFu;
         const R5900Context entry = *c;
         h.modelDisp(ram, c, rt);
         if (c->pc != GPR_U32(&entry, 31))
             return; // came back early (to resume later): no second drawing
         const R5900Context after = *c;
         *c = entry;
-        put(ram, instance + 0xCu, guestChain);
+        const uint32_t hostChain = get(ram, instance + 0xCu);
+        std::array<uint8_t, 64> saved;
+        if (matrix)
+        {
+            std::memcpy(saved.data(), ram + matrixAddress, saved.size());
+            std::memcpy(ram + matrixAddress, matrix, saved.size());
+        }
+        if (chain)
+            put(ram, instance + 0xCu, chain);
         h.modelDisp(ram, c, rt);
         put(ram, instance + 0xCu, hostChain);
+        if (matrix)
+            std::memcpy(ram + matrixAddress, saved.data(), saved.size());
         *c = after;
+    }
+
+    inline void modelDisp(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        Hooks &h = hooks();
+        Actors &a = actors();
+        const uint32_t instance = GPR_U32(c, 4);
+        if (!a.guest || !a.host || !instance)
+            return h.modelDisp(ram, c, rt);
+        const uint32_t hostModel = get(ram, a.host + 0x1D4u), guestModel = get(ram, a.guest + 0x1D4u);
+        const uint32_t hostChain = hostModel ? get(ram, hostModel + 0xCu) : 0u;
+        const uint32_t guestChain = guestModel ? get(ram, guestModel + 0xCu) : 0u;
+        const uint32_t matrixAddress = GPR_U32(c, 5) & PS2_RAM_MASK & ~0xFu;
+        if (instance == hostModel || instance == guestModel)
+        {
+            auto &body = instance == hostModel ? a.hostBody : a.guestBody;
+            std::memcpy(body.data(), ram + matrixAddress, sizeof(float) * body.size());
+            (instance == hostModel ? a.hostBodySeen : a.guestBodySeen) = true;
+            return h.modelDisp(ram, c, rt);
+        }
+        // The head and hair are another object of the host Wander (+0xD98),
+        // with their own bones, drawn from their own instance. The guest
+        // Wander has none: draw the host's again, moved from the host's
+        // body onto the guest's.
+        const uint32_t head = get(ram, a.host + 0xD98u);
+        if (head && instance >= head && instance < head + 0x8000u && GPR_U32(c, 31) == 0x010F3E1Cu &&
+            a.hostBodySeen && a.guestBodySeen)
+        {
+            std::array<float, 16> inverse, matrix;
+            std::memcpy(matrix.data(), ram + matrixAddress, sizeof(float) * matrix.size());
+            // The DMA reads the chain after modelDisp returns, so the guest's
+            // copy goes in the head's other buffer (the previous frame's, done
+            // with and rewritten by the game before its next use): its tag
+            // keeps pointing at that buffer's bones, one frame old.
+            const uint32_t headChain = get(ram, instance + 0xCu) & PS2_RAM_MASK & ~0xFu;
+            const uint32_t spare = a.headChain;
+            a.headChain = headChain;
+            const uint32_t guestBlock = guestChain & PS2_RAM_MASK & ~0xFu;
+            const uint32_t hostBlock = hostChain & PS2_RAM_MASK & ~0xFu;
+            if (headChain && spare && spare != headChain && guestBlock && hostBlock &&
+                get(ram, headChain) == kBodyBlockTag && get(ram, spare) == kBodyBlockTag &&
+                get(ram, guestBlock) == kBodyBlockTag && get(ram, hostBlock) == kBodyBlockTag &&
+                std::memcmp(ram + headChain + 16u, ram + hostBlock + 16u, kBodyBlockBytes) == 0 &&
+                invertAffine(a.hostBody, inverse))
+            {
+                std::memcpy(ram + spare + 16u, ram + guestBlock + 16u, kBodyBlockBytes);
+                const std::array<float, 16> moved = multiply(multiply(matrix, inverse), a.guestBody);
+                return drawAgain(ram, c, rt, spare, moved.data());
+            }
+            return h.modelDisp(ram, c, rt);
+        }
+        if (!hostChain || !guestChain || get(ram, instance + 0xCu) != hostChain)
+            return h.modelDisp(ram, c, rt);
+        return drawAgain(ram, c, rt, guestChain, nullptr);
     }
 
     // The guest Wander leaves with the host's (stage unload, game over).
