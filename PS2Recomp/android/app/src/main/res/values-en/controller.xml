@@ -59,4 +59,14 @@
         <item>the right stick right</item>
         <item>the right stick down</item>
     </string-array>
+    <string name="controller_touch_status">No physical controller connected. Adjust the on-screen buttons or connect a controller over USB or Bluetooth.</string>
+    <string name="controller_touch_selected">Adjusting the on-screen buttons. Use Choose controller to go back to the physical controller.</string>
+    <string name="touch_edit_layout">Move and resize buttons</string>
+    <string name="touch_reset_help">Restore the position, size, opacity and camera of the touch controls to the defaults?</string>
+    <string name="touch_editor_pick">Tap a button to adjust its size</string>
+    <string name="touch_editor_smaller">Make button smaller</string>
+    <string name="touch_editor_larger">Make button larger</string>
+    <string name="touch_editor_reset">Reset layout</string>
+    <string name="touch_editor_done">Done</string>
+    <string name="launcher_touch_help_button">How to play with touch</string>
 </resources>

@@ -59,4 +59,14 @@
         <item>右スティックを右</item>
         <item>右スティックを下</item>
     </string-array>
+    <string name="controller_touch_status">物理コントローラーが接続されていません。画面上のボタンを調整するか、USB または Bluetooth でコントローラーを接続してください。</string>
+    <string name="controller_touch_selected">画面上のボタンを調整中です。物理コントローラーに戻るには「コントローラーを選択」を使います。</string>
+    <string name="touch_edit_layout">ボタンの移動とサイズ変更</string>
+    <string name="touch_reset_help">タッチ操作の位置、サイズ、不透明度、カメラ設定を初期値に戻しますか？</string>
+    <string name="touch_editor_pick">ボタンをタップしてサイズを調整</string>
+    <string name="touch_editor_smaller">ボタンを小さく</string>
+    <string name="touch_editor_larger">ボタンを大きく</string>
+    <string name="touch_editor_reset">配置をリセット</string>
+    <string name="touch_editor_done">完了</string>
+    <string name="launcher_touch_help_button">タッチでの遊び方</string>
 </resources>

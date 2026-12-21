@@ -338,7 +338,7 @@ final class GameMenu {
 
     private void buildControls() {
         button(R.string.controller_physical_title, () -> {
-            physicalControls = new LauncherControls(activity, labels);
+            physicalControls = new LauncherControls(activity, labels, controls::reloadSettings);
             physicalControls.show(() -> physicalControls = null);
         });
         toggle(R.string.game_touch_controls, controls.areGameplayControlsEnabled(), true,

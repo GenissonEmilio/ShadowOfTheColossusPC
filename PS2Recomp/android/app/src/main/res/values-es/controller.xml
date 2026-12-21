@@ -59,4 +59,14 @@
         <item>la palanca derecha a la derecha</item>
         <item>la palanca derecha hacia abajo</item>
     </string-array>
+    <string name="controller_touch_status">No hay ningún mando físico conectado. Ajusta los botones en pantalla o conecta un mando por USB o Bluetooth.</string>
+    <string name="controller_touch_selected">Ajustando los botones en pantalla. Usa Elegir mando para volver al mando físico.</string>
+    <string name="touch_edit_layout">Mover y cambiar el tamaño de los botones</string>
+    <string name="touch_reset_help">¿Restaurar la posición, el tamaño, la opacidad y la cámara de los controles táctiles?</string>
+    <string name="touch_editor_pick">Toca un botón para ajustar su tamaño</string>
+    <string name="touch_editor_smaller">Reducir botón</string>
+    <string name="touch_editor_larger">Agrandar botón</string>
+    <string name="touch_editor_reset">Restaurar diseño</string>
+    <string name="touch_editor_done">Listo</string>
+    <string name="launcher_touch_help_button">Cómo jugar en táctil</string>
 </resources>
