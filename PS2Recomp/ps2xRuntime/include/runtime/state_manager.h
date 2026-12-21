@@ -26,4 +26,8 @@ namespace savestates
     bool take(Action &action, int &slot);
     void startSaveWrite(std::function<void()> write);
     void complete(const std::string &message);
+    // How many states the game has loaded: what the game keeps outside its
+    // memory notices a load by this changing.
+    uint64_t loads();
+    void noteLoaded();
 }

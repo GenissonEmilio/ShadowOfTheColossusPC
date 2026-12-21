@@ -146,9 +146,9 @@ namespace coop_menu
                 if (coop::state() == coop::State::Failed)
                     v.note = errorText(coop::error(), pt_);
                 else if (coop::connected())
-                    v.note = say(pt_, "Second player connected", "Segundo jogador conectado"); // English: the small font has no j
+                    v.note = say(pt_, "Guest connected", "Convidado entrou");
                 else
-                    v.note = say(pt_, "Waiting for the second player", "Aguardando o segundo jogador");
+                    v.note = say(pt_, "Waiting for a guest", "Sem convidado");
                 return v;
             }
             case Page::Join:

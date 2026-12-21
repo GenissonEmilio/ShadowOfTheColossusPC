@@ -28,6 +28,8 @@
 
 #if !defined(PLATFORM_VITA)
 #include "runtime/coop.h"
+#include "runtime/state_manager.h"
+#include "runtime/native_renderer.h"
 #endif
 
 #include <algorithm>
@@ -58,6 +60,7 @@ namespace sotc_coop_wander
     constexpr uint32_t kControlled = 0x01465EA4u; // SetSeamlessStageControlObject
     constexpr uint32_t kAttract = 0x01465E38u;
     constexpr uint32_t kModelDisp = 0x01097118u;   // modelDisp (a0 instance, a1 matrix)
+    constexpr uint32_t kUpdateCamera = 0x01162E30u; // update_camera_obj (a0 camera, eye at +0x1E0)
     constexpr uint32_t kTitleActive = 0x01466DB4u; // set while titlemenu runs (opening, backdrop, menu)
     constexpr uint32_t kBoss = 0x01465AD0u;
     constexpr uint32_t kCurrentThread = 0x001E1550u;
@@ -71,7 +74,7 @@ namespace sotc_coop_wander
 
     struct Hooks
     {
-        Fn load, wake, ai, play, firstObject, requestDelete, addHp, setHp, modelDisp;
+        Fn load, wake, ai, play, firstObject, requestDelete, addHp, setHp, modelDisp, camera;
     };
     inline Hooks &hooks()
     {
@@ -92,6 +95,17 @@ namespace sotc_coop_wander
         bool tried = false; // one build per first Wander
         uint32_t ready = 0; // its slices in control so far
         uint32_t slices = 0;
+        // The Wanders' body matrices as modelDisp last drew them (row
+        // vectors, translation in the last row): the head follows its body.
+        std::array<float, 16> hostBody{}, guestBody{};
+        bool hostBodySeen = false, guestBodySeen = false;
+        uint32_t headChain = 0; // the host head's chain at its last drawing
+        bool guestView = false; // the frame being drawn uses the guest's camera
+        // The guest's horse, built from the first horse's recipe once the
+        // guest Wander stands.
+        uint32_t horse = 0;
+        bool horseTried = false;
+        uint32_t horseReady = 0;
     };
     // How the stage loader built the first Wander.
     struct Recipe
@@ -127,6 +141,12 @@ namespace sotc_coop_wander
         std::move_backward(all.begin(), all.end() - 1, all.end());
         all[0] = taken;
     }
+    // The latest horse the stage loader built, other than the guest's.
+    inline Recipe &horseRecipe()
+    {
+        static Recipe r;
+        return r;
+    }
     inline Actors &actors()
     {
         static Actors a;
@@ -154,6 +174,12 @@ namespace sotc_coop_wander
     {
         return ram && valid(p, 0x1230u) && ram[p + 8u] == 9u && !(ram[p + 10u] & 1u) &&
                get<uint16_t>(ram, p + 0x400u) == 2u;
+    }
+    // Agro: the chara kind after the Wander's.
+    inline bool isHorse(const uint8_t *ram, uint32_t p)
+    {
+        return ram && valid(p, 0x1230u) && ram[p + 8u] == 9u && !(ram[p + 10u] & 1u) &&
+               get<uint16_t>(ram, p + 0x400u) == 3u;
     }
     // Walk only the player group: an address alone can be reused after a stage unloads.
     inline uint32_t member(const uint8_t *ram, uint32_t wanted = 0)
@@ -300,11 +326,82 @@ namespace sotc_coop_wander
             taken.args[k] = GPR_U32(c, regs[k]);
         h.load(ram, c, rt);
         const uint32_t p = GPR_U32(c, 2);
+        if (c->pc == ra && isHorse(ram, p) && p != actors().horse &&
+            (horseRecipe().wander != p || inner))
+        {
+            taken.wander = p;
+            horseRecipe() = taken;
+            return;
+        }
         // The innermost call built it; the outer ones hand back the node's copy.
         if (c->pc != ra || !isWander(ram, p) || member(ram) != p || actors().guest == p || (recipeOf(p) && !inner))
             return;
         taken.wander = p;
         keep(taken);
+    }
+
+    // Run the stage loader once more with a recipe, the object placed at x,
+    // y, z. The loader's node keeps the object it built (+8): it is cleared
+    // for the call, or the loader hands back the first one.
+    inline uint32_t spawn(uint8_t *ram, R5900Context *c, PS2Runtime *rt, const Recipe &r, float x, float y, float z)
+    {
+        const uint32_t sp = GPR_U32(c, 29) & ~15u;
+        const uint32_t frame = sp - 0x400u; // well below the caller's frame
+        if (!valid(frame - 0x1000u, 0x1400u))
+            return 0;
+        const uint32_t size = r.offset + 0x30u;
+        std::memcpy(ram + frame, r.block.data(), size);
+        put(ram, frame + 4u, frame + r.offset);
+        put(ram, frame + 8u, frame + r.offset + 0x10u);
+        put(ram, frame + 12u, frame + r.offset + 0x20u);
+        put(ram, frame + r.offset, x);
+        put(ram, frame + r.offset + 4u, y);
+        put(ram, frame + r.offset + 8u, z);
+        R5900Context local = *c;
+        const int regs[] = {4, 5, 6, 7, 8, 9};
+        for (size_t k = 0; k < r.args.size(); ++k)
+            SET_GPR_U32(&local, regs[k], r.args[k]);
+        SET_GPR_U32(&local, 5, frame);
+        SET_GPR_U32(&local, 29, frame - 0x10u);
+        constexpr uint32_t kBack = 0x01354CE0u; // as the loader's own recursive call
+        SET_GPR_U32(&local, 31, kBack);
+        local.pc = kLoadObj;
+        const uint32_t node = r.args[0];
+        const bool cached = valid(node, 12u) && get(ram, node + 8u) == r.wander;
+        if (cached)
+            put(ram, node + 8u, 0u);
+        hooks().load(ram, &local, rt);
+        if (cached)
+            put(ram, node + 8u, r.wander);
+        const uint32_t built = GPR_U32(&local, 2);
+        return local.pc == kBack && built != r.wander ? built : 0u;
+    }
+
+    // The guest's horse, beside the guest Wander a few seconds after it.
+    inline void buildHorse(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        Actors &a = actors();
+        const Recipe &r = horseRecipe();
+        // Off unless SOTC_COOP_HORSE=1: the horse still follows the host's
+        // Wander and the guest cannot ride it yet.
+        static const bool wantedHorse = []
+        {
+            const char *text = std::getenv("SOTC_COOP_HORSE");
+            return text && std::atoi(text) == 1;
+        }();
+        if (!wantedHorse || a.horseTried || !a.guest || !r.wander || !isHorse(ram, r.wander) || ++a.horseReady < 180u)
+            return;
+        a.horseTried = true;
+        const uint32_t q = a.guest;
+        const uint32_t horse = spawn(ram, c, rt, r, get<float>(ram, q + 0xA0u) + 3.0f, get<float>(ram, q + 0xA4u) + 0.35f,
+                                     get<float>(ram, q + 0xA8u));
+        if (!isHorse(ram, horse))
+        {
+            std::fprintf(stderr, "[coop-wander] no second horse (returned %08x)\n", horse);
+            return;
+        }
+        a.horse = horse;
+        std::fprintf(stderr, "[coop-wander] second horse %08x beside %08x (first %08x)\n", horse, q, r.wander);
     }
 
     // Build the guest Wander from the first one's recipe, beside it.
@@ -329,42 +426,12 @@ namespace sotc_coop_wander
             return;
         const Recipe &r = *found;
         a.tried = true;
-        const uint32_t sp = GPR_U32(c, 29) & ~15u;
-        const uint32_t frame = sp - 0x400u; // well below the caller's frame
-        if (!valid(frame - 0x1000u, 0x1400u))
-            return;
-        const uint32_t size = r.offset + 0x30u;
-        std::memcpy(ram + frame, r.block.data(), size);
-        put(ram, frame + 4u, frame + r.offset);
-        put(ram, frame + 8u, frame + r.offset + 0x10u);
-        put(ram, frame + 12u, frame + r.offset + 0x20u);
         // Two units to the side of the first Wander, where it is now.
-        put(ram, frame + r.offset, get<float>(ram, p + 0xA0u) + 2.0f);
-        put(ram, frame + r.offset + 4u, get<float>(ram, p + 0xA4u) + 0.35f);
-        put(ram, frame + r.offset + 8u, get<float>(ram, p + 0xA8u));
-        R5900Context local = *c;
-        const int regs[] = {4, 5, 6, 7, 8, 9};
-        for (size_t k = 0; k < r.args.size(); ++k)
-            SET_GPR_U32(&local, regs[k], r.args[k]);
-        SET_GPR_U32(&local, 5, frame);
-        SET_GPR_U32(&local, 29, frame - 0x10u);
-        constexpr uint32_t kBack = 0x01354CE0u; // as the loader's own recursive call
-        SET_GPR_U32(&local, 31, kBack);
-        local.pc = kLoadObj;
-        // The node keeps the object it built (+8): without clearing it for the
-        // call, loadObj hands back the first Wander.
-        const uint32_t node = r.args[0];
-        const bool cached = valid(node, 12u) && get(ram, node + 8u) == p;
-        if (cached)
-            put(ram, node + 8u, 0u);
-        hooks().load(ram, &local, rt);
-        if (cached)
-            put(ram, node + 8u, p);
-        const uint32_t other = GPR_U32(&local, 2);
-        if (local.pc != kBack || !other || other == p || !member(ram, other) || member(ram) != p)
+        const uint32_t other = spawn(ram, c, rt, r, get<float>(ram, p + 0xA0u) + 2.0f, get<float>(ram, p + 0xA4u) + 0.35f,
+                                     get<float>(ram, p + 0xA8u));
+        if (!other || other == p || !member(ram, other) || member(ram) != p)
         {
-            std::fprintf(stderr, "[coop-wander] no second Wander (actor %08x, returned %d, first %08x)\n", other,
-                         int(local.pc == kBack), member(ram));
+            std::fprintf(stderr, "[coop-wander] no second Wander (actor %08x, first %08x)\n", other, member(ram));
             return;
         }
         a.guest = other;
@@ -425,22 +492,85 @@ namespace sotc_coop_wander
         report(ram, "regroup");
     }
 
+    // The guest's gauges for its picture: the game draws only the host's.
+    inline void sendStatus(const uint8_t *ram, const Actors &a)
+    {
+        if (coop::role() != coop::Role::Host || !a.statsReady)
+            return;
+        coop::Status status;
+        status.shown = true;
+        status.life = std::bit_cast<float>(a.stats[0]);
+        status.grip = std::bit_cast<float>(a.stats[1]);
+        status.charge = std::bit_cast<float>(a.stats[3]);
+        const uint32_t maxima = get(ram, kGameFWork);
+        if (valid(maxima, 13u * 4u))
+        {
+            status.lifeMax = get<float>(ram, maxima + 11u * 4u);
+            status.gripMax = get<float>(ram, maxima + 12u * 4u);
+        }
+        // Whole units: a change below that is not worth a message.
+        for (float *v : {&status.life, &status.lifeMax, &status.grip, &status.gripMax, &status.charge})
+            *v = std::isfinite(*v) ? std::round(*v) : 0.0f;
+        coop::submitStatus(status);
+    }
+
+    // A loaded state brings back the game's memory as it was saved, with or
+    // without a second Wander: take the Wanders from the player group again.
+    // The guest's life and grip, kept here, carry over.
+    inline void afterStateLoad(uint8_t *ram)
+    {
+        static uint64_t seen = 0;
+        const uint64_t loads = savestates::loads();
+        if (loads == seen)
+            return;
+        seen = loads;
+        Actors &a = actors();
+        Actors kept = a;
+        a = {};
+        a.stats = kept.stats;
+        a.statsReady = kept.statsReady;
+        if (isHorse(ram, kept.horse) && kept.horse != horseRecipe().wander)
+        {
+            a.horse = kept.horse;
+            a.horseTried = true;
+        }
+        const uint32_t controlled = get(ram, kControlled);
+        a.host = member(ram, controlled) ? controlled : member(ram);
+        uint16_t i = get<uint16_t>(ram, kPlayerGroup);
+        for (int n = 0; i && n < 32 && a.host; ++n)
+        {
+            const uint32_t node = 0x0021B900u + i * 24u;
+            const uint32_t p = get(ram, node);
+            if (!ram[node + 12u] && p != a.host && isWander(ram, p))
+            {
+                a.guest = p;
+                a.tried = a.placed = true;
+                break;
+            }
+            i = get<uint16_t>(ram, node + 14u);
+        }
+        std::fprintf(stderr, "[coop-wander] state loaded: first %08x, second %08x\n", a.host, a.guest);
+    }
+
     // The guest Wander's sub-thread slice runs with its own life, grip,
     // oxygen and pad.
     inline void wake(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
     {
         Hooks &h = hooks();
         Actors &a = actors();
+        afterStateLoad(ram);
         if (!a.guest && !a.inSlice && GPR_U32(c, 4) == member(ram))
             build(ram, c, rt);
         if (!a.guest || GPR_U32(c, 4) != a.guest || a.inSlice || !guestWander(ram))
             return h.wake(ram, c, rt);
         regroup(ram, c, rt);
+        buildHorse(ram, c, rt);
         {
             GuestStats stats(ram, a);
             GuestPad pad(ram, a);
             h.wake(ram, c, rt);
         }
+        sendStatus(ram, a);
         if (++a.slices == 1 || a.slices % 600 == 0)
             report(ram, "slice");
     }
@@ -488,28 +618,147 @@ namespace sotc_coop_wander
     // with the Wander's bone palette (instance +0xC, the chain that uploads
     // it). The guest Wander has no such aliases, so each one is drawn once
     // more with the guest's palette chain in place of the host's.
-    inline void modelDisp(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    // a * b for 4x4 row-vector matrices.
+    inline std::array<float, 16> multiply(const std::array<float, 16> &a, const std::array<float, 16> &b)
+    {
+        std::array<float, 16> m{};
+        for (int r = 0; r < 4; ++r)
+            for (int k = 0; k < 4; ++k)
+                for (int i = 0; i < 4; ++i)
+                    m[r * 4 + k] += a[r * 4 + i] * b[i * 4 + k];
+        return m;
+    }
+
+    // The inverse of an affine row-vector matrix (3x3 part and translation).
+    inline bool invertAffine(const std::array<float, 16> &m, std::array<float, 16> &out)
+    {
+        const float a = m[0], b = m[1], c = m[2], d = m[4], e = m[5], f = m[6], g = m[8], h = m[9], i = m[10];
+        const float det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+        if (!(std::fabs(det) > 1e-8f))
+            return false;
+        const float s = 1.0f / det;
+        out = {(e * i - f * h) * s, (c * h - b * i) * s, (b * f - c * e) * s, 0.0f,
+               (f * g - d * i) * s, (a * i - c * g) * s, (c * d - a * f) * s, 0.0f,
+               (d * h - e * g) * s, (b * g - a * h) * s, (a * e - b * d) * s, 0.0f,
+               0.0f, 0.0f, 0.0f, 1.0f};
+        for (int k = 0; k < 3; ++k)
+            out[12 + k] = -(m[12] * out[k] + m[13] * out[4 + k] + m[14] * out[8 + k]);
+        return true;
+    }
+
+    // The first block of a Wander's palette chain: a DMA "next" tag and 15
+    // quadwords, the body's transform.
+    constexpr uint32_t kBodyBlockTag = 0x2000000Fu;
+    constexpr size_t kBodyBlockBytes = 15u * 16u;
+
+    // modelDisp once more for the guest Wander: the same instance, with its
+    // palette chain and matrix swapped in for the call.
+    inline void drawAgain(uint8_t *ram, R5900Context *c, PS2Runtime *rt, uint32_t chain, const float *matrix)
     {
         Hooks &h = hooks();
-        const Actors &a = actors();
         const uint32_t instance = GPR_U32(c, 4);
-        if (!a.guest || !a.host || !instance)
-            return h.modelDisp(ram, c, rt);
-        const uint32_t hostModel = get(ram, a.host + 0x1D4u), guestModel = get(ram, a.guest + 0x1D4u);
-        const uint32_t hostChain = hostModel ? get(ram, hostModel + 0xCu) : 0u;
-        const uint32_t guestChain = guestModel ? get(ram, guestModel + 0xCu) : 0u;
-        if (!hostChain || !guestChain || instance == hostModel || get(ram, instance + 0xCu) != hostChain)
-            return h.modelDisp(ram, c, rt);
+        const uint32_t matrixAddress = GPR_U32(c, 5) & PS2_RAM_MASK & ~0xFu;
         const R5900Context entry = *c;
         h.modelDisp(ram, c, rt);
         if (c->pc != GPR_U32(&entry, 31))
             return; // came back early (to resume later): no second drawing
         const R5900Context after = *c;
         *c = entry;
-        put(ram, instance + 0xCu, guestChain);
+        const uint32_t hostChain = get(ram, instance + 0xCu);
+        std::array<uint8_t, 64> saved;
+        if (matrix)
+        {
+            std::memcpy(saved.data(), ram + matrixAddress, saved.size());
+            std::memcpy(ram + matrixAddress, matrix, saved.size());
+        }
+        if (chain)
+            put(ram, instance + 0xCu, chain);
         h.modelDisp(ram, c, rt);
         put(ram, instance + 0xCu, hostChain);
+        if (matrix)
+            std::memcpy(ram + matrixAddress, saved.data(), saved.size());
         *c = after;
+    }
+
+    inline void modelDisp(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        Hooks &h = hooks();
+        Actors &a = actors();
+        const uint32_t instance = GPR_U32(c, 4);
+        if (!a.guest || !a.host || !instance)
+            return h.modelDisp(ram, c, rt);
+        const uint32_t hostModel = get(ram, a.host + 0x1D4u), guestModel = get(ram, a.guest + 0x1D4u);
+        const uint32_t hostChain = hostModel ? get(ram, hostModel + 0xCu) : 0u;
+        const uint32_t guestChain = guestModel ? get(ram, guestModel + 0xCu) : 0u;
+        const uint32_t matrixAddress = GPR_U32(c, 5) & PS2_RAM_MASK & ~0xFu;
+        if (instance == hostModel || instance == guestModel)
+        {
+            auto &body = instance == hostModel ? a.hostBody : a.guestBody;
+            std::memcpy(body.data(), ram + matrixAddress, sizeof(float) * body.size());
+            (instance == hostModel ? a.hostBodySeen : a.guestBodySeen) = true;
+            return h.modelDisp(ram, c, rt);
+        }
+        // The head and hair are another object of the host Wander (+0xD98),
+        // with their own bones, drawn from their own instance. The guest
+        // Wander has none: draw the host's again, moved from the host's
+        // body onto the guest's.
+        const uint32_t head = get(ram, a.host + 0xD98u);
+        if (head && instance >= head && instance < head + 0x8000u && GPR_U32(c, 31) == 0x010F3E1Cu &&
+            a.hostBodySeen && a.guestBodySeen)
+        {
+            std::array<float, 16> inverse, matrix;
+            std::memcpy(matrix.data(), ram + matrixAddress, sizeof(float) * matrix.size());
+            // The DMA reads the chain after modelDisp returns, so the guest's
+            // copy goes in the head's other buffer (the previous frame's, done
+            // with and rewritten by the game before its next use): its tag
+            // keeps pointing at that buffer's bones, one frame old.
+            const uint32_t headChain = get(ram, instance + 0xCu) & PS2_RAM_MASK & ~0xFu;
+            const uint32_t spare = a.headChain;
+            a.headChain = headChain;
+            // The bones are in camera space, each block a "ret" tag and 4x4
+            // matrices, the root first. The guest's head is the host's moved
+            // by the change from the host's root to the guest's.
+            const auto bones = [&](uint32_t chain) -> uint32_t {
+                if (!chain || get(ram, chain) != kBodyBlockTag)
+                    return 0;
+                const uint32_t block = get(ram, chain + 4u) & PS2_RAM_MASK & ~0xFu;
+                return block && (get(ram, block) >> 28 & 7u) == 6u ? block : 0u;
+            };
+            const uint32_t headBones = bones(headChain), spareBones = bones(spare);
+            const uint32_t hostBones = bones(hostChain & PS2_RAM_MASK & ~0xFu);
+            const uint32_t guestBones = bones(guestChain & PS2_RAM_MASK & ~0xFu);
+            const uint32_t count = headBones ? get(ram, headBones) & 0xFFFFu : 0u;
+            std::array<float, 16> hostRoot, guestRoot, inverseRoot;
+            if (spare && spare != headChain && headBones && spareBones && hostBones && guestBones &&
+                count == (get(ram, spareBones) & 0xFFFFu) && invertAffine(a.hostBody, inverse))
+            {
+                std::memcpy(hostRoot.data(), ram + hostBones + 16u, 64);
+                std::memcpy(guestRoot.data(), ram + guestBones + 16u, 64);
+                if (invertAffine(hostRoot, inverseRoot))
+                {
+                    const std::array<float, 16> delta = multiply(inverseRoot, guestRoot);
+                    // The spare chain: the current head's first block and bones, moved.
+                    std::memcpy(ram + spare + 16u, ram + headChain + 16u, kBodyBlockBytes);
+                    for (uint32_t q = 0; q < count; ++q)
+                        std::memcpy(ram + spareBones + 16u + q * 16u, ram + headBones + 16u + q * 16u, 16);
+                    for (uint32_t q = 0; q + 4 <= count; q += 4)
+                    {
+                        std::array<float, 16> bone;
+                        std::memcpy(bone.data(), ram + headBones + 16u + q * 16u, 64);
+                        if (bone[3] != 0.0f || bone[7] != 0.0f || bone[11] != 0.0f || bone[15] != 1.0f)
+                            continue;
+                        const std::array<float, 16> moved = multiply(bone, delta);
+                        std::memcpy(ram + spareBones + 16u + q * 16u, moved.data(), 64);
+                    }
+                    const std::array<float, 16> moved = multiply(multiply(matrix, inverse), a.guestBody);
+                    return drawAgain(ram, c, rt, spare, moved.data());
+                }
+            }
+            return h.modelDisp(ram, c, rt);
+        }
+        if (!hostChain || !guestChain || get(ram, instance + 0xCu) != hostChain)
+            return h.modelDisp(ram, c, rt);
+        return drawAgain(ram, c, rt, guestChain, nullptr);
     }
 
     // The guest Wander leaves with the host's (stage unload, game over).
@@ -521,7 +770,16 @@ namespace sotc_coop_wander
         if (a.guest && p == a.host)
         {
             const uint32_t guest = member(ram, a.guest);
+            const uint32_t horse = isHorse(ram, a.horse) ? a.horse : 0u;
             a = {};
+            if (coop::role() == coop::Role::Host)
+                coop::submitStatus({}); // no gauges until the guest stands again
+            if (horse)
+            {
+                R5900Context local = *c;
+                SET_GPR_U32(&local, 4, horse);
+                h.requestDelete(ram, &local, rt);
+            }
             if (guest)
             {
                 R5900Context local = *c;
@@ -532,6 +790,8 @@ namespace sotc_coop_wander
         }
         else if (a.guest && p == a.guest)
             a.guest = 0;
+        else if (a.horse && p == a.horse)
+            a.horse = 0;
         h.requestDelete(ram, c, rt);
     }
 
@@ -551,6 +811,44 @@ namespace sotc_coop_wander
         if (actors().inSlice && !(c->f[12] >= kLifeFloor))
             c->f[12] = kLifeFloor;
         hooks().setHp(ram, c, rt);
+    }
+
+    // While a guest watches, every other frame is drawn with the guest's
+    // camera: the host's camera moved by the step from the host's Wander to
+    // the guest's, so it looks the same way and the host's controls keep
+    // their directions. The window shows the host's frames and the guest gets
+    // the others (native_renderer::frameView). Each player sees about half
+    // the frames. SOTC_COOP_GUEST_CAMERA=0 sends the host's picture instead.
+    inline void updateCamera(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        Hooks &h = hooks();
+        Actors &a = actors();
+        static const bool enabled = []
+        {
+            const char *text = std::getenv("SOTC_COOP_GUEST_CAMERA");
+            return !text || std::atoi(text) != 0;
+        }();
+        const uint32_t camera = GPR_U32(c, 4) & PS2_RAM_MASK;
+        const bool split = enabled && (coop::wantsVideo() || mode() == 2) &&
+                           native_renderer::frameViewsShown.load(std::memory_order_relaxed) && guestWander(ram) &&
+                           isWander(ram, a.host) && valid(camera + 0x1E0u, 16u) && !get(ram, kAttract);
+        // The renderer ends a frame after the next frame's camera is set: the
+        // tag it reads then is the one for the frame it ends.
+        native_renderer::frameView.store(a.guestView ? 1u : 0u, std::memory_order_relaxed);
+        a.guestView = split && !a.guestView;
+        if (!a.guestView)
+            return h.camera(ram, c, rt);
+        std::array<float, 3> eye;
+        std::memcpy(eye.data(), ram + camera + 0x1E0u, sizeof(eye));
+        std::array<float, 3> moved = eye;
+        for (int k = 0; k < 3; ++k)
+            moved[k] += get<float>(ram, a.guest + 0xA0u + 4u * k) - get<float>(ram, a.host + 0xA0u + 4u * k);
+        if (!std::isfinite(moved[0] + moved[1] + moved[2]))
+            return h.camera(ram, c, rt);
+        std::memcpy(ram + camera + 0x1E0u, moved.data(), sizeof(moved));
+        h.camera(ram, c, rt);
+        // The camera's own state keeps following the host.
+        std::memcpy(ram + camera + 0x1E0u, eye.data(), sizeof(eye));
     }
 
     // After the other overrides, which may own some of these addresses.
@@ -584,6 +882,11 @@ namespace sotc_coop_wander
         runtime.registerFunction(kSetPlayerHp, setHp);
         h.modelDisp = runtime.lookupFunction(kModelDisp);
         runtime.registerFunction(kModelDisp, modelDisp);
+        if (runtime.hasFunction(kUpdateCamera))
+        {
+            h.camera = runtime.lookupFunction(kUpdateCamera);
+            runtime.registerFunction(kUpdateCamera, updateCamera);
+        }
     }
 #else
     inline void install(PS2Runtime &) {}

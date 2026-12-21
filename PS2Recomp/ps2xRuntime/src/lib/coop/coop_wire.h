@@ -31,7 +31,8 @@ namespace coop::wire
         Audio,
         Ping,
         Pong,
-        Bye
+        Bye,
+        Status // u8 shown, then life, life max, grip, grip max, charge (f32)
     };
     enum class Codec : uint8_t
     {

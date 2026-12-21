@@ -216,7 +216,14 @@ namespace sotc_coop_title
                 labels[i] = L::halo(L::compose(rows[i].text, sample, *font));
                 widths[i] = labels[i].width;
             }
-        const std::vector<L::Rect> rects = L::pack(widths);
+        // The items come first: a status line is the one left out.
+        std::vector<bool> items(rows.size());
+        for (size_t i = 0; i < rows.size(); ++i)
+            items[i] = rows[i].item;
+        const std::vector<L::Rect> rects = L::pack(widths, items);
+        for (size_t i = 0; i < rows.size(); ++i)
+            if (widths[i] && !rects[i].w)
+                std::fprintf(stderr, "[coop-title] no room for \"%s\" (%d pixels)\n", rows[i].text.c_str(), widths[i]);
         L::Texture4 &atlas = donors[L::LoadTitle];
         for (const auto &shelf : L::kShelves)
             L::clear(atlas, shelf);

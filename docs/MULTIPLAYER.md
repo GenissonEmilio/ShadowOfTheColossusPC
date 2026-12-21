@@ -31,22 +31,33 @@ anfitrião também pode escolher **Stop Hosting** no menu do título.
 
 ## O que esperar desta versão
 
-- A câmera é a do anfitrião. Os dois jogadores veem a mesma imagem, e o
-  analógico do segundo Wander segue essa câmera.
+- Câmera do convidado (PC como anfitrião): o convidado vê uma câmera
+  própria atrás do segundo Wander, olhando na mesma direção da câmera do
+  anfitrião; o anfitrião continua vendo o primeiro Wander. Para isso o jogo
+  desenha um quadro para cada jogador, alternando, e cada um vê cerca de
+  metade dos quadros: o FPS cai enquanto houver convidado. O analógico
+  direito do convidado ainda não gira essa câmera. Com o Android como
+  anfitrião, o convidado vê a imagem do anfitrião. `SOTC_COOP_GUEST_CAMERA=0`
+  volta a mandar a imagem do anfitrião.
 - Cada Wander tem vida, força de agarre e oxigênio próprios. Os dois podem
   escalar e ferir o mesmo colosso.
 - O segundo Wander não morre: a vida para num mínimo e ele só cai. Se o
   primeiro Wander morrer, o jogo segue o fluxo normal de morte.
-- O HUD é um só, o do jogo: a barra de vida é a do primeiro Wander, e o
-  círculo de agarre também aparece quando o convidado segura R1.
+- O HUD do jogo é o do primeiro Wander. A tela do convidado mostra também
+  a vida, o agarre e a carga da espada do segundo Wander, marcados com P2.
+- O segundo Wander tem a cabeça e o cabelo do primeiro.
 - Só o anfitrião pausa, pula cenas e grava o progresso. O save é o do
   anfitrião.
 - Se o convidado entrar com o jogo já em andamento, o segundo Wander aparece
   na próxima carga de área (por exemplo, ao carregar um save ou entrar numa
   luta). Se ficar muito longe, ele volta para perto do primeiro.
 - Se a conexão cair, o segundo Wander fica parado até o convidado voltar.
-- Depois de carregar um save state (estado salvo do launcher), o segundo
-  Wander só volta quando o jogo carregar um save do cartão de memória.
+- Save states (estados salvos do launcher) guardam e trazem de volta o
+  segundo Wander.
+- Segundo cavalo (experimental, desligado): `SOTC_COOP_HORSE=1` cria um
+  segundo Agro ao lado do segundo Wander, mas ele ainda segue o primeiro
+  Wander e o convidado não consegue montá-lo. O jogo liga o cavalo ao
+  jogador por um caminho que ainda não encontramos.
 - Ainda não testado na prática: o golpe do segundo Wander tirando vida de um
   colosso. A carga da espada já é separada por Wander; se a vida do colosso
   não cair, mande o log `[coop-wander]` do anfitrião.
@@ -97,10 +108,23 @@ edition (SCUS-97472).
   Portuguese.
 - Leave from **Settings → System → Multiplayer** on desktop or **Multiplayer**
   in the Android game menu.
-- One shared camera (the host's). Each Wander has its own life, grip and
-  oxygen, and both can damage the colossus. The second Wander cannot die.
-  The HUD is the game's single one (the first Wander's life bar).
-  Only the host pauses, skips scenes and saves.
+- Guest camera (PC host): the guest sees its own camera behind the second
+  Wander, looking the same way as the host's camera; the host keeps seeing
+  the first Wander. The game draws one frame for each player in turn, so
+  each sees about half the frames and the frame rate drops while a guest
+  plays. The guest's right stick does not turn that camera yet. With an
+  Android host the guest sees the host's picture.
+  `SOTC_COOP_GUEST_CAMERA=0` sends the host's picture instead.
+- Each Wander has its own life, grip and oxygen, and both can damage the
+  colossus. The second Wander cannot die and has the first one's head and
+  hair. The game's HUD is the first Wander's; the guest's screen also shows
+  the second Wander's life, grip and sword charge, marked P2.
+- Save states keep and restore the second Wander.
+- Second horse (experimental, off): `SOTC_COOP_HORSE=1` builds a second Agro
+  beside the second Wander, but it still follows the first Wander and the
+  guest cannot mount it: the game ties the horse to the player in a way we
+  have not found yet.
+- Only the host pauses, skips scenes and saves.
 - Network: TCP 45172 for the session and UDP 45173 for the lobby, on the same
   local network. "No game there (firewall?)" means nothing answered on port
   45172 at that address: check the address the host shows, that it is in
