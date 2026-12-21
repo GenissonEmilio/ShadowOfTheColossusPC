@@ -36,7 +36,9 @@ anfitrião também pode escolher **Stop Hosting** no menu do título.
   anfitrião; o anfitrião continua vendo o primeiro Wander. Para isso o jogo
   desenha um quadro para cada jogador, alternando, e cada um vê cerca de
   metade dos quadros: o FPS cai enquanto houver convidado. O analógico
-  direito do convidado ainda não gira essa câmera. Com o Android como
+  direito do convidado gira essa câmera em volta do segundo Wander, e o
+  segundo Wander anda relativo a ela. Longe do primeiro Wander, o cabelo do
+  segundo Wander pode aparecer com a luz do lugar do primeiro. Com o Android como
   anfitrião, o convidado vê a imagem do anfitrião. `SOTC_COOP_GUEST_CAMERA=0`
   volta a mandar a imagem do anfitrião.
 - Cada Wander tem vida, força de agarre e oxigênio próprios. Os dois podem
@@ -55,9 +57,11 @@ anfitrião também pode escolher **Stop Hosting** no menu do título.
 - Save states (estados salvos do launcher) guardam e trazem de volta o
   segundo Wander.
 - Segundo cavalo (experimental, desligado): `SOTC_COOP_HORSE=1` cria um
-  segundo Agro ao lado do segundo Wander, mas ele ainda segue o primeiro
-  Wander e o convidado não consegue montá-lo. O jogo liga o cavalo ao
-  jogador por um caminho que ainda não encontramos.
+  segundo Agro ao lado do segundo Wander, e o assobio do convidado o chama.
+  Ele ainda volta para perto do primeiro Wander, o assobio do convidado
+  também chama o primeiro cavalo, e o convidado não consegue montá-lo: o
+  jogo tem um único controle de cavalo, e duas tarefas globais procuram "o
+  jogador" e "o cavalo" sem saber de qual dupla se trata.
 - Ainda não testado na prática: o golpe do segundo Wander tirando vida de um
   colosso. A carga da espada já é separada por Wander; se a vida do colosso
   não cair, mande o log `[coop-wander]` do anfitrião.
@@ -112,7 +116,9 @@ edition (SCUS-97472).
   Wander, looking the same way as the host's camera; the host keeps seeing
   the first Wander. The game draws one frame for each player in turn, so
   each sees about half the frames and the frame rate drops while a guest
-  plays. The guest's right stick does not turn that camera yet. With an
+  plays. The guest's right stick turns that camera around the second
+  Wander, which walks relative to it. Far from the first Wander, the second
+  one's hair can show the light of the first one's place. With an
   Android host the guest sees the host's picture.
   `SOTC_COOP_GUEST_CAMERA=0` sends the host's picture instead.
 - Each Wander has its own life, grip and oxygen, and both can damage the
@@ -121,9 +127,11 @@ edition (SCUS-97472).
   the second Wander's life, grip and sword charge, marked P2.
 - Save states keep and restore the second Wander.
 - Second horse (experimental, off): `SOTC_COOP_HORSE=1` builds a second Agro
-  beside the second Wander, but it still follows the first Wander and the
-  guest cannot mount it: the game ties the horse to the player in a way we
-  have not found yet.
+  beside the second Wander, and the guest's whistle calls it. It still goes
+  back to the first Wander, the guest's whistle also calls the first horse,
+  and the guest cannot mount it: the game has a single horse control, and
+  two global tasks look up "the player" and "the horse" without knowing
+  which pair they serve.
 - Only the host pauses, skips scenes and saves.
 - Network: TCP 45172 for the session and UDP 45173 for the lobby, on the same
   local network. "No game there (firewall?)" means nothing answered on port
