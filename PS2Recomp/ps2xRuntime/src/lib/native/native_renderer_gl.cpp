@@ -165,6 +165,26 @@ void main()
         return enabled;
     }
 
+    // Phones: an alpha-tested mesh under the normal blend is drawn as one
+    // depth pass and one colour pass, as opaque ones already are, instead of
+    // per-triangle ranges. Exact where passing texels are opaque (the
+    // foliage's 0x80); where a later passing texel is translucent and in front
+    // of an earlier triangle of the same mesh, that earlier triangle is hidden
+    // there instead of showing through. SOTC_GL_ALPHA_FAST=0 keeps the exact
+    // order (=1 turns it on elsewhere).
+    bool alphaFastOrder()
+    {
+        static const bool enabled = [] {
+            const char *value = std::getenv("SOTC_GL_ALPHA_FAST");
+#if defined(__ANDROID__)
+            return !value || std::strcmp(value, "0") != 0;
+#else
+            return value && std::strcmp(value, "1") == 0;
+#endif
+        }();
+        return enabled;
+    }
+
     using AlphaPosition = std::array<float, 3>;
 
     struct AlphaSkinPosition
@@ -972,7 +992,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         GLuint quadBuffer = 0, blurBuffer = 0, vao = 0;
 #if defined(__ANDROID__)
         // GL work per frame, logged every 5 s by the render thread.
-        struct CallCounts { uint64_t frames = 0, meshDraws = 0, quads = 0, targets = 0, vaos = 0; } calls;
+        struct CallCounts { uint64_t frames = 0, meshDraws = 0, quads = 0, targets = 0, vaos = 0, records = 0,
+                            alphaRanges = 0, alphaDepth = 0, alphaSplit = 0; } calls;
         uint64_t nextCallLogUs = 0;
 #endif
 #if PS2X_GL_MESH_VAO
@@ -3381,6 +3402,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 if (mesh == meshes.end() || mesh->second.count == 0)
                     continue;
                 mesh->second.used = arenaFrame;
+#if defined(__ANDROID__)
+                ++calls.records;
+#endif
                 bindTarget(target);
                 const bool skinned = mesh->second.skinned;
                 if (skinned && (!skinProgram || !d.state.skinPalette))
@@ -3759,7 +3783,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         setDepthMask(1);
                         uniform4(uAlphaTest, alphaTest, 1);
                         const bool depthWritersOverwrite = d.state.blend == native_renderer::Blend::Opaque ||
-                            (d.state.blend == native_renderer::Blend::Normal && d.state.alphaReference >= 128u);
+                            (d.state.blend == native_renderer::Blend::Normal && (d.state.alphaReference >= 128u || alphaFastOrder()));
                         if (!meshKind && triangles > 1u && depthWritersOverwrite && alphaBatching())
                         {
                             // A closer depth write can only remove earlier colour
@@ -4591,6 +4615,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         if (alphaTrace && arenaFrame % 60u == 0u && alphaTraceRows++ < 120u)
             std::fprintf(stderr, "[alpha-depth] frame=%llu mixed_triangles=%u range_draws=%u extra_depth_draws=%u offscreen_mixed_triangles=%u\n",
                          static_cast<unsigned long long>(arenaFrame), alphaSplitTriangles, alphaRangeDraws, alphaDepthDraws, alphaCulledTriangles);
+#if defined(__ANDROID__)
+        calls.alphaRanges += alphaRangeDraws;
+        calls.alphaDepth += alphaDepthDraws;
+        calls.alphaSplit += alphaSplitTriangles;
+#endif
         if (const auto &hook = native_renderer::detail::presentHook())
         {
             // The host shows a copy of its own: the next frame starts drawing
@@ -5716,9 +5745,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     else if (now >= r->nextCallLogUs)
                     {
                         const double frames = static_cast<double>(std::max<uint64_t>(calls.frames, 1u));
-                        std::fprintf(stderr, "[gl-calls] frames=%llu per_frame: mesh_draws=%.0f quads=%.0f targets=%.0f vao_binds=%.0f\n",
+                        std::fprintf(stderr, "[gl-calls] frames=%llu per_frame: mesh_draws=%.0f quads=%.0f targets=%.0f vao_binds=%.0f "
+                                     "records=%.0f alpha_ranges=%.0f alpha_depth=%.0f alpha_split_tris=%.0f fast_alpha=%d\n",
                                      static_cast<unsigned long long>(calls.frames), calls.meshDraws / frames, calls.quads / frames,
-                                     calls.targets / frames, calls.vaos / frames);
+                                     calls.targets / frames, calls.vaos / frames, calls.records / frames, calls.alphaRanges / frames,
+                                     calls.alphaDepth / frames, calls.alphaSplit / frames, alphaFastOrder() ? 1 : 0);
                         calls = {};
                         r->nextCallLogUs = now + 5000000u;
                     }

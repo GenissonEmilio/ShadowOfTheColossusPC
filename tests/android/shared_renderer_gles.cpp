@@ -626,6 +626,9 @@ int main(int argc, char **argv)
     const bool shared = argc == 1;
     require(shared || (argc == 2 && std::string_view(argv[1]) == "cpu"), "usage: shared_renderer_gles [cpu]");
     setenv("SOTC_ANDROID_FRAME_STATS", "1", 1);
+    // These checks compare exact submission order; the phones' faster
+    // normal-blend alpha path is an approximation measured on the device.
+    setenv("SOTC_GL_ALPHA_FAST", "0", 0);
     EGLFixture egl(shared);
     native_renderer::updateTuning([](native_renderer::Tuning &tuning) {
         tuning.renderThread = true;
