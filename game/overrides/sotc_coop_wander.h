@@ -28,6 +28,7 @@
 
 #if !defined(PLATFORM_VITA)
 #include "runtime/coop.h"
+#include "runtime/state_manager.h"
 #endif
 
 #include <algorithm>
@@ -430,12 +431,46 @@ namespace sotc_coop_wander
         report(ram, "regroup");
     }
 
+    // A loaded state brings back the game's memory as it was saved, with or
+    // without a second Wander: take the Wanders from the player group again.
+    // The guest's life and grip, kept here, carry over.
+    inline void afterStateLoad(uint8_t *ram)
+    {
+        static uint64_t seen = 0;
+        const uint64_t loads = savestates::loads();
+        if (loads == seen)
+            return;
+        seen = loads;
+        Actors &a = actors();
+        Actors kept = a;
+        a = {};
+        a.stats = kept.stats;
+        a.statsReady = kept.statsReady;
+        const uint32_t controlled = get(ram, kControlled);
+        a.host = member(ram, controlled) ? controlled : member(ram);
+        uint16_t i = get<uint16_t>(ram, kPlayerGroup);
+        for (int n = 0; i && n < 32 && a.host; ++n)
+        {
+            const uint32_t node = 0x0021B900u + i * 24u;
+            const uint32_t p = get(ram, node);
+            if (!ram[node + 12u] && p != a.host && isWander(ram, p))
+            {
+                a.guest = p;
+                a.tried = a.placed = true;
+                break;
+            }
+            i = get<uint16_t>(ram, node + 14u);
+        }
+        std::fprintf(stderr, "[coop-wander] state loaded: first %08x, second %08x\n", a.host, a.guest);
+    }
+
     // The guest Wander's sub-thread slice runs with its own life, grip,
     // oxygen and pad.
     inline void wake(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
     {
         Hooks &h = hooks();
         Actors &a = actors();
+        afterStateLoad(ram);
         if (!a.guest && !a.inSlice && GPR_U32(c, 4) == member(ram))
             build(ram, c, rt);
         if (!a.guest || GPR_U32(c, 4) != a.guest || a.inSlice || !guestWander(ram))

@@ -462,6 +462,7 @@ void PS2Runtime::processStateRequest()
                 } else savestates::complete("Estado não carregado; a partida atual foi preservada: "+error);
                 return;
             }
+            savestates::noteLoaded();
             desktop_input::resetAfterStateLoad();
             ps2pad::resetAfterStateLoad();
             ps2x::achievements::markCasual("save_state");

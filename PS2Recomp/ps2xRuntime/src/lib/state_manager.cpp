@@ -1,3 +1,4 @@
+#include <atomic>
 #include "runtime/state_manager.h"
 #include "runtime/ee_scheduler.h"
 #include "ps2_runtime.h"
@@ -88,6 +89,9 @@ void startSaveWrite(std::function<void()> write)
         write();
     });
 }
+namespace { std::atomic<uint64_t> loadCount{0}; }
+uint64_t loads() { return loadCount.load(std::memory_order_acquire); }
+void noteLoaded() { loadCount.fetch_add(1, std::memory_order_acq_rel); }
 void complete(const std::string &value)
 { std::lock_guard<std::mutex> lock(mutex); message = value; working = false; std::fprintf(stderr,"[state] %s\n",value.c_str()); }
 std::array<Slot, SlotCount> slots()
