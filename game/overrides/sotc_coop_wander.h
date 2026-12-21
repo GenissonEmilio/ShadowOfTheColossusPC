@@ -57,6 +57,8 @@ namespace sotc_coop_wander
     constexpr uint32_t kPad = 0x0118D680u; // padManagerData[0]: +0 held, +4 previous,
                                            // +8 pressed, +C released, +10 repeat, +54 LX LY RX RY
     constexpr uint32_t kPlayerGroup = 0x01465900u;
+    constexpr uint32_t kHorseGroup = 0x01465904u;
+    constexpr uint32_t kGroupFirst = 0x001C7110u; // the first node of an object group (a0), +0 the object
     constexpr uint32_t kControlled = 0x01465EA4u; // SetSeamlessStageControlObject
     constexpr uint32_t kAttract = 0x01465E38u;
     constexpr uint32_t kModelDisp = 0x01097118u;   // modelDisp (a0 instance, a1 matrix)
@@ -84,7 +86,7 @@ namespace sotc_coop_wander
 
     struct Hooks
     {
-        Fn load, wake, ai, play, firstObject, requestDelete, addHp, setHp, modelDisp, camera, clipSkin, clipSolid;
+        Fn load, wake, ai, play, firstObject, requestDelete, addHp, setHp, modelDisp, camera, clipSkin, clipSolid, groupFirst;
     };
     inline Hooks &hooks()
     {
@@ -617,6 +619,7 @@ namespace sotc_coop_wander
             h.wake(ram, c, rt);
         }
         sendStatus(ram, a);
+        if (a.slices % 60 == 0 && a.horse) std::fprintf(stderr, "[tmphorse] p1=%.1f,%.1f p2=%.1f,%.1f h2=%.1f,%.1f h1=%.1f,%.1f held=%04x h2rider=%08x h1rider=%08x\n", get<float>(ram,a.host+0xA0u), get<float>(ram,a.host+0xA8u), get<float>(ram,a.guest+0xA0u), get<float>(ram,a.guest+0xA8u), get<float>(ram,a.horse+0xA0u), get<float>(ram,a.horse+0xA8u), get<float>(ram,horseRecipe().wander+0xA0u), get<float>(ram,horseRecipe().wander+0xA8u), a.held, get(ram, a.horse + 0x950u), get(ram, horseRecipe().wander + 0x950u)); // TMP
         if (++a.slices == 1 || a.slices % 600 == 0)
             report(ram, "slice");
     }
@@ -846,6 +849,47 @@ namespace sotc_coop_wander
         std::memcpy(ram + matrix + 48u, saved.data(), sizeof(saved));
     }
 
+    // The node of an object in a group, or 0.
+    inline uint32_t nodeOf(const uint8_t *ram, uint32_t group, uint32_t object)
+    {
+        uint16_t i = get<uint16_t>(ram, group);
+        for (int n = 0; i && n < 32; ++n)
+        {
+            const uint32_t node = 0x0021B900u + i * 24u;
+            if (get(ram, node) == object && !ram[node + 12u])
+                return node;
+            i = get<uint16_t>(ram, node + 14u);
+        }
+        return 0;
+    }
+
+    // The game finds "the player" and "the horse" as the first members of
+    // their groups. The guest's horse runs with the guest Wander as its
+    // player, and the guest Wander with that horse as its horse.
+    inline void groupFirst(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        Hooks &h = hooks();
+        const Actors &a = actors();
+        const uint32_t group = GPR_U32(c, 4);
+        h.groupFirst(ram, c, rt);
+        if (!a.horse || !a.guest || (group != kPlayerGroup && group != kHorseGroup))
+            return;
+        const uint32_t thread = get(ram, kCurrentThread);
+        const uint32_t node = GPR_U32(c, 2) & PS2_RAM_MASK;
+        if (!node || !valid(node, 4u))
+            return;
+        uint32_t other = 0;
+        if (group == kPlayerGroup && thread == a.horse && get(ram, node) == a.host)
+            other = nodeOf(ram, kPlayerGroup, a.guest);
+        else if (group == kHorseGroup && (thread == a.guest || a.inSlice) && get(ram, node) != a.horse)
+            other = nodeOf(ram, kHorseGroup, a.horse);
+        static int hits[2] = {};
+        if (other && ++hits[group == kHorseGroup] % 300 == 1)
+            std::fprintf(stderr, "[tmpgroup] group=%08x thread=%08x ra=%08x hits=%d/%d\n", group, thread, GPR_U32(c, 31), hits[0], hits[1]);
+        if (other)
+            SET_GPR_U32(c, 2, other);
+    }
+
     // The guest Wander leaves with the host's (stage unload, game over).
     inline void requestDelete(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
     {
@@ -1036,6 +1080,11 @@ namespace sotc_coop_wander
         runtime.registerFunction(kSetPlayerHp, setHp);
         h.modelDisp = runtime.lookupFunction(kModelDisp);
         runtime.registerFunction(kModelDisp, modelDisp);
+        if (runtime.hasFunction(kGroupFirst))
+        {
+            h.groupFirst = runtime.lookupFunction(kGroupFirst);
+            runtime.registerFunction(kGroupFirst, groupFirst);
+        }
         h.clipSkin = runtime.lookupFunction(kModelClipSkin);
         runtime.registerFunction(kModelClipSkin, modelClip<true>);
         h.clipSolid = runtime.lookupFunction(kModelClipSolid);
