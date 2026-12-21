@@ -619,7 +619,6 @@ namespace sotc_coop_wander
             h.wake(ram, c, rt);
         }
         sendStatus(ram, a);
-        if (a.slices % 60 == 0 && a.horse) std::fprintf(stderr, "[tmphorse] p1=%.1f,%.1f p2=%.1f,%.1f h2=%.1f,%.1f h1=%.1f,%.1f held=%04x h2rider=%08x h1rider=%08x\n", get<float>(ram,a.host+0xA0u), get<float>(ram,a.host+0xA8u), get<float>(ram,a.guest+0xA0u), get<float>(ram,a.guest+0xA8u), get<float>(ram,a.horse+0xA0u), get<float>(ram,a.horse+0xA8u), get<float>(ram,horseRecipe().wander+0xA0u), get<float>(ram,horseRecipe().wander+0xA8u), a.held, get(ram, a.horse + 0x950u), get(ram, horseRecipe().wander + 0x950u)); // TMP
         if (++a.slices == 1 || a.slices % 600 == 0)
             report(ram, "slice");
     }
@@ -883,9 +882,6 @@ namespace sotc_coop_wander
             other = nodeOf(ram, kPlayerGroup, a.guest);
         else if (group == kHorseGroup && (thread == a.guest || a.inSlice) && get(ram, node) != a.horse)
             other = nodeOf(ram, kHorseGroup, a.horse);
-        static int hits[2] = {};
-        if (other && ++hits[group == kHorseGroup] % 300 == 1)
-            std::fprintf(stderr, "[tmpgroup] group=%08x thread=%08x ra=%08x hits=%d/%d\n", group, thread, GPR_U32(c, 31), hits[0], hits[1]);
         if (other)
             SET_GPR_U32(c, 2, other);
     }
