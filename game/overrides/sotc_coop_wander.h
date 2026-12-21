@@ -590,17 +590,44 @@ namespace sotc_coop_wander
             const uint32_t headChain = get(ram, instance + 0xCu) & PS2_RAM_MASK & ~0xFu;
             const uint32_t spare = a.headChain;
             a.headChain = headChain;
-            const uint32_t guestBlock = guestChain & PS2_RAM_MASK & ~0xFu;
-            const uint32_t hostBlock = hostChain & PS2_RAM_MASK & ~0xFu;
-            if (headChain && spare && spare != headChain && guestBlock && hostBlock &&
-                get(ram, headChain) == kBodyBlockTag && get(ram, spare) == kBodyBlockTag &&
-                get(ram, guestBlock) == kBodyBlockTag && get(ram, hostBlock) == kBodyBlockTag &&
-                std::memcmp(ram + headChain + 16u, ram + hostBlock + 16u, kBodyBlockBytes) == 0 &&
-                invertAffine(a.hostBody, inverse))
+            // The bones are in camera space, each block a "ret" tag and 4x4
+            // matrices, the root first. The guest's head is the host's moved
+            // by the change from the host's root to the guest's.
+            const auto bones = [&](uint32_t chain) -> uint32_t {
+                if (!chain || get(ram, chain) != kBodyBlockTag)
+                    return 0;
+                const uint32_t block = get(ram, chain + 4u) & PS2_RAM_MASK & ~0xFu;
+                return block && (get(ram, block) >> 28 & 7u) == 6u ? block : 0u;
+            };
+            const uint32_t headBones = bones(headChain), spareBones = bones(spare);
+            const uint32_t hostBones = bones(hostChain & PS2_RAM_MASK & ~0xFu);
+            const uint32_t guestBones = bones(guestChain & PS2_RAM_MASK & ~0xFu);
+            const uint32_t count = headBones ? get(ram, headBones) & 0xFFFFu : 0u;
+            std::array<float, 16> hostRoot, guestRoot, inverseRoot;
+            if (spare && spare != headChain && headBones && spareBones && hostBones && guestBones &&
+                count == (get(ram, spareBones) & 0xFFFFu) && invertAffine(a.hostBody, inverse))
             {
-                std::memcpy(ram + spare + 16u, ram + guestBlock + 16u, kBodyBlockBytes);
-                const std::array<float, 16> moved = multiply(multiply(matrix, inverse), a.guestBody);
-                return drawAgain(ram, c, rt, spare, moved.data());
+                std::memcpy(hostRoot.data(), ram + hostBones + 16u, 64);
+                std::memcpy(guestRoot.data(), ram + guestBones + 16u, 64);
+                if (invertAffine(hostRoot, inverseRoot))
+                {
+                    const std::array<float, 16> delta = multiply(inverseRoot, guestRoot);
+                    // The spare chain: the current head's first block and bones, moved.
+                    std::memcpy(ram + spare + 16u, ram + headChain + 16u, kBodyBlockBytes);
+                    for (uint32_t q = 0; q < count; ++q)
+                        std::memcpy(ram + spareBones + 16u + q * 16u, ram + headBones + 16u + q * 16u, 16);
+                    for (uint32_t q = 0; q + 4 <= count; q += 4)
+                    {
+                        std::array<float, 16> bone;
+                        std::memcpy(bone.data(), ram + headBones + 16u + q * 16u, 64);
+                        if (bone[3] != 0.0f || bone[7] != 0.0f || bone[11] != 0.0f || bone[15] != 1.0f)
+                            continue;
+                        const std::array<float, 16> moved = multiply(bone, delta);
+                        std::memcpy(ram + spareBones + 16u + q * 16u, moved.data(), 64);
+                    }
+                    const std::array<float, 16> moved = multiply(multiply(matrix, inverse), a.guestBody);
+                    return drawAgain(ram, c, rt, spare, moved.data());
+                }
             }
             return h.modelDisp(ram, c, rt);
         }
