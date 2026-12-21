@@ -73,6 +73,24 @@ int main()
     assert(!isUiCoordinate(0x0108A40Cu)); // fade
     assert(!isUiCoordinate(0x010F37CCu)); // screen copy
 
+    // A late-game grip gauge (measured at the Dried Marsh) is shrunk and kept
+    // left of the weapon icon and above the life bar; a small one stays put.
+    const auto xy = [](uint64_t value) { return std::pair<int32_t, int32_t>(value & 0xFFFFu, (value >> 16) & 0xFFFFu); };
+    gripLast = {34764, 34670, 35891, 35985};
+    for (const uint64_t corner : {34764ull | 34670ull << 16, 35891ull | 35985ull << 16})
+    {
+        const auto [x, y] = xy(placeGrip(corner | 0xABCD00000000ull));
+        assert(x <= kGripRight && y <= kGripBottom && x >= 34764 && y >= 34670);
+    }
+    assert(placeGrip(0xABCD00000000ull | 35891ull | 35985ull << 16) >> 32 == 0xABCDu);
+    const auto [bigTop, bigBottom] = std::pair(xy(placeGrip(34764ull | 34670ull << 16)).second, xy(placeGrip(35891ull | 35985ull << 16)).second);
+    assert(bigBottom - bigTop <= kGripHeight);
+    gripLast = {35000, 35000, 35400, 35400};
+    assert(placeGrip(35000ull | 35000ull << 16) == (35000ull | 35000ull << 16));
+    assert(placeGrip(35400ull | 35400ull << 16) == (35400ull | 35400ull << 16));
+    gripLast = {};
+    assert(placeGrip(35891ull | 35985ull << 16) == (35891ull | 35985ull << 16));
+
     constexpr uint32_t resource = 0x100u;
     constexpr uint32_t texture = 0x200u;
     const auto word = [&](uint32_t address, uint32_t value) {

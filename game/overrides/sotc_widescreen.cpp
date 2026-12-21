@@ -170,7 +170,9 @@ namespace
 
 #include "../../PS2Recomp/ps2xRuntime/src/lib/desktop_widescreen.h"
 
+#include <algorithm>
 #include <bit>
+#include <climits>
 #include <cmath>
 #include <cstring>
 
@@ -194,6 +196,22 @@ namespace
     // sprite starts right of the 4:3 frame.
     bool spriteFirstVertex = false;
     bool spriteBeyondFrame = false;
+
+    // The grip gauge grows with every colossus. Late in the game it covers
+    // the weapon icon's left edge and the life bar's top, which shows more
+    // on a wide picture. Its bounds from the last frame fit it into the
+    // space left of the icon and above the bar, in GS 12.4 units of the
+    // 4:3 layout.
+    struct GripBounds
+    {
+        int32_t left = INT32_MAX, top = INT32_MAX, right = INT32_MIN, bottom = INT32_MIN;
+        bool empty() const { return right < left; }
+    };
+    GripBounds gripDrawn;
+    GripBounds gripLast;
+    constexpr int32_t kGripRight = 35696;    // 3 pixels left of the weapon icon's frame
+    constexpr int32_t kGripBottom = 35680;   // 3 pixels above the life bar
+    constexpr int32_t kGripHeight = 54 * 16; // a little taller than the weapon icon
 
     bool selected()
     {
@@ -253,6 +271,8 @@ namespace
 
     void releaseFrame(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
+        gripLast = gripDrawn;
+        gripDrawn = {};
         // Static menus can draw again without rebuilding a camera.
         const bool wide = selected();
         if (projectionReady && (wide != active() ||
@@ -377,6 +397,30 @@ namespace
         original<kTexTransRequest>(rdram, ctx, runtime);
     }
 
+    uint64_t placeGrip(uint64_t value)
+    {
+        // XYZ registers keep X in bits 0-15 and Y in bits 16-31.
+        const int32_t x = static_cast<int32_t>(value & 0xFFFFu);
+        const int32_t y = static_cast<int32_t>((value >> 16) & 0xFFFFu);
+        gripDrawn.left = std::min(gripDrawn.left, x);
+        gripDrawn.right = std::max(gripDrawn.right, x);
+        gripDrawn.top = std::min(gripDrawn.top, y);
+        gripDrawn.bottom = std::max(gripDrawn.bottom, y);
+        if (gripLast.empty())
+            return value;
+        // Shrink the gauge toward its lower right corner, and move that
+        // corner clear of the icon and the bar. A small gauge keeps its place.
+        const double height = std::max(1, gripLast.bottom - gripLast.top);
+        const double scale = std::min(1.0, kGripHeight / height);
+        const int32_t right = std::min(gripLast.right, kGripRight);
+        const int32_t bottom = std::min(gripLast.bottom, kGripBottom);
+        const auto px = static_cast<int32_t>(std::lround(right + (x - gripLast.right) * scale));
+        const auto py = static_cast<int32_t>(std::lround(bottom + (y - gripLast.bottom) * scale));
+        return (value & ~uint64_t{0xFFFFFFFFu}) |
+               static_cast<uint64_t>(std::clamp(px, 0, 0xFFFF)) |
+               (static_cast<uint64_t>(std::clamp(py, 0, 0xFFFF)) << 16);
+    }
+
     void gsReg(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t reg = GPR_U32(ctx, 4);
@@ -393,6 +437,7 @@ namespace
             return original<kGsReg>(rdram, ctx, runtime);
 
         const uint64_t value = GPR_U64(ctx, 5);
+        const uint64_t placed = isGripCoordinate(caller) ? placeGrip(value) : value;
         constexpr int32_t center = 2048 * 16; // GS 12.4
         constexpr int32_t right = center + (512 / 2) * 16;
         // Scale around the right edge to keep the player HUD and loading
@@ -411,8 +456,8 @@ namespace
             if (spriteBeyondFrame)
                 return original<kGsReg>(rdram, ctx, runtime);
         }
-        const auto x = static_cast<int32_t>(value & 0xFFFFu) - anchor;
-        SET_GPR_U64(ctx, 5, (value & ~uint64_t{0xFFFFu}) | static_cast<uint64_t>(anchor + uiX(x, uiScale())));
+        const auto x = static_cast<int32_t>(placed & 0xFFFFu) - anchor;
+        SET_GPR_U64(ctx, 5, (placed & ~uint64_t{0xFFFFu}) | static_cast<uint64_t>(anchor + uiX(x, uiScale())));
         original<kGsReg>(rdram, ctx, runtime);
         SET_GPR_U64(ctx, 5, value);
     }
