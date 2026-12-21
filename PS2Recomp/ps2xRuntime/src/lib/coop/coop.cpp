@@ -3,6 +3,7 @@
 #include "coop_wire.h"
 
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -517,6 +518,9 @@ namespace
         std::atomic<uint64_t> remotePad{0}; // host: packed coop::Pad
         std::atomic<uint64_t> localPad{0};  // guest: packed coop::Pad
         std::atomic<bool> peerConnected{false};
+        std::mutex statusMutex;
+        Status hostStatus, guestStatus; // host: to send; guest: received
+        uint64_t statusSerial = 0;      // host: bumped on a change
 
         ~Session()
         {
@@ -699,6 +703,7 @@ namespace
         std::vector<Connection> refusing; // told "full" or "incompatible", closing
         std::vector<uint8_t> jpeg;
         uint32_t videoSerial = 0;
+        uint64_t sentStatus = 0;
         std::array<int16_t, kAudioChunk * 2u> chunk{};
 
         const auto dropGuest = [&](const char *why)
@@ -829,6 +834,7 @@ namespace
                     }
                     s.audioOut.clear();
                     s.peerConnected = true;
+                    sentStatus = ~0ull; // the new guest gets the gauges
                     s.set(State::Connected);
                     log("%s joined", hello->identity.name);
                     continue;
@@ -867,6 +873,24 @@ namespace
                     w.u16(static_cast<uint16_t>(frames));
                     w.raw(chunk.data(), frames * 4u);
                     guest.queue(wire::message(wire::Kind::Audio, w));
+                }
+                {
+                    Status status;
+                    uint64_t serial;
+                    {
+                        std::lock_guard lock(s.statusMutex);
+                        status = s.hostStatus;
+                        serial = s.statusSerial;
+                    }
+                    if (serial != sentStatus)
+                    {
+                        sentStatus = serial;
+                        wire::Writer w;
+                        w.u8(status.shown ? 1u : 0u);
+                        for (float v : {status.life, status.lifeMax, status.grip, status.gripMax, status.charge})
+                            w.u32(std::bit_cast<uint32_t>(v));
+                        guest.queue(wire::message(wire::Kind::Status, w));
+                    }
                 }
                 int width = 0, height = 0;
                 if (guest.queued < kVideoBacklog && s.codec.takeEncoded(jpeg, width, height))
@@ -1025,6 +1049,20 @@ namespace
                         samples.resize(frames * 2u);
                         std::memcpy(samples.data(), pcm, frames * 4u); // little-endian hosts only
                         s.audioIn.push(samples.data(), frames);
+                    }
+                    break;
+                }
+                case wire::Kind::Status:
+                {
+                    wire::Reader r(body, size);
+                    Status status;
+                    status.shown = r.u8() != 0;
+                    for (float *v : {&status.life, &status.lifeMax, &status.grip, &status.gripMax, &status.charge})
+                        *v = std::bit_cast<float>(r.u32());
+                    if (r.ok)
+                    {
+                        std::lock_guard lock(s.statusMutex);
+                        s.guestStatus = status;
                     }
                     break;
                 }
@@ -1447,6 +1485,25 @@ void submitAudio(const int16_t *pcm, size_t frames)
     Session &s = session();
     if (pcm && frames && s.peerConnected.load(std::memory_order_relaxed))
         s.audioOut.push(pcm, frames);
+}
+
+void submitStatus(const Status &status)
+{
+    Session &s = session();
+    std::lock_guard lock(s.statusMutex);
+    if (status == s.hostStatus)
+        return;
+    s.hostStatus = status;
+    ++s.statusSerial;
+}
+
+Status latestStatus()
+{
+    Session &s = session();
+    if (!s.peerConnected.load() || role() != Role::Guest)
+        return {};
+    std::lock_guard lock(s.statusMutex);
+    return s.guestStatus;
 }
 
 void sendPad(const Pad &pad) { session().localPad = pack(pad); }

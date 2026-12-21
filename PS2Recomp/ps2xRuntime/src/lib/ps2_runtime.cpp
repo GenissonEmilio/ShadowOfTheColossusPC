@@ -4144,6 +4144,24 @@ void PS2Runtime::run()
 #else
                 frameRead = native_renderer::readPresentationFrame(frame, nativePixels, nativeRevision,
                     !frameGeneration && !hostmenu::isOpen() && !savestates::busy());
+                if (frame.texture)
+                    native_renderer::frameViewsShown.store(true, std::memory_order_relaxed);
+                // Co-op: a frame drawn with the guest's camera goes to the
+                // guest only; the window keeps showing the host's frames.
+                if (frameRead == native_renderer::FrameRead::Updated && frame.texture && frame.view == 1u)
+                {
+                    const Texture2D guestFrame{frame.texture, static_cast<int>(frame.width), static_cast<int>(frame.height), 1,
+                                               PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
+                    coop_view::captureGuestView(guestFrame,
+                        hostmenu::settings().screenMode.load(std::memory_order_relaxed) == hostmenu::kScreenWidescreen ?
+                            hostmenu::kWidescreenAspect : hostmenu::kOriginalAspect);
+                    native_renderer::releasePresentationFrame(frame.texture);
+                    nativeRevision = lastRevision;
+                    frameRead = native_renderer::FrameRead::Unchanged;
+                    frame.texture = 0;
+                    frame.width = sharedNative.width;
+                    frame.height = sharedNative.height;
+                }
 #endif
             }
             tracePresentation("read", readStart);

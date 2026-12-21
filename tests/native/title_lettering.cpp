@@ -8,6 +8,8 @@
 
 #include <cstdio>
 #include <set>
+#include <string>
+#include <vector>
 
 namespace L = sotc_title_lettering;
 
@@ -99,7 +101,7 @@ int main()
     // Every text the pages can show fits a shelf.
     const char *texts[] = {"Multiplayer", "New Game (Hard Mode)", "Host Game", "Join Game", "LAN Lobby", "Back",
                            "Hosting on 255.255.255.255", "Hosting on this computer", "Start Game", "Stop Hosting",
-                           "Waiting for the second player", "Second player connected", "255.255.(255).255", "Connect",
+                           "Waiting for a guest", "Guest connected", "255.255.(255).255", "Connect",
                            "Connecting", "Searching the network", "That address is not valid", "The multiplayer port is in use",
                            "No game is hosted at that address", "The host did not answer", "Another multiplayer version",
                            "That game already has two players", "The connection was lost",
@@ -175,12 +177,35 @@ int main()
     const L::Font &pt = L::kFonts[1];
     for (const char *text : {"Multijogador", "Novo Jogo (Modo Difícil)", "Hospedar Partida", "Entrar em Partida",
                              "Procurar na Rede", "Voltar", "Hospedando em 192.168.101.9", "Hospedando neste computador",
-                             "Iniciar Partida", "Parar de Hospedar", "Segundo jogador conectado", "Aguardando o segundo jogador",
+                             "Iniciar Partida", "Parar de Hospedar", "Convidado entrou", "Sem convidado",
                              "Conectar", "Conectando", "(outra versão)", "(cheia)", "Procurando na rede", "Endereço inválido",
                              "A porta de rede está em uso", "Nenhuma partida (firewall?)", "O host não respondeu",
                              "Outra versão do multijogador", "A partida já tem dois jogadores", "A partida foi interrompida"})
         for (char32_t c : L::decode(text))
             check(c == U' ' || L::recipe(pt, c) != nullptr, text);
+    // Every row of the Host Game page fits on the shelves, the longest address
+    // included, in both languages.
+    const L::Sampler solid = [](L::Donor, int, int) { return 1.0f; };
+    for (int language = 0; language < 2; ++language)
+    {
+        const L::Font &font = L::kFonts[language];
+        const std::vector<std::string> page = language
+            ? std::vector<std::string>{"Hospedando em 192.168.101.255", "Iniciar Partida", "Parar de Hospedar", "Sem convidado", "Convidado entrou"}
+            : std::vector<std::string>{"Hosting on 192.168.101.255", "Start Game", "Stop Hosting", "Waiting for a guest", "Guest connected"};
+        for (size_t note = 3; note < 5; ++note)
+        {
+        std::vector<int> widths;
+        for (size_t k : {size_t{0}, size_t{1}, size_t{2}, note})
+        {
+            const std::string &text = page[k];
+            widths.push_back(L::halo(L::compose(text, solid, font)).width);
+        }
+        for (const L::Rect &r : L::pack(widths, {false, true, true, false}))
+            check(r.w > 0, language ? "the Portuguese Host Game page fits" : "the English Host Game page fits");
+        }
+    }
+    check(L::pack({200, 100}, {false, true})[1].w == 100 && L::pack({256, 256, 256, 50}, {false, false, false, true})[3].w == 50,
+          "items are packed before status lines");
     check(L::decode("ção") == U"ção", "UTF-8 decoding");
     check(L::unaccented(U'ã') == U'a' && L::unaccented(U'Ç') == U'C', "accents fall back to the plain letter");
 
