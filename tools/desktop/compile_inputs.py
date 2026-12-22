@@ -73,6 +73,32 @@ MEMORY_CARD_OBJECT_COMPATIBILITY = {
 }
 
 
+# The VBlank delivery fix changes the scheduler, a host class the guest units
+# only know by name: none of them includes these files (checked with clang -M
+# over every GAMECORE unit). Preserve keys for these exact bytes, in both kit
+# line endings.
+SCHEDULER_OBJECT_COMPATIBILITY = {
+    "PS2Recomp/ps2xRuntime/include/runtime/ee_scheduler.h": {
+        "95a65abceca35d53f2613c7f4dff804d0b44a49aa1896351efebbe8331d33ce0":
+            "b35544fc47e30da0788b3eb6aa5ef326a51cfdc95128e07db13dd262d64b0bc7",
+        "f2a4756ed3ea7b13f17aee17b3f897c55c3fdbc50a7668fac1bffeec74d40ea3":
+            "b71c5c5040e698d3c98e967f6e1ac3fd675c6156a8d73c5d836c89b25e27454c",
+    },
+    "PS2Recomp/ps2xRuntime/src/lib/Kernel/EeScheduler.cpp": {
+        "8f878d9ee1cea57a089a5751fa105f843639ded5e64149b3c30d178b51655519":
+            "6cadc923b6864575e5a4a469527fbe2b87ce6f902ae0540760995af4ba8b3aa5",
+        "26159324e14d3add780aff3aed32f0fd9f4aa5c3d1acac2d864f7292a89ca127":
+            "b0929ab93626c86857b9fce1852732138790b0d7eb792e6152be875c2bb803aa",
+    },
+    "PS2Recomp/ps2xRuntime/src/lib/Kernel/EeSchedulerState.inc": {
+        "12040a90e4a8645a695ee7af72f9e35bf2b905a807d90cfb0d93edc1ae00016d":
+            "335891280e4dbc69dabb33a50d3471e08c13e63d88d37a7e897a67a748253b0d",
+        "171c9d2820e104f0940d34a43422998ddb2dcb1556d7d98a7ab3e95685bf21d8":
+            "65cc1d27aefd22896ca3ab61f8bb4c592e5af31e84a4c447b93c9ab6482ae223",
+    },
+}
+
+
 def file_sha256(path):
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -111,12 +137,12 @@ def input_tree(root):
 
 
 def guest_compile_inputs(bundle):
-    digest = raw_guest_compile_inputs(bundle, compatible_card_source=True)
+    digest = raw_guest_compile_inputs(bundle, compatible_sources=True)
     return (MPEG_OBJECT_COMPATIBILITY | RENDERER_OBJECT_COMPATIBILITY |
             STATE_CHECKSUM_OBJECT_COMPATIBILITY).get(digest, digest)
 
 
-def raw_guest_compile_inputs(bundle, *, compatible_card_source=False):
+def raw_guest_compile_inputs(bundle, *, compatible_sources=False):
     source_paths = {path for root in INCLUDE_ROOTS for path in input_tree(bundle / "source" / root)}
     toolchain = bundle / "toolchain"
     header_paths = {path for root in TOOLCHAIN_HEADERS for path in input_tree(toolchain / root)}
@@ -134,8 +160,10 @@ def raw_guest_compile_inputs(bundle, *, compatible_card_source=False):
         if path.is_file():
             relative = path.relative_to(bundle).as_posix()
             content = file_sha256(path)
-            if compatible_card_source and relative == "source/" + MEMORY_CARD_SOURCE:
+            if compatible_sources and relative == "source/" + MEMORY_CARD_SOURCE:
                 content = MEMORY_CARD_OBJECT_COMPATIBILITY.get(content, content)
+            if compatible_sources and relative.startswith("source/"):
+                content = SCHEDULER_OBJECT_COMPATIBILITY.get(relative[7:], {}).get(content, content)
             record = (relative, content)
         elif path.is_dir():
             continue

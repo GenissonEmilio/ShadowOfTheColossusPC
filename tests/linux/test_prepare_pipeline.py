@@ -258,6 +258,27 @@ class PreparePipelineTests(unittest.TestCase):
             header.write_bytes(b"changed guest header")
             self.assertNotEqual(guest_compile_inputs(bundle), baseline)
 
+    def test_scheduler_cache_compatibility_is_scoped_to_the_known_host_files(self):
+        bundle = self.pipeline.bundle
+        relative = "PS2Recomp/ps2xRuntime/include/runtime/ee_scheduler.h"
+        source = bundle / "source" / relative
+        source.parent.mkdir(parents=True, exist_ok=True)
+        neighbor = source.with_name("guest.h")
+        original, patched = b"original scheduler", b"patched scheduler"
+        neighbor.write_bytes(patched)
+        source.write_bytes(original)
+        baseline = raw_guest_compile_inputs(bundle)
+        source.write_bytes(patched)
+        known = {relative: {hashlib.sha256(patched).hexdigest(): hashlib.sha256(original).hexdigest()}}
+        with patch.dict("compile_inputs.SCHEDULER_OBJECT_COMPATIBILITY", known):
+            self.assertNotEqual(raw_guest_compile_inputs(bundle), baseline)
+            self.assertEqual(guest_compile_inputs(bundle), baseline)
+            source.write_bytes(patched + b"!")
+            self.assertEqual(guest_compile_inputs(bundle), raw_guest_compile_inputs(bundle))
+            source.write_bytes(patched)
+            neighbor.write_bytes(original)
+            self.assertNotEqual(guest_compile_inputs(bundle), baseline)
+
     def test_redirected_sdk_header_directory_disables_shared_cache(self):
         pipeline = self.pipeline
         include = pipeline.bundle / "toolchain/include"
