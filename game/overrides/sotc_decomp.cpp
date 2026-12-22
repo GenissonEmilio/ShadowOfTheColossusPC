@@ -290,6 +290,8 @@ namespace sotc_decomp
             // These rewrites were checked at the shrine, not on moving
             // colossi. Preserve the complete original collision routine,
             // including VU0 state, until those cases pass differential tests.
+            // One that has passed them is registered as an ordinary function
+            // (ClipCollisionDirectCallBack).
             if (f.collision && !nativeCollision && !listed(test, f.name)) {
                 ++originalCollision;
                 continue;

@@ -157,6 +157,23 @@ ClipCollisionDirectCallBackObjAry and 0111C078's crossing path ~0.5% each.
 SOTC_COLLISION_STATS=1 counts the paths (native / recompiled, crossings,
 planes made, the filters run as guest code by address).
 
+**ClipCollisionDirectCallBack on colossi (2026-12-21).** At Quadratus's feet
+the recompiled one took 16.8% of the game thread: the sword's and the
+camera's lines are tested against every skinned triangle of the colossus
+(over a thousand), one at a time. The rewrite now rejects them four at a
+time (`SkinnedCull`): it computes the same x and y and skips a triangle only
+when it is outside by a margin, so every close call, NaN or overflow still
+takes the exact path. The last triangle always does, to leave f0 as the
+original leaves it. Checked on every call (SOTC_DIFFTEST_EVERY=1) from
+savestates: Quadratus's feet 2300, his head 400, Gaius's shoulder 2400, the
+open field 2300, 0 mismatches; it is now in place by default. The other 18
+collision routines stay behind SOTC_NATIVE_COLLISION=1: they had 0
+mismatches there too, but several with only a handful of checks.
+
+A savestate cannot be loaded with SOTC_DIFFTEST set (captureSotcSystemState
+refuses): a run that asks for one stays in the attract demo and proves
+nothing about the scene. Look for `[state] Estado rápido carregado` in the log.
+
 Two bugs the checks caught, worth remembering:
 
 - **The time check read the hardware T0.** iosGetTCountExtension is an
