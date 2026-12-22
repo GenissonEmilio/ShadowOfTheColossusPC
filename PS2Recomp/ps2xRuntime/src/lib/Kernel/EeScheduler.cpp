@@ -161,6 +161,9 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
     m_eventSequence = 0;
     m_invocationSequence = 0;
     m_vsyncTick = 0;
+    m_vblankWoken.clear();
+    m_vblankFirstInvocation = 1u;
+    m_vblankLastInvocation = 0u;
     m_palVideoMode.store(false, std::memory_order_relaxed);
     m_vsyncFlagAddress = 0;
     m_vsyncTickAddress = 0;
@@ -1955,6 +1958,12 @@ void EeScheduler::makeReady(GuestThread &item, int result, bool interruptSafe)
         item.status = EeThreadStatus::Suspended;
         return;
     }
+    if (const GuestThread *waker = currentThread(); waker && !waker->invocations.empty())
+    {
+        const uint64_t sequence = waker->invocations.back().sequence;
+        if (sequence >= m_vblankFirstInvocation && sequence <= m_vblankLastInvocation)
+            m_vblankWoken.push_back(item.id);
+    }
     enqueueReady(item);
     requestPreemptionIfHigher(item, interruptSafe);
 }
@@ -2138,6 +2147,9 @@ void EeScheduler::processEvent(const EeEvent &event)
         break;
     case EeEventType::VBlankStart:
         ++m_vsyncTick;
+        m_vblankHostTime = std::chrono::steady_clock::now();
+        m_vblankWoken.clear();
+        m_vblankFirstInvocation = m_invocationSequence + 1u;
         m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
         ps2_stats::vblanks.store(m_vsyncTick, std::memory_order_relaxed);
         // The frame the game shows now: queue its capture after every GS
@@ -2177,6 +2189,7 @@ void EeScheduler::processEvent(const EeEvent &event)
             queueInvocation(std::move(invocation));
         }
         dispatchIrq(false, 2u);
+        m_vblankLastInvocation = m_invocationSequence;
         break;
     case EeEventType::ExternalWake:
         completeExternalWait(event.id, event.value, KE_OK);
@@ -2408,6 +2421,9 @@ void EeScheduler::syncCyclesToHostClock()
             m_hostClockBase += std::chrono::microseconds((lag - maxLag) * 1000000ull / kEeClockHz);
             lag = maxLag;
         }
+        // Stop at the next VBlank: a guest thread that counts VBlanks must see
+        // each one. The rest of the lag is taken at the next wait.
+        lag = std::min(lag, cyclesToNextVBlank());
         while (lag != 0u)
         {
             const uint64_t step = std::min(lag, periodCycles);
@@ -2415,6 +2431,47 @@ void EeScheduler::syncCyclesToHostClock()
             lag -= step;
         }
     }
+}
+
+// How far waits may pull the clock before the next VBlank is handled. On a
+// late host two VBlanks can be due together. The game's VBlank thread waits on
+// a one-slot queue, so handling both at once would lose one: the game's VBlank
+// count (cutscene camera cuts) then falls behind its real-time clock.
+uint64_t EeScheduler::cyclesToNextVBlank()
+{
+    uint64_t vblankCycle = 0u;
+    {
+        std::lock_guard lock(m_eventMutex);
+        for (const ScheduledEvent &item : m_deadlines)
+        {
+            if (item.event.type == EeEventType::VBlankStart &&
+                (vblankCycle == 0u || item.deadlineCycle < vblankCycle))
+                vblankCycle = item.deadlineCycle;
+        }
+    }
+    if (vblankCycle == 0u)
+        return std::numeric_limits<uint64_t>::max();
+    if (vblankCycle <= m_eeCycle)
+        return 0u;
+    // Time stands still until the threads that the VBlank interrupt woke wait
+    // again, for at most the frame they would have had on the console. Their
+    // own cycles could otherwise reach the next VBlank. Threads those wake in
+    // turn (the game's main thread) do not count: they may need a whole frame.
+    if (std::chrono::steady_clock::now() - m_vblankHostTime < vblankPeriod() && vblankWorkPending())
+        return 0u;
+    return vblankCycle - m_eeCycle;
+}
+
+bool EeScheduler::vblankWorkPending()
+{
+    if (!m_pendingInvocations.empty())
+        return true;
+    return std::any_of(m_vblankWoken.begin(), m_vblankWoken.end(), [this](int id) {
+        const GuestThread *woken = thread(id);
+        // The current thread is about to wait: this runs from its block.
+        return woken && id != m_currentThreadId &&
+               (woken->status == EeThreadStatus::Ready || woken->status == EeThreadStatus::Running);
+    });
 }
 
 void EeScheduler::idleWait()

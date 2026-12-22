@@ -394,6 +394,8 @@ public:
     // depend on host speed.
     void enableHostClockSync();
     void syncCyclesToHostClock();
+    [[nodiscard]] uint64_t cyclesToNextVBlank();
+    [[nodiscard]] bool vblankWorkPending();
     // For a game's busy idle loop (a guest thread that polls while nothing
     // else can run): with host clock sync on and no other thread ready, wait
     // on the host until an event or the next deadline (at most 1 ms), then
@@ -490,6 +492,12 @@ private:
     std::chrono::steady_clock::time_point m_hostClockBase{};
     std::chrono::steady_clock::time_point m_stateOperationClockAnchor{};
     bool m_hostClockSync = false;
+    // The last VBlank handled: host time, its interrupt handlers and the
+    // threads they woke. Host pacing only, not saved.
+    std::chrono::steady_clock::time_point m_vblankHostTime{};
+    uint64_t m_vblankFirstInvocation = 1u;
+    uint64_t m_vblankLastInvocation = 0u;
+    std::vector<int> m_vblankWoken;
     uint64_t m_sliceEndCycle = kDefaultTimeSliceCycles;
     std::thread::id m_executorThread{};
     std::atomic<bool> m_running{false};
