@@ -53,6 +53,7 @@ namespace sotc_coop_wander
     constexpr uint32_t kRequestDelete = 0x001C7548u; // isysRequestDeleteObj
     constexpr uint32_t kPlace = 0x01341448u;         // sets an actor's rotation and position
     constexpr uint32_t kAddPlayerHp = 0x013582D8u, kSetPlayerHp = 0x01358258u;
+    constexpr uint32_t kRiddenHorseInput = 0x01394F18u; // the ridden horse reads its rider's pad (a0 = horse)
 
     constexpr uint32_t kPad = 0x0118D680u; // padManagerData[0]: +0 held, +4 previous,
                                            // +8 pressed, +C released, +10 repeat, +54 LX LY RX RY
@@ -86,7 +87,8 @@ namespace sotc_coop_wander
 
     struct Hooks
     {
-        Fn load, wake, ai, play, firstObject, requestDelete, addHp, setHp, modelDisp, camera, clipSkin, clipSolid, groupFirst;
+        Fn load, wake, ai, play, firstObject, requestDelete, addHp, setHp, modelDisp, camera, clipSkin, clipSolid, groupFirst,
+            riddenInput;
     };
     inline Hooks &hooks()
     {
@@ -400,12 +402,11 @@ namespace sotc_coop_wander
     {
         Actors &a = actors();
         const Recipe &r = horseRecipe();
-        // Off unless SOTC_COOP_HORSE=1: the horse still follows the host's
-        // Wander and the guest cannot ride it yet.
+        // On unless SOTC_COOP_HORSE=0.
         static const bool wantedHorse = []
         {
             const char *text = std::getenv("SOTC_COOP_HORSE");
-            return text && std::atoi(text) == 1;
+            return !text || std::atoi(text) != 0;
         }();
         if (!wantedHorse || a.horseTried || !a.guest || !r.wander || !isHorse(ram, r.wander) || ++a.horseReady < 180u)
             return;
@@ -477,12 +478,13 @@ namespace sotc_coop_wander
     }
 
     // Bring the guest Wander next to the host's once the host has control:
-    // the opening places only the first member, and the guest has no horse.
+    // the opening places only the first member, before the guest has its horse.
     inline void regroup(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
     {
         Actors &a = actors();
         const uint32_t p = a.host, q = a.guest;
-        if (get(ram, kControlled) != p || get(ram, p + 0x9DCu) != 1u || !get(ram, q + 0x1220u) ||
+        // A guest with its own horse keeps up by itself, and may ride far.
+        if (get(ram, kControlled) != p || get(ram, p + 0x9DCu) != 1u || !get(ram, q + 0x1220u) || a.horse ||
             !rt->hasFunction(kPlace))
             return;
         const float x = get<float>(ram, p + 0xA0u), y = get<float>(ram, p + 0xA4u), z = get<float>(ram, p + 0xA8u);
@@ -1045,6 +1047,18 @@ namespace sotc_coop_wander
         std::memcpy(ram + camera + 0x1F0u, axes.data(), axes.size());
     }
 
+    // The guest Wander rides its own horse: give that horse the guest's pad
+    // when it reads its rider's sticks and buttons.
+    inline void riddenInput(uint8_t *ram, R5900Context *c, PS2Runtime *rt)
+    {
+        const Actors &a = actors();
+        if (!a.guest || !a.horse || GPR_U32(c, 4) != a.horse || get(ram, a.guest + 0x9E0u) != a.horse ||
+            !isHorse(ram, a.horse))
+            return hooks().riddenInput(ram, c, rt);
+        GuestPad pad(ram, a);
+        hooks().riddenInput(ram, c, rt);
+    }
+
     // After the other overrides, which may own some of these addresses.
     inline void install(PS2Runtime &runtime)
     {
@@ -1085,6 +1099,11 @@ namespace sotc_coop_wander
         runtime.registerFunction(kModelClipSkin, modelClip<true>);
         h.clipSolid = runtime.lookupFunction(kModelClipSolid);
         runtime.registerFunction(kModelClipSolid, modelClip<false>);
+        if (runtime.hasFunction(kRiddenHorseInput))
+        {
+            h.riddenInput = runtime.lookupFunction(kRiddenHorseInput);
+            runtime.registerFunction(kRiddenHorseInput, riddenInput);
+        }
         if (runtime.hasFunction(kUpdateCamera))
         {
             h.camera = runtime.lookupFunction(kUpdateCamera);
