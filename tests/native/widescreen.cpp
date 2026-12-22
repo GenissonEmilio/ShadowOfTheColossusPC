@@ -175,7 +175,6 @@ int main()
     SET_GPR_U32(&ctx, 29, stack);
     constexpr uint32_t lifeBarReturn = 0x013F92A4u;
     constexpr uint32_t weaponReturn = 0x013FA8ECu;
-    constexpr uint32_t armsIconReturn = 0x01114440u;
     constexpr uint32_t bossBarReturn = 0x013FA24Cu;
     constexpr uint32_t cursorVertex = 0x010A3F3Cu;
     constexpr uint32_t lifeBarVertex = 0x010A5194u;
@@ -194,7 +193,7 @@ int main()
     };
     for (const SpriteVertex &sprite : spriteVertices)
     {
-        for (const uint32_t drawCaller : {lifeBarReturn, weaponReturn, armsIconReturn})
+        for (const uint32_t drawCaller : {lifeBarReturn, weaponReturn})
         {
             word(stack + sprite.returnOffset, drawCaller);
             assert(xyz(sprite.caller, 4u, 0x8C00u) == 0x8D00u);
@@ -206,6 +205,25 @@ int main()
         word(stack + sprite.returnOffset, 0u);
     }
     assert(xyz(cursorVertex, 4u, 0x8C00u) == 0x8900u);
+
+    // Sprite objects share a draw routine: the weapon icon stays at the right
+    // edge, the bow's sight keeps its aimed position, others stay centered.
+    word(stack + kSpriteReturnOffset, kObjectSpriteReturn);
+    word(stack + kObjectReturnOffset, kWeaponIconReturn);
+    assert(xyz(cursorVertex, 4u, 0x8C00u) == 0x8D00u);
+    word(stack + kObjectReturnOffset, 0x013F6438u); // spritedisplaytrigger
+    assert(xyz(cursorVertex, 4u, 0x8C00u) == 0x8900u);
+    word(stack + kObjectReturnOffset, kWeaponSightReturn);
+    for (const int32_t x : {-250, 0, 50, 250})
+    {
+        word(stack + kSpritePositionOffset, std::bit_cast<uint32_t>(static_cast<float>(x)));
+        const uint32_t middle = 0x8000u + x * 16;
+        assert(xyz(cursorVertex, 4u, middle) == middle);
+        assert(xyz(cursorVertex, 4u, middle - 0x100u) == middle - 0xC0u); // Width at 75%.
+        assert(xyz(cursorVertex, 4u, middle + 0x100u) == middle + 0xC0u);
+    }
+    word(stack + kSpriteReturnOffset, 0u);
+    word(stack + kObjectReturnOffset, 0u);
 
     // A sprite that starts right of the 4:3 frame stays out of the picture.
     const auto spritePrim = [&] {

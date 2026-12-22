@@ -327,6 +327,32 @@ namespace
                (caller >= 0x01155B98u && caller < 0x01155ED8u);   // window sprites
     }
 
+    // Sprite objects share one default draw routine (0x011143A8), which calls
+    // spriteDrawSprite and returns here. Its own saved return PC, above
+    // spriteDrawSprite's 0x190-byte frame, tells which object is drawn.
+    constexpr uint32_t kObjectSpriteReturn = 0x01114440u;
+    constexpr uint32_t kSpriteReturnOffset = 0x168u;
+    constexpr uint32_t kSpritePositionOffset = 0x70u; // X in pixels from the center, float
+    constexpr uint32_t kObjectReturnOffset = 0x1A8u;
+    constexpr uint32_t kWeaponIconReturn = 0x013FA8ECu;  // spriteselweapon
+    constexpr uint32_t kWeaponSightReturn = 0x01406E80u; // spriteweaponsight
+
+    bool isWeaponSight(const uint8_t *rdram, uint32_t caller, uint32_t stack)
+    {
+        return caller >= 0x010A24C0u && caller < 0x010A4120u &&
+               Ps2FastRead32(rdram, stack + kSpriteReturnOffset) == kObjectSpriteReturn &&
+               Ps2FastRead32(rdram, stack + kObjectReturnOffset) == kWeaponSightReturn;
+    }
+
+    int32_t weaponSightCenter(const uint8_t *rdram, uint32_t stack)
+    {
+        // The sight's position comes from the world through the wide camera
+        // matrix, so it is already right. Only its width needs correcting.
+        constexpr int32_t center = 2048 * 16; // GS 12.4
+        const float x = std::bit_cast<float>(Ps2FastRead32(rdram, stack + kSpritePositionOffset));
+        return std::abs(x) < 2048.0f ? center + static_cast<int32_t>(std::lround(x * 16.0f)) : center;
+    }
+
     bool isPlayerHudSprite(const uint8_t *rdram, uint32_t caller, uint32_t stack)
     {
         // The SCUS player life bar and weapon selector call these shared
@@ -338,7 +364,7 @@ namespace
             uint32_t returnOffset;
         };
         constexpr SpriteFrame frames[] = {
-            {0x010A4120u, 0x168u}, // spriteDrawSpriteTexNoSet and spriteDrawSprite
+            {0x010A4120u, kSpriteReturnOffset}, // spriteDrawSpriteTexNoSet and spriteDrawSprite
             {0x010A43C8u, 0x000u}, // register setup helper, no vertices
             {0x010A45F0u, 0x000u}, // setVertexPos, no GS writes
             {0x010A4890u, 0x028u}, // spriteDrawSpriteUV
@@ -355,8 +381,10 @@ namespace
             if (!frame.returnOffset)
                 return false;
             const uint32_t drawCaller = Ps2FastRead32(rdram, stack + frame.returnOffset);
-            // 0x01114440 draws the equipped weapon's icon beside the grip gauge.
-            return drawCaller == 0x013F92A4u || drawCaller == 0x013FA8ECu || drawCaller == 0x01114440u;
+            // The equipped weapon's icon beside the grip gauge is a sprite object.
+            if (drawCaller == kObjectSpriteReturn && frame.returnOffset == kSpriteReturnOffset)
+                return Ps2FastRead32(rdram, stack + kObjectReturnOffset) == kWeaponIconReturn;
+            return drawCaller == 0x013F92A4u || drawCaller == kWeaponIconReturn;
         }
         return false;
     }
@@ -444,11 +472,13 @@ namespace
         // indicator's original margins and proportions on wider displays.
         const bool rightAligned = loading || isGripCoordinate(caller) ||
                                  isPlayerHudSprite(rdram, caller, GPR_U32(ctx, 29));
-        const int32_t anchor = rightAligned ? right : center;
+        const bool weaponSight = isWeaponSight(rdram, caller, GPR_U32(ctx, 29));
+        const int32_t anchor = rightAligned ? right :
+                               weaponSight ? weaponSightCenter(rdram, GPR_U32(ctx, 29)) : center;
         // Some menus park sprites past the right edge of the 4:3 frame, such
         // as a stray glyph on the memory card screen. Scaling them toward the
         // center would bring them into a wider picture, so they keep their place.
-        if (isSpriteCoordinate(caller) && !rightAligned)
+        if (isSpriteCoordinate(caller) && !rightAligned && !weaponSight)
         {
             if (spriteFirstVertex)
                 spriteBeyondFrame = static_cast<int32_t>(value & 0xFFFFu) >= right;
