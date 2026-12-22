@@ -608,6 +608,7 @@ bool EeScheduler::restoreState(const std::vector<uint8_t> &bytes, std::string &e
         m_eventFlags.swap(state.flags); m_alarms.swap(state.alarms); m_intcHandlers.swap(state.intc); m_dmacHandlers.swap(state.dmac);
         m_invocationStackTops.swap(state.stackTops); m_events.swap(state.events); m_deadlines.swap(deadlines); m_pendingInvocations.swap(state.pendingInvocations);
         m_threadCacheId = -1; m_threadCache = nullptr;
+        m_vblankWoken.clear(); m_vblankFirstInvocation = 1u; m_vblankLastInvocation = 0u;
         m_sharedVu0Random = state.sharedRandom;
         m_nextThreadId = state.nextThread; m_nextInvocationThreadId = state.nextInvocationThread;
         m_nextSemaphoreId = state.nextSemaphore; m_nextEventFlagId = state.nextFlag; m_nextAlarmId = state.nextAlarm;
