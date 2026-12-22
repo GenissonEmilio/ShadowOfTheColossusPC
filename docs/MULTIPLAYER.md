@@ -52,16 +52,20 @@ anfitrião também pode escolher **Stop Hosting** no menu do título.
   anfitrião.
 - Se o convidado entrar com o jogo já em andamento, o segundo Wander aparece
   na próxima carga de área (por exemplo, ao carregar um save ou entrar numa
-  luta). Se ficar muito longe, ele volta para perto do primeiro.
+  luta). Até ganhar o próprio cavalo, se ficar muito longe, ele volta para
+  perto do primeiro.
 - Se a conexão cair, o segundo Wander fica parado até o convidado voltar.
 - Save states (estados salvos do launcher) guardam e trazem de volta o
   segundo Wander.
-- Segundo cavalo (experimental, desligado): `SOTC_COOP_HORSE=1` cria um
-  segundo Agro ao lado do segundo Wander, e o assobio do convidado o chama.
-  Ele ainda volta para perto do primeiro Wander, o assobio do convidado
-  também chama o primeiro cavalo, e o convidado não consegue montá-lo: o
-  jogo tem um único controle de cavalo, e duas tarefas globais procuram "o
-  jogador" e "o cavalo" sem saber de qual dupla se trata.
+- Segundo cavalo: alguns segundos depois de o segundo Wander aparecer, um
+  segundo Agro surge ao lado dele. Com o controle do convidado, o segundo
+  Wander assobia (X) para chamá-lo, monta pulando nele (triângulo), cavalga
+  com o analógico, acelera com X e desmonta com triângulo, como no jogo
+  normal. A câmera do convidado acompanha a cavalgada. O primeiro Wander e o
+  Agro dele seguem iguais. Com cavalo próprio, o segundo Wander pode ir para
+  longe sem voltar para perto do primeiro. Save states guardam o segundo
+  cavalo e se o segundo Wander está montado. `SOTC_COOP_HORSE=0` desliga o
+  segundo cavalo.
 - Ainda não testado na prática: o golpe do segundo Wander tirando vida de um
   colosso. A carga da espada já é separada por Wander; se a vida do colosso
   não cair, mande o log `[coop-wander]` do anfitrião.
@@ -126,12 +130,15 @@ edition (SCUS-97472).
   hair. The game's HUD is the first Wander's; the guest's screen also shows
   the second Wander's life, grip and sword charge, marked P2.
 - Save states keep and restore the second Wander.
-- Second horse (experimental, off): `SOTC_COOP_HORSE=1` builds a second Agro
-  beside the second Wander, and the guest's whistle calls it. It still goes
-  back to the first Wander, the guest's whistle also calls the first horse,
-  and the guest cannot mount it: the game has a single horse control, and
-  two global tasks look up "the player" and "the horse" without knowing
-  which pair they serve.
+- Second horse: a few seconds after the second Wander appears, a second
+  Agro appears beside it. With the guest's controller the second Wander
+  whistles (X) to call it, mounts it by jumping on it (triangle), rides with
+  the stick, speeds up with X and gets off with triangle, as in the normal
+  game. The guest's camera follows the ride. The first Wander and its Agro
+  stay as they were. With its own horse, the second Wander can go far away
+  without being brought back to the first one. Save states keep the second
+  horse and whether the second Wander is riding it. `SOTC_COOP_HORSE=0`
+  turns the second horse off.
 - Only the host pauses, skips scenes and saves.
 - Network: TCP 45172 for the session and UDP 45173 for the lobby, on the same
   local network. "No game there (firewall?)" means nothing answered on port
