@@ -1421,6 +1421,50 @@ namespace decomp_collision
         return inside;
     }
 
+    // Skinned surfaces four at a time: which of them lie clearly outside the
+    // segment's radius. A colossus has over a thousand, and nearly every one
+    // fails this first test. A surface is given by its boundary sphere, in the
+    // rest pose (posed = 0: by the matrix toSegment, radius to scale) or posed
+    // this frame (by the matrix posedToSegment, w the radius squared).
+    //
+    // x and y are the bits transform() makes. The comparison keeps a margin,
+    // and a set lane means the exact test fails too: a close call, an overflow
+    // or a NaN stays clear and takes the original path.
+    struct SkinnedCull
+    {
+        __m128 rest[4][2], posed[4][2]; // each row's x and y, clamped, broadcast
+        __m128 scale;
+        SkinnedCull(const G &g, uint32_t toSegment, uint32_t posedToSegment, float s) : scale(_mm_set1_ps(s))
+        {
+            for (uint32_t i = 0; i < 4u; ++i)
+            {
+                const __m128 a = vu::clamp(g.q(toSegment + i * 16u)), b = vu::clamp(g.q(posedToSegment + i * 16u));
+                rest[i][0] = vu::lane<0>(a);
+                rest[i][1] = vu::lane<1>(a);
+                posed[i][0] = vu::lane<0>(b);
+                posed[i][1] = vu::lane<1>(b);
+            }
+        }
+
+        int outside(__m128 s0, __m128 s1, __m128 s2, __m128 s3, __m128 isPosed) const
+        {
+            _MM_TRANSPOSE4_PS(s0, s1, s2, s3);
+            const __m128 center[4] = {vu::clamp(s0), vu::clamp(s1), vu::clamp(s2), _mm_set1_ps(1.0f)};
+            __m128 sum = _mm_setzero_ps();
+            for (int axis = 0; axis < 2; ++axis)
+            {
+                __m128 t = vu::mulN(_mm_blendv_ps(rest[0][axis], posed[0][axis], isPosed), center[0]);
+                for (int i = 1; i < 4; ++i)
+                    t = vu::addN(t, vu::mulN(_mm_blendv_ps(rest[i][axis], posed[i][axis], isPosed), center[i]));
+                sum = _mm_add_ps(sum, _mm_mul_ps(t, t));
+            }
+            const __m128 radius = _mm_mul_ps(s3, scale);
+            const __m128 squared = _mm_blendv_ps(_mm_mul_ps(radius, radius), s3, isPosed);
+            const __m128 sane = _mm_and_ps(_mm_cmpge_ps(squared, _mm_setzero_ps()), _mm_cmplt_ps(sum, _mm_set1_ps(1.0e30f)));
+            return _mm_movemask_ps(_mm_and_ps(sane, _mm_cmpgt_ps(sum, _mm_add_ps(_mm_mul_ps(squared, _mm_set1_ps(1.0001f)), _mm_set1_ps(1.0e-20f)))));
+        }
+    };
+
     // The matrix at m by the one at by: by x each of m's rows.
     void matrixProduct(const G &g, uint32_t out, uint32_t by, uint32_t m)
     {
@@ -1652,8 +1696,34 @@ namespace decomp_collision
                                             g.put32(sp + 0x1ECu, g.u32(g.u32(sp + 0x1C4u) + 8u));
                                             uint32_t s4 = g.u32(s7 + 0x54u);
                                             g.put32(sp + 0x1F0u, g.u32(g.u32(sp + 0x1C4u) + 0x14u));
+                                            const SkinnedCull cull(g, sp + 0xE0u, sp + 0x40u, scale);
+                                            int32_t exactUntil = 0; // surfaces below it take the exact path
                                             for (int32_t s8 = 0; s8 < static_cast<int32_t>(g.u32(sp + 0x1F4u)); ++s8, s2 += 0x10u, s4 += 4u)
                                             {
+                                                // The last surface is always exact: it leaves f0 and the
+                                                // frame's scratch as the original does.
+                                                while (s8 >= exactUntil && s8 + 4 < static_cast<int32_t>(count))
+                                                {
+                                                    const uint32_t flags = g.u32(s3 + 8u), spheres = g.u32(s3 + 0x14u);
+                                                    __m128 sphere[4];
+                                                    alignas(16) uint32_t isPosed[4];
+                                                    for (uint32_t i = 0; i < 4u; ++i)
+                                                    {
+                                                        const uint32_t vertex = g.u32(s4 + i * 4u);
+                                                        isPosed[i] = g.u8(flags + vertex) != 0u ? ~0u : 0u;
+                                                        sphere[i] = g.q(isPosed[i] != 0u ? spheres + vertex * 16u : s2 + i * 16u);
+                                                    }
+                                                    const int outside = cull.outside(sphere[0], sphere[1], sphere[2], sphere[3],
+                                                                                     _mm_castsi128_ps(_mm_load_si128(reinterpret_cast<const __m128i *>(isPosed))));
+                                                    // From the first candidate on, the rest of the four is exact:
+                                                    // the candidate may pose a surface they share.
+                                                    const int32_t skip = __builtin_ctz(~static_cast<uint32_t>(outside));
+                                                    s8 += skip;
+                                                    s2 += static_cast<uint32_t>(skip) * 0x10u;
+                                                    s4 += static_cast<uint32_t>(skip) * 4u;
+                                                    if (skip != 4)
+                                                        exactUntil = s8 + 4 - skip;
+                                                }
                                                 const uint32_t s0 = g.u32(s4);
                                                 const uint32_t t3 = g.u32(g.u32(sp + 0x1C4u) + 0x18u) + s0 * 64u;
                                                 const uint32_t s1 = g.u32(s3 + 0x14u) + s0 * 16u;
@@ -1760,7 +1830,10 @@ namespace decomp_collision
     }
 }
 
-SOTC_DECOMP_COLLISION_FUNCTION(0x0112D590u, ClipCollisionDirectCallBack, decomp_collision::directCallBack);
+// In place by default: checked call by call on moving colossi (Quadratus from
+// the ground and from his head, Gaius from his shoulder) as well as in the open
+// field; docs/decomp.md. The ones below still wait for the same proof.
+SOTC_DECOMP_FUNCTION(0x0112D590u, ClipCollisionDirectCallBack, decomp_collision::directCallBack);
 SOTC_DECOMP_COLLISION_FUNCTION(0x0111B9F0u, ClipCollisionDB, decomp_collision::clipCollisionDB);
 SOTC_DECOMP_COLLISION_FUNCTION(0x01119248u, getLayoutClassCollisionIndepSurfBoundary, decomp_collision::indepSurfBoundary);
 SOTC_DECOMP_COLLISION_FUNCTION(0x0112BE58u, collisionLeaf, decomp_collision::entry<decomp_collision::leaf>);

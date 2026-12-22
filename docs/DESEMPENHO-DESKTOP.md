@@ -6,7 +6,7 @@ da VU1. As duas edições percorrem caminhos diferentes de renderização.
 
 ## Etapa 4 da preparação
 
-O GAMECORE compila com `-O2`. O `last-prepare.log` separa captura, geração,
+O GAMECORE compila com `-O1` no kit Clang. O `last-prepare.log` separa captura, geração,
 compilação e link. Na linha `compile stage=gamecore`, `built` e `cached`
 indicam quantos objetos foram compilados e reaproveitados. Compare também
 `workers`, `optimization` e o fingerprint em `compile-inputs`.
@@ -31,6 +31,36 @@ Os números vêm da [issue #23][issue], do [quarto log da RX 560X][rx-log] e do
 Os contadores de carga dos logs antigos do Windows inferiam ocupação por tempo
 de espera. Na v1.2.9, a linha `[load] source=thread-cpu` registra tempo de CPU
 por thread, incluindo o renderizador nativo e a janela.
+
+## Colossos e cenas travadas (depois da v1.2.42)
+
+Medições no Linux, Core i5-13420H, edição USA, 1× (512 × 448), janela oculta,
+sem geração de quadros. As duas versões rodam ao mesmo tempo, em núcleos
+iguais e trocados a cada repetição. São três repetições no colosso e
+quatro no campo, em savestates, com 9 e 17 s medidos depois do carregamento. A tabela traz medianas.
+"CPU por quadro" é o tempo de CPU da thread do jogo.
+
+| Cena e condição | v1.2.42 | Candidata |
+| --- | --- | --- |
+| Pé de Quadratus, meio núcleo de eficiência, RTX 3050 | 43,9 FPS, 10,4 ms | 50,7 FPS, 9,0 ms |
+| Pé de Quadratus, núcleo de eficiência, RTX 3050 | 59,1 FPS, 11,0 ms | 59,2 FPS, 9,6 ms |
+| Pé de Quadratus, núcleo de desempenho, Intel UHD | 59,2 FPS, 7,6 ms | 59,4 FPS, 7,0 ms |
+| Campo aberto, núcleo de eficiência, RTX 3050 | 59,0 FPS, 7,6 ms | 59,1 FPS, 7,3 ms |
+| Campo aberto, núcleo de desempenho, Intel UHD | 59,0 FPS, 5,8 ms | 59,0 FPS, 5,8 ms |
+
+- **Perto dos colossos** o peso extra está na CPU: a colisão testa a pele
+  inteira do colosso, triângulo por triângulo. Por isso uma placa dedicada não
+  evita a queda. O teste agora descarta quatro por vez, com o mesmo resultado
+  ([decomp.md](decomp.md)). O campo aberto não muda além do ruído.
+- **Pausas na abertura:** quando um quadro passava de um VBlank, o runtime
+  entregava dois VBlanks juntos e o jogo perdia um. O contador que marca os
+  cortes de câmera ficava para trás do áudio. Com meio núcleo de eficiência, a
+  câmera ficava parada de 1,2 a 3,3 s no corte do desfiladeiro (quatro
+  execuções, nas duas placas). Na candidata, em quatro execuções, ela não para.
+- `-O2` no GAMECORE deu cerca de 2% no pé do colosso e nada no campo, e foi
+  descartado.
+- Não foram medidos nesta etapa: Windows, edição PAL, outros colossos em
+  FPS e resoluções internas acima de 1×.
 
 ## Caminho do frame e alterações
 
