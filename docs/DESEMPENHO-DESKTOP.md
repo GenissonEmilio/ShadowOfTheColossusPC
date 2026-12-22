@@ -34,33 +34,45 @@ por thread, incluindo o renderizador nativo e a janela.
 
 ## Colossos e cenas travadas (depois da v1.2.42)
 
-Medições no Linux, Core i5-13420H, edição USA, 1× (512 × 448), janela oculta,
-sem geração de quadros. As duas versões rodam ao mesmo tempo, em núcleos
-iguais e trocados a cada repetição. São três repetições no colosso e
-quatro no campo, em savestates, com 9 e 17 s medidos depois do carregamento. A tabela traz medianas.
-"CPU por quadro" é o tempo de CPU da thread do jogo.
+Medições no Linux, Core i5-13420H, RTX 3050, edição USA, 1× (512 × 448),
+janela oculta, sem geração de quadros. As duas versões rodam ao mesmo tempo,
+em núcleos iguais e trocados a cada repetição. São medianas de três
+repetições por cena, em savestates, com 9 s (CPU limitada) ou 12 s medidos.
+"CPU limitada" é um processo concorrente em cada núcleo usado. O tempo é de
+CPU da thread do jogo por quadro. A coluna "antes" usa a colisão da v1.2.42
+e já inclui a correção dos VBlanks, que não mudou o FPS.
 
-| Cena e condição | v1.2.42 | Candidata |
+| Cena | Antes | Depois |
 | --- | --- | --- |
-| Pé de Quadratus, meio núcleo de eficiência, RTX 3050 | 43,9 FPS, 10,4 ms | 50,7 FPS, 9,0 ms |
-| Pé de Quadratus, núcleo de eficiência, RTX 3050 | 59,1 FPS, 11,0 ms | 59,2 FPS, 9,6 ms |
-| Pé de Quadratus, núcleo de desempenho, Intel UHD | 59,2 FPS, 7,6 ms | 59,4 FPS, 7,0 ms |
-| Campo aberto, núcleo de eficiência, RTX 3050 | 59,0 FPS, 7,6 ms | 59,1 FPS, 7,3 ms |
-| Campo aberto, núcleo de desempenho, Intel UHD | 59,0 FPS, 5,8 ms | 59,0 FPS, 5,8 ms |
+| Pé de Quadratus, CPU limitada | 42,6 FPS, 10,6 ms | 51,1 FPS, 8,9 ms |
+| Pé de Quadratus | 58,3 FPS, 12,1 ms | 57,7 FPS, 10,1 ms |
+| Ombro de Gaius, CPU limitada | 57,1 FPS, 6,8 ms | 57,1 FPS, 6,5 ms |
+| Ombro de Gaius | 59,2 FPS, 9,3 ms | 59,1 FPS, 9,0 ms |
+| Campo aberto | 58,6 FPS, 8,7 ms | 58,4 FPS, 8,4 ms |
+
+O p95 quase não muda: 34,5 e 34,0 ms ao pé de Quadratus com a CPU limitada.
+Diferenças de até 1 FPS sem a limitação estão dentro do ruído. Na Intel UHD,
+a CPU por quadro ao pé de Quadratus caiu de 8,7 para 8,0 ms. O FPS dela não
+vale como medida, porque a GPU estava ocupada por outro programa.
 
 - **Perto dos colossos** o peso extra está na CPU: a colisão testa a pele
   inteira do colosso, triângulo por triângulo. Por isso uma placa dedicada não
-  evita a queda. O teste agora descarta quatro por vez, com o mesmo resultado
+  evita a queda. Dois desses testes agora descartam quatro por vez, com o mesmo resultado
   ([decomp.md](decomp.md)). O campo aberto não muda além do ruído.
 - **Pausas na abertura:** quando um quadro passava de um VBlank, o runtime
   entregava dois VBlanks juntos e o jogo perdia um. O contador que marca os
   cortes de câmera ficava para trás do áudio. Com meio núcleo de eficiência, a
   câmera ficava parada de 1,2 a 3,3 s no corte do desfiladeiro (quatro
   execuções, nas duas placas). Na candidata, em quatro execuções, ela não para.
-- `-O2` no GAMECORE deu cerca de 2% no pé do colosso e nada no campo, e foi
-  descartado.
-- Não foram medidos nesta etapa: Windows, edição PAL, outros colossos em
-  FPS e resoluções internas acima de 1×.
+- **`-O2` no GAMECORE** foi descartado. Rende cerca de 2% de CPU ao pé do
+  colosso e nada no campo, e a compilação do zero gasta 13% mais CPU e 14%
+  mais tempo (24 de 284 lotes, seis processos, quatro repetições).
+- **Tempo de preparação:** nenhum lote do GAMECORE inclui os arquivos
+  alterados, e a chave dos objetos continua a da v1.2.42. Quem já preparou o
+  jogo só refaz a ligação. No build do projeto, os três arquivos alterados
+  somam 0,4 s a mais de CPU (de 9,7 para 10,1 s).
+- Não foram medidos nesta etapa: Windows, edição PAL, tempo de GPU, outros
+  colossos e resoluções internas acima de 1×.
 
 ## Caminho do frame e alterações
 

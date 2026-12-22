@@ -170,6 +170,18 @@ open field 2300, 0 mismatches; it is now in place by default. The other 18
 collision routines stay behind SOTC_NATIVE_COLLISION=1: they had 0
 mismatches there too, but several with only a handful of checks.
 
+**collisionFindSurfaces, 0x1116958 (2026-12-22).** The next one in the same
+scene (4.3%): the search for an object's surfaces near a moving sphere, with
+the same walk over the skinned triangles and the same rejection by fours.
+Every call checked: Quadratus's feet 2300, Gaius's shoulder 2300, the open
+field 2200, 0 mismatches. In place by default.
+
+Two runs from one savestate do not play the same: the game reads the host
+clock. On Gaius's shoulder, with no input, Wander still held on after 12 s
+in 7 of 16 runs with the recompiled collision and in 6 of 16 with the native
+one, on the same trajectories. Compare several runs before calling a
+different ending a regression.
+
 A savestate cannot be loaded with SOTC_DIFFTEST set (captureSotcSystemState
 refuses): a run that asks for one stays in the attract demo and proves
 nothing about the scene. Look for `[state] Estado rápido carregado` in the log.
