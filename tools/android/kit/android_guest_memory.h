@@ -41,7 +41,7 @@ namespace ps2_guest_memory
     PS2_FORCE_INLINE void write(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime, uint32_t addr, Value value)
     {
         const uint32_t offset = addr & directRamOffsetMask;
-        if (PS2_EXPECT(offset <= PS2_RAM_SIZE - sizeof(Value) && !g_ps2WatchWriteEnabled, 1))
+        if (PS2_EXPECT(offset <= PS2_RAM_SIZE - sizeof(Value), 1))
             std::memcpy(rdram + offset, &value, sizeof(value));
         else
             writeSlow(rdram, ctx, runtime, addr, value);

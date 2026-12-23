@@ -2,6 +2,7 @@
 #include "sotc_decomp.h"
 
 #include "ps2_runtime_macros.h"
+#include "runtime/ee_scheduler.h"
 #include "runtime/ps2_memory.h"
 
 #include <algorithm>
@@ -71,12 +72,14 @@ namespace sotc_decomp
         {
             const uint32_t ra = GPR_U32(ctx, 31), sp = GPR_U32(ctx, 29);
             fn(rdram, ctx, runtime);
+            runtime->eeScheduler().leaveIfTransferred();
             while (!(ctx->pc == ra && GPR_U32(ctx, 29) == sp))
             {
                 PS2Runtime::RecompiledFunction next = runtime->guestFunctionAt(ctx->pc);
                 if (!next)
                     break;
                 next(rdram, ctx, runtime);
+                runtime->eeScheduler().leaveIfTransferred();
             }
         }
 

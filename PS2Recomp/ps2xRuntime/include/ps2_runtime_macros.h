@@ -164,7 +164,7 @@ static PS2_FORCE_INLINE uint32_t ps2_plzcw32(uint32_t x)
 // signed FLT_MAX. Without this, NaN spreads through game math (bone matrices).
 static PS2_FORCE_INLINE __m128 ps2VuNormalize(__m128 v)
 {
-#if defined(PS2X_ANDROID_GUEST_COMPILE) && PS2X_ANDROID_GUEST_COMPILE && defined(__aarch64__) && defined(USE_SSE2NEON)
+#if defined(__aarch64__) && defined(USE_SSE2NEON)
     // Shift away the sign to normalize the magnitude with integer NEON, then
     // restore the original sign. The limits below use that shifted magnitude.
     const uint32x4_t bits = vreinterpretq_u32_f32(v);

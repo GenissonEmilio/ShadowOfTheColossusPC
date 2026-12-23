@@ -67,6 +67,7 @@ namespace
         const uint32_t decoder = GPR_U32(ctx, 4);
         const bool palPss = g_palPssInstalled && GPR_U32(ctx, 31) == kPalPssAfterCreate;
         g_mpegCreate(rdram, ctx, runtime);
+        runtime->eeScheduler().leaveIfTransferred();
         if (palPss)
         {
             g_pss = {};
@@ -116,6 +117,7 @@ namespace
         const uint32_t available = std::min(requested, g_pss.remaining);
         SET_GPR_U32(ctx, 6, available);
         g_mpegDemux(rdram, ctx, runtime);
+        runtime->eeScheduler().leaveIfTransferred();
         if (GPR_S32(ctx, 2) > 0)
         {
             g_pss.remaining -= std::min(GPR_U32(ctx, 2), available);
@@ -129,6 +131,7 @@ namespace
         const uint32_t decoder = GPR_U32(ctx, 4);
         const uint32_t caller = GPR_U32(ctx, 31);
         g_movieSkipCheck(rdram, ctx, runtime);
+        runtime->eeScheduler().leaveIfTransferred();
         if (caller != kPalPssAfterSkipCheck || decoder != g_pss.decoder ||
             g_pss.remaining == 0u || GPR_U32(ctx, 2) != 0u)
             return;

@@ -143,6 +143,9 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
         m_gateEnabled = !(gate && gate[0] == '0');
         const char *direct = std::getenv("PS2X_DIRECT_DISPATCH");
         m_runtime.m_directDispatch = !(direct && direct[0] == '0');
+        const char *returns = std::getenv("PS2X_EE_RETURN_TRANSFER");
+        m_returnTransferEnabled = !(returns && returns[0] == '0');
+        m_returnTransfer = false;
     }
     m_runtime.memory().setEeClockSync([](void *self)
                                       { static_cast<EeScheduler *>(self)->syncAccounting(); },
@@ -822,7 +825,7 @@ void EeScheduler::sleepCurrent()
         setReturnS32(&self->activeContext(), KE_OK);
         return;
     }
-    blockCurrent(EeWaitState{EeWaitReason::Sleep, std::monostate{}});
+    blockCurrentAtSyscallEnd(EeWaitState{EeWaitReason::Sleep, std::monostate{}});
 }
 
 int EeScheduler::wakeupThread(int id, bool interruptSafe)
@@ -989,7 +992,7 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
     m_rescheduleRequested = false;
     m_timeSliceExpired = false;
     publishSnapshot();
-    throw EeDispatcherTransfer{};
+    leaveToDispatcher();
 }
 
 int EeScheduler::createSemaphore(int initCount, int maxCount, uint32_t attr, uint32_t option)
@@ -1104,7 +1107,7 @@ void EeScheduler::waitSemaphore(int id)
     GuestThread *self = currentThread();
     assert(self != nullptr);
     object->waiters.push_back(self->id);
-    blockCurrent(EeWaitState{EeWaitReason::Semaphore, EeSemaphoreWait{id}});
+    blockCurrentAtSyscallEnd(EeWaitState{EeWaitReason::Semaphore, EeSemaphoreWait{id}});
 }
 
 int EeScheduler::createEventFlag(uint32_t initialBits, uint32_t attr, uint32_t option)
@@ -1227,8 +1230,8 @@ void EeScheduler::waitEventFlag(int id, uint32_t bits, uint32_t mode, uint32_t r
         return;
     }
     flag->waiters.push_back(self->id);
-    blockCurrent(EeWaitState{EeWaitReason::EventFlag,
-                             EeEventFlagWait{id, bits, mode, resultAddress}});
+    blockCurrentAtSyscallEnd(EeWaitState{EeWaitReason::EventFlag,
+                                         EeEventFlagWait{id, bits, mode, resultAddress}});
 }
 
 int EeScheduler::setAlarm(uint16_t ticks,
@@ -1916,7 +1919,7 @@ static bool traceScheduler()
     return enabled;
 }
 
-void EeScheduler::blockCurrent(EeWaitState wait)
+void EeScheduler::parkCurrent(EeWaitState wait)
 {
     GuestThread *self = currentThread();
     assert(self != nullptr);
@@ -1933,7 +1936,27 @@ void EeScheduler::blockCurrent(EeWaitState wait)
     self->status = self->suspendCount == 0 ? EeThreadStatus::Waiting : EeThreadStatus::WaitingSuspended;
     m_currentThreadId = 0;
     publishSnapshot();
+}
+
+void EeScheduler::blockCurrent(EeWaitState wait)
+{
+    parkCurrent(std::move(wait));
     throw EeDispatcherTransfer{};
+}
+
+void EeScheduler::blockCurrentAtSyscallEnd(EeWaitState wait)
+{
+    parkCurrent(std::move(wait));
+    leaveToDispatcher();
+}
+
+void EeScheduler::leaveToDispatcher()
+{
+    if (!m_returnTransfer)
+        throw EeDispatcherTransfer{};
+    // The generated callers see it as they do after a checkpoint
+    // (PS2Runtime::callGuest) and return to run().
+    m_unwinding = true;
 }
 
 void EeScheduler::makeReady(GuestThread &item, int result, bool interruptSafe)
@@ -2477,6 +2500,8 @@ bool EeScheduler::vblankWorkPending()
 void EeScheduler::idleWait()
 {
     assertExecutor();
+    if (m_currentThreadId == 0)
+        return; // the poll before it switched threads
     if (!m_hostClockSync || !m_pendingInvocations.empty() || m_pendingEeTimerInterrupts != 0u)
         return;
     for (const auto &queue : m_readyQueues)

@@ -252,11 +252,17 @@ extern bool g_ps2LogAllWrites;
                                             const R5900Context *ctx);
 
 // PS2X_WATCH_WRITE=<start>:<end> logs guest stores that touch the range.
+// Not those of the code a phone compiles for itself: the test is a GOT load,
+// a load and a branch around every store, to run and to compile.
 PS2_FORCE_INLINE void ps2TraceGuestWrite(uint8_t *rdram, uint32_t guestAddr, uint32_t size, uint64_t valueLo,
                                uint64_t valueHi, const char *op, const R5900Context *ctx)
 {
+#if defined(PS2X_ANDROID_GUEST_COMPILE) && PS2X_ANDROID_GUEST_COMPILE
+    (void)rdram, (void)guestAddr, (void)size, (void)valueLo, (void)valueHi, (void)op, (void)ctx;
+#else
     if (__builtin_expect(g_ps2WatchWriteEnabled, 0))
         ps2TraceGuestWriteSlow(rdram, guestAddr, size, valueLo, valueHi, op, ctx);
+#endif
 }
 
 inline void ps2TraceGuestRangeWrite(uint8_t *rdram,
