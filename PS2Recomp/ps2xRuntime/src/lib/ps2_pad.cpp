@@ -11,6 +11,7 @@
 #include <vector>
 #include <cstdlib>
 #include "host_gamepad.h"
+#include "ps2_pad_rumble.h"
 #if defined(__ANDROID__)
 #include "runtime/ps2_android_runtime.h"
 #endif
@@ -29,6 +30,10 @@
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
 #define GLFW_INCLUDE_NONE
 #include "GLFW/glfw3.h"
+#include <chrono>
+
+extern "C" bool ps2GlfwPlayRumble(int joystick, uint16_t strong, uint16_t weak);
+extern "C" void ps2GlfwStopRumble(void);
 #include "runtime/desktop_gamepad.h"
 #include "runtime/desktop_gamepad_mappings.h"
 #endif
@@ -55,14 +60,28 @@ namespace
     constexpr uint16_t PAD_R2 = 0x0200u;
     constexpr uint16_t PAD_L2 = 0x0100u;
 
-    float stickDeadZone()
+    float readDeadZone(const char *name, float fallback)
     {
-        static const float value = []
-        {
-            const char *env = std::getenv("PS2X_STICK_DEADZONE");
-            return std::clamp(env ? static_cast<float>(std::atof(env)) : 0.18f, 0.0f, 0.9f);
+        const char *text = std::getenv(name);
+        if (!text)
+            return fallback;
+        char *end = nullptr;
+        const float value = std::strtof(text, &end);
+        if (end == text || !std::isfinite(value))
+            return fallback;
+        while (std::isspace(static_cast<unsigned char>(*end)))
+            ++end;
+        return *end ? fallback : std::clamp(value, 0.0f, 0.9f);
+    }
+
+    const std::array<float, 2> &stickDeadZones()
+    {
+        static const auto values = [] {
+            const float shared = readDeadZone("PS2X_STICK_DEADZONE", 0.18f);
+            return std::array{readDeadZone("PS2X_LEFT_STICK_DEADZONE", shared),
+                              readDeadZone("PS2X_RIGHT_STICK_DEADZONE", shared)};
         }();
-        return value;
+        return values;
     }
 
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
@@ -106,8 +125,9 @@ namespace
                 if (b != GAMEPAD_BUTTON_LEFT_TRIGGER_2 && b != GAMEPAD_BUTTON_RIGHT_TRIGGER_2 && b != GAMEPAD_BUTTON_MIDDLE)
                     pressed |= current.buttons[b] && !previous.buttons[b];
 
-            const float threshold = std::max(0.45f, stickDeadZone() + 0.05f);
+            const auto &deadZones = stickDeadZones();
             for (int i = 0; i < 2; ++i) {
+                const float threshold = std::max(0.45f, deadZones[i] + 0.05f);
                 const float x = current.axes[GAMEPAD_AXIS_LEFT_X + i * 2];
                 const float y = current.axes[GAMEPAD_AXIS_LEFT_Y + i * 2];
                 const float limit = sticks[i] ? threshold - 0.10f : threshold;
@@ -144,6 +164,65 @@ namespace {
     std::array<ps2pad::GamepadState, gamepadSlots> gamepads;
     int selectedGamepad = -1;
     bool stateReleaseGate = false;
+
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    using RumbleClock = std::chrono::steady_clock;
+    using namespace std::chrono_literals;
+    struct RumbleCommand
+    {
+        RumbleClock::time_point sent;
+        uint16_t strong = 0;
+        uint16_t weak = 0;
+        int target = -1;
+    };
+
+    RumbleCommand rumbleCommand;
+    bool rumbleEnabled = false;
+    int rumbleTarget = -1;
+    RumbleCommand playingRumble;
+
+#endif
+}
+
+void ps2pad::pollRumble([[maybe_unused]] bool focused)
+{
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    const auto now = RumbleClock::now();
+    const bool enabled = focused && !hostmenu::inputBlocked();
+    RumbleCommand command;
+    {
+        std::lock_guard<std::mutex> lock(gamepadMutex);
+        rumbleEnabled = enabled && !stateReleaseGate;
+        if (!rumbleEnabled || rumbleCommand.target != selectedGamepad)
+            rumbleCommand = {};
+        command = rumbleCommand;
+    }
+
+    const bool vibrating = (command.strong || command.weak) && now - command.sent < 250ms;
+    const int target = vibrating ? command.target : -1;
+    if (target != rumbleTarget)
+    {
+        if (rumbleTarget >= 0)
+            ps2GlfwStopRumble();
+        rumbleTarget = target;
+        playingRumble = {};
+    }
+    if (target < 0)
+        return;
+
+    if (command.strong != playingRumble.strong || command.weak != playingRumble.weak ||
+        now - playingRumble.sent >= 100ms)
+    {
+        if (!ps2GlfwPlayRumble(target, command.strong, command.weak))
+        {
+            std::lock_guard<std::mutex> lock(gamepadMutex);
+            if (rumbleCommand.sent == command.sent)
+                rumbleCommand = {};
+        }
+        playingRumble = command;
+        playingRumble.sent = now;
+    }
+#endif
 }
 
 void ps2pad::pollGamepads()
@@ -200,6 +279,10 @@ void ps2pad::pollGamepads()
                 promptPad = static_cast<int>(i);
         }
 #endif
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+        if (rumbleCommand.target >= 0 && snapshot[rumbleCommand.target].index < 0)
+            rumbleCommand = {};
+#endif
         gamepads = snapshot;
     }
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
@@ -211,6 +294,9 @@ void ps2pad::resetAfterStateLoad()
 {
     std::lock_guard<std::mutex> lock(gamepadMutex);
     stateReleaseGate = true;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    rumbleCommand = {};
+#endif
 }
 
 ps2pad::GamepadState ps2pad::readHostGamepad()
@@ -259,6 +345,30 @@ ps2pad::GamepadState ps2pad::readGamepad()
 }
 
 int ps2pad::activeGamepad() { return readHostGamepad().index; }
+
+void ps2pad::setRumble([[maybe_unused]] bool small, [[maybe_unused]] uint8_t large)
+{
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    std::lock_guard<std::mutex> lock(gamepadMutex);
+    if (rumbleEnabled && !stateReleaseGate && selectedGamepad >= 0)
+        rumbleCommand = {RumbleClock::now(), static_cast<uint16_t>(large * 257u),
+                         static_cast<uint16_t>(small ? UINT16_MAX : 0), selectedGamepad};
+#endif
+}
+
+void ps2pad::stopRumble()
+{
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+    {
+        std::lock_guard<std::mutex> lock(gamepadMutex);
+        rumbleCommand = {};
+        rumbleEnabled = false;
+    }
+    ps2GlfwStopRumble();
+    rumbleTarget = -1;
+    playingRumble = {};
+#endif
+}
 
 namespace
 {
@@ -388,10 +498,9 @@ bool readLocalPad(uint8_t *data)
         float ry = gamepad.axes[GAMEPAD_AXIS_RIGHT_Y];
         // A modern stick at rest reads a few percent off centre and never
         // still; the DualShock 2 came back to 0x80. Games aim with the raw
-        // values (SotC's sword follows them every frame), so a radial dead
-        // zone rescaled to the full range: PS2X_STICK_DEADZONE (0..0.9, 0.18).
-        static const float deadZone = stickDeadZone();
-        auto shape = [](float &x, float &y)
+        // values (SotC's sword follows them every frame), so give each stick a
+        // radial dead zone and rescale its remaining travel to the full range.
+        auto shape = [](float &x, float &y, float deadZone)
         {
             const float m = std::sqrt(x * x + y * y);
             if (m <= deadZone)
@@ -410,8 +519,9 @@ bool readLocalPad(uint8_t *data)
             if (++every % 30 == 0)
                 std::fprintf(stderr, "[pad] raw L %+.3f %+.3f R %+.3f %+.3f\n", lx, ly, rx, ry);
         }
-        shape(lx, ly);
-        shape(rx, ry);
+        const auto &deadZones = stickDeadZones();
+        shape(lx, ly, deadZones[0]);
+        shape(rx, ry, deadZones[1]);
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
         rx = desktop_input::cameraStickX(rx);
 #endif

@@ -66,6 +66,9 @@ namespace native_renderer::vulkan
                 const auto cursor = glfwSetCursorPosCallback(hostWindow_, nullptr);
                 glfwSetCursorPosCallback(hostWindow_, cursor);
                 glfwSetCursorPosCallback(window, cursor);
+                const auto scroll = glfwSetScrollCallback(hostWindow_, nullptr);
+                glfwSetScrollCallback(hostWindow_, scroll);
+                glfwSetScrollCallback(window, scroll);
             }
             return true;
         }

@@ -104,6 +104,12 @@ Os ícones personalizados usam as texturas da edição americana original. A edi
 Os ícones mudam na próxima abertura do jogo.	Button icons change the next time you open the game.	Los iconos cambian al volver a abrir el juego.	ボタンアイコンはゲームの次回起動時に切り替わります。
 Aplicar	Apply	Aplicar	適用
 Configurações salvas.	Settings saved.	Ajustes guardados.	設定を保存しました。
+Zona morta dos analógicos	Analog stick deadzones	Zonas muertas de los sticks analógicos	アナログスティックのデッドゾーン
+Analógico esquerdo (%)	Left stick (%)	Stick izquierdo (%)	左スティック (%)
+Analógico direito (%)	Right stick (%)	Stick derecho (%)	右スティック (%)
+Restaurar zonas mortas padrão	Restore default deadzones	Restablecer zonas muertas	デッドゾーンを初期値に戻す
+O padrão do port é 18%. Os ajustes no controle físico valem na próxima abertura do jogo.	The port defaults to 18%. Controller changes apply the next time you launch the game.	El valor predeterminado del port es 18 %. Los cambios del mando se aplican al volver a iniciar el juego.	ポートの初期値は18%です。コントローラーの変更は次回のゲーム起動時に適用されます。
+Zona morta inválida.	Invalid deadzone.	Zona muerta no válida.	デッドゾーンの値が無効です。
 Atualizações	Updates	Actualizaciones	アップデート
 Versão instalada {version}	Installed version {version}	Versión instalada {version}	インストール済みバージョン {version}
 Verificar agora	Check now	Buscar ahora	今すぐ確認
@@ -129,7 +135,6 @@ Escolha seu disco uma vez. Nas próximas sessões, é só clicar em jogar.	Selec
 SUA ROM	YOUR DISC IMAGE	IMAGEN DEL DISCO	ディスクイメージ
 Compatível com SCUS-97472 (USA) e SCES-53326 (PAL). A primeira preparação compila seu disco localmente. Os próximos acessos reutilizam o cache da edição.	Supports SCUS-97472 (USA) and SCES-53326 (PAL). First-time setup compiles your disc locally. Later launches reuse the build for that edition.	Compatible con SCUS-97472 (EE. UU.) y SCES-53326 (PAL). La primera preparación compila el disco localmente. Después se reutiliza la compilación de esa edición.	北米版 SCUS-97472 とSCES-53326 (PAL) に対応しています。初回はディスクをローカルでコンパイルし、次回からは版ごとのキャッシュを使います。
 CRÉDITOS	CREDITS	CRÉDITOS	クレジット
-Interface: GenissonEmilio, baseada no launcher de ForbiddenMemoriesPC.\nBase nativa: HenryKun55 / Celosia (GPL-3.0).\nRecompilador/runtime: ran-j / PS2Recomp e colaboradores.\nReferência PS2: Tenkaichi3Decomp; launcher: ForbiddenMemoriesPC / CrashBandicootPC.\nShadow of the Colossus pertence a seus respectivos titulares.	Interface: GenissonEmilio, based on the ForbiddenMemoriesPC launcher.\nNative base: HenryKun55 / Celosia (GPL-3.0).\nRecompiler and runtime: ran-j / PS2Recomp and contributors.\nPS2 reference: Tenkaichi3Decomp. Launcher references: ForbiddenMemoriesPC / CrashBandicootPC.\nShadow of the Colossus belongs to its respective rights holders.	Interfaz: GenissonEmilio, basada en el iniciador de ForbiddenMemoriesPC.\nBase nativa: HenryKun55 / Celosia (GPL-3.0).\nRecompilador y entorno de ejecución: ran-j / PS2Recomp y colaboradores.\nReferencia PS2: Tenkaichi3Decomp. Referencias del iniciador: ForbiddenMemoriesPC / CrashBandicootPC.\nShadow of the Colossus pertenece a sus respectivos titulares.	インターフェース: GenissonEmilio、ForbiddenMemoriesPC をベースに作成。\nネイティブ基盤: HenryKun55 / Celosia (GPL-3.0)。\n再コンパイラーとランタイム: ran-j / PS2Recomp とその貢献者。\nPS2 の参考: Tenkaichi3Decomp。ランチャーの参考: ForbiddenMemoriesPC / CrashBandicootPC。\n『ワンダと巨像』の権利は各権利者に帰属します。
 ＋  Adicionar ao menu de aplicativos	＋  Add to the applications menu	＋  Añadir al menú de aplicaciones	＋  アプリメニューに追加
 Abra o launcher pelo menu de aplicativos depois de criar o atalho.	After creating a shortcut, open the launcher from the applications menu.	Tras crear el acceso directo, abre el iniciador desde el menú de aplicaciones.	ショートカットを作成すると、アプリメニューから起動できます。
 Escolha sua ROM de Shadow of the Colossus	Choose your Shadow of the Colossus disc image	Elige la imagen de disco de Shadow of the Colossus	『ワンダと巨像』のディスクイメージを選択
@@ -392,7 +397,13 @@ Botões e direcionais	Buttons and D-pad	Botones y cruceta	ボタンと方向キ�
 Menus	Menus	Menús	メニュー
 F1 ou Select + Start abre o menu. F3 ou L3 + R3 abre a confirmação para fechar o jogo.	F1 or Select + Start opens the menu. F3 or L3 + R3 asks before closing the game.	F1 o Select + Start abre el menú. F3 o L3 + R3 pide confirmación para cerrar el juego.	F1 または Select + Start でメニューを開きます。F3 または L3 + R3 で終了を確認します。
 Mapeamento personalizado removido. O jogo usará o automático, quando disponível.	Custom mapping removed. The game will use the automatic mapping when available.	Asignación personalizada eliminada. El juego usará la automática cuando esté disponible.	カスタム割り当てを削除しました。利用可能な場合は自動割り当てを使用します。
-Na edição USA, selecione um pacote do port, do PCSX2 ou com texture-map.json. O PCSX2 usa os PNGs originais das duas versões para conferir os IDs. As mudanças valem na próxima abertura.	For the USA edition, choose a port pack, a PCSX2 pack, or a texture-map.json pack. PCSX2 packs use original PNGs from both versions to match IDs. Changes take effect on the next launch.	Para la edición USA, selecciona un paquete del port, de PCSX2 o con texture-map.json. Los paquetes de PCSX2 usan los PNG originales de ambas versiones para cotejar los ID. Los cambios se aplican en el próximo inicio.	米国版ではポート用、PCSX2 用、または texture-map.json 付きのパックを選択できます。PCSX2 用は両方のオリジナル PNG で ID を照合します。変更は次回起動時に反映されます。
+Na edição USA, selecione a pasta do pacote. Para pacotes do PCSX2, use um texture-map.json pronto ou faça o pareamento com os PNGs originais das duas versões. As mudanças valem na próxima abertura.	For the USA edition, select the pack folder. For a PCSX2 pack, use an existing texture-map.json or match original PNGs from both versions. Changes take effect on the next launch.	Para la edición USA, selecciona la carpeta del paquete. Si es un paquete de PCSX2, usa un texture-map.json existente o coteja los PNG originales de ambas versiones. Los cambios se aplican en el próximo inicio.	米国版ではパックのフォルダーを選択してください。PCSX2 用パックには既存の texture-map.json を使うか、両方のオリジナル PNG を使って照合します。変更は次回起動時に反映されます。
+Exportar mapa…	Export map…	Exportar mapa…	マップを書き出す…
+Compartilhe o pareamento para usar o pacote sem os PNGs originais.	Share the map to use the pack without the original PNGs.	Comparte el mapa para usar el paquete sin los PNG originales.	マップを共有すると、オリジナル PNG なしでパックを使用できます。
+Exportar mapa de texturas	Export texture map	Exportar mapa de texturas	テクスチャマップを書き出す
+Mapa salvo. Para reutilizá-lo, coloque o texture-map.json na mesma pasta do pacote.	Map saved. To reuse it, place texture-map.json in the same pack folder.	Mapa guardado. Para reutilizarlo, coloca texture-map.json en la misma carpeta del paquete.	マップを保存しました。再利用するには texture-map.json をパックの同じフォルダーに置いてください。
+Não foi possível exportar o mapa de texturas	Texture map could not be exported	No se pudo exportar el mapa de texturas	テクスチャマップを書き出せませんでした
+O mapa do PCSX2 está indisponível. Importe o pacote novamente.	The PCSX2 map is unavailable. Import the pack again.	El mapa de PCSX2 no está disponible. Vuelve a importar el paquete.	PCSX2 のマップを利用できません。パックを再インポートしてください。
 Conferindo pacote de texturas…	Checking texture pack…	Comprobando el paquete de texturas…	テクスチャパックを確認中…
 Usar pasta	Use folder	Usar carpeta	フォルダーを使用
 O pacote excede o limite de arquivos de textura.	The pack exceeds the texture file limit.	El paquete supera el límite de archivos de textura.	パックはテクスチャファイル数の上限を超えています。
@@ -403,7 +414,68 @@ Selecione a pasta dumps com os PNGs originais exportados pelo PCSX2 na edição 
 Ative a exportação de texturas do port e visite as mesmas cenas antes de importar.	Enable the port’s texture export and visit the same scenes before importing.	Activa la exportación de texturas del port y visita las mismas escenas antes de importar.	インポート前にポートのテクスチャ書き出しを有効にし、同じ場面を訪れてください。
 Um arquivo de textura mudou durante a importação. Tente novamente.	A texture file changed during import. Try again.	Un archivo de textura cambió durante la importación. Inténtalo de nuevo.	インポート中にテクスチャファイルが変更されました。もう一度お試しください。
 O manifesto de texturas é grande demais.	The texture manifest is too large.	El manifiesto de texturas es demasiado grande.	テクスチャマニフェストが大きすぎます。
-Use um texture-map.json versão 1 para a edição USA (SCUS-97472).	Use a version 1 texture-map.json for the USA edition (SCUS-97472).	Usa un texture-map.json de versión 1 para la edición USA (SCUS-97472).	米国版（SCUS-97472）用のバージョン 1 の texture-map.json を使用してください。
+Use um texture-map.json versão 1 ou 2 para a edição USA (SCUS-97472).	Use a version 1 or 2 texture-map.json for the USA edition (SCUS-97472).	Usa un texture-map.json de versión 1 o 2 para la edición USA (SCUS-97472).	米国版（SCUS-97472）用のバージョン 1 または 2 の texture-map.json を使用してください。
+O manifesto de texturas declara um formato de transparência inválido.	The texture manifest specifies an invalid transparency format.	El manifiesto de texturas indica un formato de transparencia no válido.	テクスチャマニフェストに無効な透明度形式が指定されています。
 {matched} adaptadas · {unmatched} sem correspondência · {ambiguous} ambíguas · {ignored} ignoradas	{matched} mapped · {unmatched} unmatched · {ambiguous} ambiguous · {ignored} skipped	{matched} adaptadas · {unmatched} sin coincidencia · {ambiguous} ambiguas · {ignored} omitidas	変換 {matched} 件 · 未一致 {unmatched} 件 · 曖昧 {ambiguous} 件 · スキップ {ignored} 件
 Nenhuma textura foi adaptada. {report}	No textures were mapped. {report}	No se adaptó ninguna textura. {report}	変換できたテクスチャはありません。{report}
 O manifesto de texturas contém chaves duplicadas.	The texture manifest contains duplicate keys.	El manifiesto de texturas tiene claves duplicadas.	テクスチャマニフェストに重複したキーがあります。
+Repositório no GitHub	Repository on GitHub	Repositorio en GitHub	GitHub リポジトリ
+Abrir o repositório do projeto no GitHub	Open the project repository on GitHub	Abrir el repositorio del proyecto en GitHub	GitHub でプロジェクトのリポジトリを開く
+Modo de varredura do jogo	Game scan mode	Modo de escaneo del juego	ゲームの走査方式
+Padrão do jogo	Game default	Predeterminado del juego	ゲームの既定値
+Entrelaçado	Interlaced	Entrelazado	インターレース
+Progressivo	Progressive	Progresivo	プログレッシブ
+Notas da versão	Release notes	Notas de la versión	リリースノート
+Notas da versão {version}	Release notes for {version}	Notas de la versión {version}	バージョン {version} のリリースノート
+Abrir no GitHub	Open on GitHub	Abrir en GitHub	GitHub で開く
+Carregando notas da versão…	Loading release notes…	Cargando notas de la versión…	リリースノートを読み込み中…
+Não foi possível carregar as notas. Você pode abrir a versão no GitHub.	Could not load the release notes. You can open the release on GitHub.	No se pudieron cargar las notas. Puedes abrir la versión en GitHub.	リリースノートを読み込めませんでした。GitHub でリリースを確認できます。
+Esta versão não tem notas publicadas.	No notes were published for this release.	No se han publicado notas para esta versión.	このバージョンのリリースノートはありません。
+Sincronização vertical (VSync)	Vertical sync (VSync)	Sincronización vertical (VSync)	垂直同期（VSync）
+Limitar a 30 fps	Cap at 30 FPS	Limitar a 30 FPS	30 FPS に制限
+Geração de quadros (2×)	Frame generation (2×)	Generación de fotogramas (2×)	フレーム生成（2×）
+Qualidade individual	Individual quality settings	Ajustes individuales de calidad	個別の画質設定
+Filtro de texturas	Texture filtering	Filtrado de texturas	テクスチャフィルタリング
+Mais próximo	Nearest neighbor	Vecino más próximo	最近傍
+Bilinear	Bilinear	Bilineal	バイリニア
+Trilinear	Trilinear	Trilineal	トリリニア
+Anisotrópico 2×	Anisotropic 2×	Anisotrópico 2×	異方性 2×
+Anisotrópico 4×	Anisotropic 4×	Anisotrópico 4×	異方性 4×
+Anisotrópico 8×	Anisotropic 8×	Anisotrópico 8×	異方性 8×
+Anisotrópico 16×	Anisotropic 16×	Anisotrópico 16×	異方性 16×
+Detalhe dos modelos	Model detail	Detalle de los modelos	モデルの詳細度
+Escolha do jogo	Game default	Opción del juego	ゲームの既定値
+Mais detalhado	More detailed	Más detallado	より詳細
+Máximo	Maximum	Máximo	最大
+Detalhe da água	Water detail	Detalle del agua	水面の詳細度
+Resolução interna (×)	Internal resolution (×)	Resolución interna (×)	内部解像度（×）
+Suavização de bordas (FXAA)	Anti-aliasing (FXAA)	Suavizado de bordes (FXAA)	アンチエイリアス（FXAA）
+Efeitos do renderizador	Rendering effects	Efectos de renderizado	描画エフェクト
+Transparências precisas	Exact transparency	Transparencia precisa	正確な透過処理
+Bloom	Bloom	Bloom	ブルーム
+Névoa por distância	Distance fog	Niebla por distancia	距離フォグ
+Névoa suave	Smooth fog	Niebla suave	なめらかなフォグ
+Névoa de profundidade	Depth fog	Niebla de profundidad	深度フォグ
+Brilho das cenas	Scene glow	Resplandor de las escenas	シーンの発光
+Profundidade de campo	Depth of field	Profundidad de campo	被写界深度
+Sombras	Shadows	Sombras	影
+Partículas	Particles	Partículas	パーティクル
+Borrão de tela	Screen blur	Desenfoque de pantalla	画面ブラー
+Rastro de movimento	Motion trail	Estela de movimiento	残像
+Reflexos	Reflections	Reflejos	反射
+Refração da água	Water refraction	Refracción del agua	水面の屈折
+Quantidade de névoa	Fog amount	Cantidad de niebla	フォグの量
+Força do bloom	Bloom strength	Intensidad del bloom	ブルームの強さ
+Rodadas de bloom	Bloom blur passes	Pasadas de desenfoque del bloom	ブルームのぼかし回数
+Espalhamento do bloom	Bloom spread	Dispersión del bloom	ブルームの広がり
+Requer renderizador nativo	Requires the native renderer	Requiere el renderizador nativo	ネイティブレンダラーが必要です
+A qualidade individual usa as mesmas configurações do menu F1.	Individual quality settings are shared with the F1 menu.	Los ajustes de calidad individuales se comparten con el menú F1.	個別の画質設定は F1 メニューと共通です。
+O FXAA também funciona com o renderizador GS.	FXAA also works with the GS renderer.	FXAA también funciona con el renderizador GS.	FXAA は GS レンダラーでも使えます。
+Volume do jogo	Game volume	Volumen del juego	ゲーム音量
+Iniciar jogo	Play	Jugar	プレイ
+Personalizado	Custom	Personalizado	カスタム
+Alterações não salvas	Unsaved changes	Cambios sin guardar	未保存の変更
+Deseja sair das configurações sem salvar suas alterações?	Leave settings without saving your changes?	¿Quieres salir de los ajustes sin guardar los cambios?	変更を保存せずに設定を閉じますか？
+Descartar alterações	Discard changes	Descartar cambios	変更を破棄
+Genisson Emilio lidera o desenvolvimento e a manutenção deste port para Windows, Linux e Android. Seu trabalho inclui a integração do runtime, melhorias de renderização e desempenho, controles, launcher, validação e distribuição.	Genisson Emilio leads development and maintenance of this port for Windows, Linux, and Android. His work includes runtime integration, rendering and performance improvements, controls, the launcher, testing, and distribution.	Genisson Emilio lidera el desarrollo y mantenimiento de este port para Windows, Linux y Android. Su trabajo incluye la integración del entorno de ejecución, las mejoras gráficas y de rendimiento, los controles, el lanzador, las pruebas y la distribución.	Genisson Emilio は Windows、Linux、Android 向けのこの移植版の開発と保守を主導しています。ランタイムの統合、描画とパフォーマンスの改善、操作、ランチャー、検証、配布を担当しています。
+O port se apoia no trabalho de HenryKun55 e colaboradores no Celosia (GPL-3.0) e de ran-j e colaboradores no PS2Recomp. Tenkaichi3Decomp é uma referência para o PS2. ForbiddenMemoriesPC e CrashBandicootPC são referências para o launcher. Shadow of the Colossus pertence a seus respectivos titulares.	This port builds on Celosia (GPL-3.0) by HenryKun55 and contributors and PS2Recomp by ran-j and contributors. Tenkaichi3Decomp is a PS2 reference. ForbiddenMemoriesPC and CrashBandicootPC are launcher references. Shadow of the Colossus belongs to its respective rights holders.	Este port se basa en Celosia (GPL-3.0), de HenryKun55 y colaboradores, y en PS2Recomp, de ran-j y colaboradores. Tenkaichi3Decomp es una referencia para PS2. ForbiddenMemoriesPC y CrashBandicootPC son referencias para el lanzador. Shadow of the Colossus pertenece a sus respectivos titulares.	この移植版は HenryKun55 と貢献者による Celosia（GPL-3.0）と ran-j と貢献者による PS2Recomp を基盤としています。PS2 の参考は Tenkaichi3Decomp、ランチャーの参考は ForbiddenMemoriesPC と CrashBandicootPC です。『ワンダと巨像』の権利は各権利者に帰属します。

@@ -74,12 +74,26 @@ namespace {
 #endif
     std::mutex mutex;
     State snapshot;
+    MouseMotion mouseSnapshot;
+    int cameraKeysSnapshot = 0;
     PromptProfile promptSnapshot;
     PromptStyle lastStyle = PromptStyle::PlayStation, pendingPadStyle = PromptStyle::Xbox;
     bool automaticPrompts = true, pendingPad = false;
     std::atomic<bool> resetPending{false};
+    // Each wheel notch becomes a short weapon press followed by a release,
+    // counted in guest pad reads so the game sees one edge per notch at any
+    // host frame rate. Up selects the previous weapon, down the next one.
+    constexpr int kWheelPressReads = 3, kWheelGapReads = 3, kWheelQueue = 3;
+    float wheelAccum = 0.0f;
+    int wheelQueue = 0, wheelPhase = 0;
+    uint16_t wheelBit = 0;
     using Clock = std::chrono::steady_clock;
     Clock::time_point sampledAt;
+
+    bool hasFreshSample()
+    {
+        return Clock::now() - sampledAt < std::chrono::milliseconds(250);
+    }
 
     bool validCode(int code) {
         return (code >= -7 && code <= 0) ||
@@ -176,7 +190,10 @@ void poll(bool menuBlocked)
     }
 #endif
     State next;
+    MouseMotion mouse;
+    int cameraKeys = 0, notches = 0;
     bool desktopActivity = false;
+    const float wheel = GetMouseWheelMove();
     if (!active) waitingRelease = true;
     else {
         bool held = IsKeyDown(KEY_F1) || IsKeyDown(KEY_F3) || IsKeyDown(KEY_F5) || IsKeyDown(KEY_F8);
@@ -194,25 +211,48 @@ void poll(bool menuBlocked)
             const auto key = [&](Control control) { return float(current[static_cast<size_t>(control)]); };
             next.lx = axis(key(Control::MoveRight) - key(Control::MoveLeft));
             next.ly = axis(key(Control::MoveDown) - key(Control::MoveUp));
-            float x = key(Control::CameraRight) - key(Control::CameraLeft);
+            cameraKeys = current[static_cast<size_t>(Control::CameraRight)] -
+                current[static_cast<size_t>(Control::CameraLeft)];
+            float x = static_cast<float>(cameraKeys);
             float y = key(Control::CameraDown) - key(Control::CameraUp);
             if (captured && !changed) {
                 const Vector2 delta = GetMouseDelta();
                 // Convert relative motion to stick velocity, independent of host FPS.
                 const float scale = sensitivity / (std::clamp(GetFrameTime(), 0.001f, 0.1f) * 600.0f);
-                if (delta.x != 0) x = delta.x * scale * (invertX ? -1 : 1);
-                if (delta.y != 0) y = delta.y * scale * (invertY ? -1 : 1);
+                const float mouseX = delta.x * scale * (invertX ? -1 : 1);
+                const float mouseY = delta.y * scale * (invertY ? -1 : 1);
+                if (delta.x != 0) x = mouseX;
+                if (delta.y != 0) y = mouseY;
+                if (!padActivity) {
+                    mouse = {std::clamp(mouseX, -1.0f, 1.0f), std::clamp(mouseY, -1.0f, 1.0f)};
+                }
                 // Subpixel motion and the capture transition leave prompts alone.
                 desktopActivity |= delta.x * delta.x + delta.y * delta.y >= 4.0f;
             }
             next.rx = axis(cameraStickX(x)); next.ry = axis(y);
+            if (std::isfinite(wheel)) {
+                // Touchpads report fractions; a notch is one whole unit.
+                wheelAccum = std::clamp(wheelAccum + wheel, -float(kWheelQueue), float(kWheelQueue));
+                notches = static_cast<int>(std::trunc(wheelAccum));
+                wheelAccum -= static_cast<float>(notches);
+                desktopActivity |= notches != 0;
+            }
         }
         previous = current;
     }
+    if (!active || waitingRelease) wheelAccum = 0.0f;
     std::lock_guard<std::mutex> lock(mutex);
     if (resetPending.load()) return;
     snapshot = next;
+    mouseSnapshot = mouse;
+    cameraKeysSnapshot = cameraKeys;
     sampledAt = Clock::now();
+    if (!active || waitingRelease) wheelQueue = 0;
+    else if (notches) {
+        // Reversing direction drops the notches still queued the other way.
+        if ((wheelQueue > 0) != (notches > 0)) wheelQueue = 0;
+        wheelQueue = std::clamp(wheelQueue + notches, -kWheelQueue, kWheelQueue);
+    }
     if (automaticPrompts && active) {
         // When both arrive during one host poll, a deliberate pad input wins
         // over a mouse delta sampled in that same interval.
@@ -232,14 +272,46 @@ void poll(bool menuBlocked)
 void resetAfterStateLoad()
 {
     std::lock_guard<std::mutex> lock(mutex);
-    snapshot = {}; sampledAt = Clock::now(); resetPending.store(true);
+    snapshot = {};
+    mouseSnapshot = {};
+    cameraKeysSnapshot = 0;
+    wheelQueue = wheelPhase = 0;
+    sampledAt = Clock::now();
+    resetPending.store(true);
 }
 
 State read()
 {
     std::lock_guard<std::mutex> lock(mutex);
     // Do not leave a button/stick latched if the window thread stalls.
-    return Clock::now() - sampledAt < std::chrono::milliseconds(250) ? snapshot : State{};
+    if (!hasFreshSample()) {
+        wheelQueue = wheelPhase = 0;
+        return State{};
+    }
+    State state = snapshot;
+    if (wheelPhase == 0 && wheelQueue != 0) {
+        const auto control = wheelQueue > 0 ? Control::WeaponLeft : Control::WeaponRight;
+        wheelBit = bindings[static_cast<size_t>(control)].bit;
+        wheelQueue += wheelQueue > 0 ? -1 : 1;
+        wheelPhase = kWheelPressReads + kWheelGapReads;
+    }
+    if (wheelPhase > 0) {
+        if (wheelPhase > kWheelGapReads) state.buttons |= wheelBit;
+        --wheelPhase;
+    }
+    return state;
+}
+
+MouseMotion mouseMotion()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return hasFreshSample() ? mouseSnapshot : MouseMotion{};
+}
+
+int boundCameraHorizontal()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return hasFreshSample() ? cameraKeysSnapshot : 0;
 }
 
 PromptProfile prompts()
@@ -267,6 +339,8 @@ void gamepadActivity(PromptStyle style) { androidPromptStyle.store(style, std::m
 void gamepadActivity(PromptStyle) {}
 #endif
 State read() { return {}; }
+MouseMotion mouseMotion() { return {}; }
+int boundCameraHorizontal() { return 0; }
 PromptProfile prompts()
 {
 #if defined(__ANDROID__)

@@ -55,6 +55,14 @@ def release(system, payload, tag=TAG):
 
 
 class StableCompilerTests(unittest.TestCase):
+    def test_launcher_gamepad_probe_does_not_invalidate_the_kit(self):
+        changed = ["tools/linux/test_launcher_gamepad.py", "tools/desktop/main.py",
+                   "PS2Recomp/ps2xRuntime/src/lib/desktop_input.cpp"]
+        for system in (LINUX, WINDOWS):
+            with (self.subTest(system=system),
+                  patch.object(selector, "git", return_value="\0".join(changed))):
+                self.assertEqual(selector.changed_inputs("stable", system), [changed[-1]])
+
     def test_automatically_selects_official_release_on_each_platform(self):
         for platform in (LINUX, WINDOWS):
             payload = package_bytes(platform)

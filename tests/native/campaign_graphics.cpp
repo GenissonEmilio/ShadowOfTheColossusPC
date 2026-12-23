@@ -6,8 +6,8 @@
 #include <array>
 #include <memory>
 
-extern const uint32_t g_ps2RecompiledFunctionTableBase = 0;
-extern const uint32_t g_ps2RecompiledFunctionTableEnd = 0x10000;
+extern const uint32_t g_ps2RecompiledFunctionTableBase = 0x01080000u;
+extern const uint32_t g_ps2RecompiledFunctionTableEnd = 0x01090000u;
 extern const uint32_t g_ps2RecompiledFunctionTableSlotCount = 0x4000;
 PS2Runtime::RecompiledFunction g_ps2RecompiledFunctionTable[0x4000] = {};
 
@@ -21,14 +21,18 @@ namespace {
     struct Draw { std::array<float,16> clip; native_renderer::DrawState state; };
     std::vector<Upload> uploads;
     std::vector<Draw> draws;
+    std::vector<native_renderer::ScreenBlur> blurs;
     unsigned guestTextureRequests = 0, guestFontCalls = 0;
     unsigned guestMeshDraws = 0, guestMeshSurfaceSelections = 0;
     unsigned guestWaterModels = 0, guestWaterGsWrites = 0;
+    unsigned guestScreenBlurs = 0, guestUsaScreenBlurs = 0;
     void noop(uint8_t *, R5900Context *, PS2Runtime *) {}
     void countTextureRequest(uint8_t *, R5900Context *, PS2Runtime *) { ++guestTextureRequests; }
     void countFontCall(uint8_t *, R5900Context *, PS2Runtime *) { ++guestFontCalls; }
     void countMeshDraw(uint8_t *, R5900Context *, PS2Runtime *) { ++guestMeshDraws; }
     void countMeshSurface(uint8_t *, R5900Context *, PS2Runtime *) { ++guestMeshSurfaceSelections; }
+    void countScreenBlur(uint8_t *, R5900Context *, PS2Runtime *) { ++guestScreenBlurs; }
+    void countUsaScreenBlur(uint8_t *, R5900Context *, PS2Runtime *) { ++guestUsaScreenBlurs; }
 }
 
 // Observe the public renderer boundary without creating a GPU or modifying
@@ -47,6 +51,8 @@ extern "C" void wrapDraw(uint64_t, const float *, const native_renderer::DrawSta
     asm("__wrap__ZN15native_renderer4drawE" SOTC_TEST_UINT64_MANGLE "PKfRKNS_9DrawStateE");
 extern "C" void wrapDrawWithNearClip(uint64_t, const float *, const native_renderer::DrawState &, float)
     asm("__wrap__ZN15native_renderer6detail16drawWithNearClipE" SOTC_TEST_UINT64_MANGLE "PKfRKNS_9DrawStateEf");
+extern "C" void wrapAddScreenBlur(const native_renderer::ScreenBlur &)
+    asm("__wrap__ZN15native_renderer13addScreenBlurERKNS_10ScreenBlurE");
 #undef SOTC_TEST_UINT64_MANGLE
 
 extern "C" void wrapUploadTexture(uint64_t id, uint32_t w, uint32_t h, const uint8_t *pixels, uint32_t levels) {
@@ -62,6 +68,9 @@ extern "C" void wrapDraw(uint64_t, const float *clip, const native_renderer::Dra
 }
 extern "C" void wrapDrawWithNearClip(uint64_t mesh, const float *clip, const native_renderer::DrawState &state, float) {
     wrapDraw(mesh, clip, state);
+}
+extern "C" void wrapAddScreenBlur(const native_renderer::ScreenBlur &blur) {
+    blurs.push_back(blur);
 }
 
 int main() {
@@ -409,6 +418,23 @@ int main() {
     const auto vertexY = [](const native_renderer::Vertex &a, const native_renderer::Vertex &b) {
         return a.y < b.y;
     };
+    // USA progressive scan (iosGsSetMode): 640 x 448 display over a 512 x 416
+    // draw area; 2D layers such as the cinema bars span the draw area.
+    put32(kUsaDisplayWidth, 640u);
+    put32(kUsaDisplayWidth + 4u, 448u);
+    put32(kUsaDrawWidth, 512u);
+    put32(kUsaDrawWidth + 4u, 416u);
+    sampleUsaViewport();
+    check(g_viewport.width == 640u && g_viewport.height == 448u &&
+          g_viewport.drawWidth == 512u && g_viewport.drawHeight == 416u,
+          "USA progressive scan uses its 512x416 draw and 640x448 display");
+    put32(kUsaDisplayWidth + 4u, 0u);
+    put32(kUsaDrawWidth + 4u, 0u);
+    sampleUsaViewport();
+    check(g_viewport.height == 448u && g_viewport.drawHeight == 448u,
+          "USA viewport falls back to 512x448 before the guest sets a mode");
+    put32(kUsaDisplayWidth, 0u);
+    put32(kUsaDrawWidth, 0u);
     for (const PalMode &mode : palModes) {
         runtime->eeScheduler().setGsVideoMode(mode.videoMode);
         put32(kPalDisplayWidth, 512u);
@@ -417,8 +443,8 @@ int main() {
         put32(kPalDrawWidth + 4u, mode.drawHeight);
         samplePalViewport(*runtime);
         check(runtime->eeScheduler().palVideoMode() == (mode.videoMode == 3u) &&
-              g_palViewport.width == 512u && g_palViewport.height == mode.displayHeight &&
-              g_palViewport.drawWidth == 512u && g_palViewport.drawHeight == mode.drawHeight,
+              g_viewport.width == 512u && g_viewport.height == mode.displayHeight &&
+              g_viewport.drawWidth == 512u && g_viewport.drawHeight == mode.drawHeight,
               mode.viewportMessage);
 
         g_2d = {};
@@ -643,6 +669,13 @@ int main() {
     put32(kPalBloomParams + 0x98u, 0u);
     finishPalPreviewDrawsAtKick();
     check(g_palBloom.enabled && g_palBloom.temporal == 0.0f, "PAL skips bloom history at zero temporal alpha");
+    g_palNativePreview = false;
+    put32(kUsaBloomParams + 0x98u, 118u);
+    check(bloomParams(kUsaBloomParams).temporal == 118.0f / 128.0f, "USA uses the guest bloom history alpha");
+    put32(kUsaBloomParams + 0x98u, 0u);
+    const auto usaBloom = bloomParams(kUsaBloomParams);
+    check(usaBloom.enabled && usaBloom.temporal == 0.0f, "USA skips bloom history at zero temporal alpha");
+    g_palNativePreview = true;
     native_renderer::tuning().bloom = false;
     finishPalPreviewDrawsAtKick();
     check(!g_palBloom.enabled, "PAL bloom respects the native effects setting");
@@ -652,6 +685,64 @@ int main() {
     ps2_stats::vif1Chains.fetch_add(1u, std::memory_order_relaxed);
     syncFrame(ram.data(), runtime.get());
     check(!g_bloomRan && !g_palBloom.enabled, "PAL bloom does not carry into a new frame without a guest pass");
+
+    runtime->registerFunction(kPalScreenBlur, countScreenBlur);
+    installPalScreenBlurHook(*runtime);
+    const auto palScreenBlur = runtime->lookupFunction(kPalScreenBlur);
+    check(palScreenBlur == palScreenBlurHook, "PAL screenBlur is intercepted at its guest entry point");
+    const auto viewportBeforeBlur = g_viewport;
+    g_viewport = {512u, 448u, 512u, 448u};
+    ctx.f[12] = 0.25f;
+    ctx.f[13] = 1.125f;
+    SET_GPR_U32(&ctx, 4, 4u);
+    SET_GPR_U32(&ctx, 7, 3u);
+    SET_GPR_U32(&ctx, 8, static_cast<uint32_t>(-12));
+    SET_GPR_U32(&ctx, 9, 7u);
+    native_renderer::tuning().screenBlur = true;
+    palScreenBlur(ram.data(), &ctx, runtime.get());
+    check(blurs.size() == 1u && blurs.back().order == 4u && blurs.back().steps == 3 &&
+          blurs.back().angle == 0.25f && blurs.back().scale == 1.125f &&
+          blurs.back().dx == -12.0f && blurs.back().dy == 7.0f,
+          "PAL screenBlur passes the guest layer, angle, scale, step count and signed shifts to the renderer");
+    native_renderer::tuning().screenBlur = false;
+    palScreenBlur(ram.data(), &ctx, runtime.get());
+    native_renderer::tuning().screenBlur = true;
+    SET_GPR_U32(&ctx, 7, 0u);
+    palScreenBlur(ram.data(), &ctx, runtime.get());
+    ctx.f[12] = 0.0005f;
+    ctx.f[13] = 1.0f;
+    SET_GPR_U32(&ctx, 7, 3u);
+    SET_GPR_U32(&ctx, 8, 0u);
+    SET_GPR_U32(&ctx, 9, 0u);
+    palScreenBlur(ram.data(), &ctx, runtime.get());
+    check(blurs.size() == 1u && guestScreenBlurs == 4u,
+          "PAL screenBlur skips disabled, empty and identity passes while forwarding every guest call");
+    ctx.f[12] = -0.02f;
+    palScreenBlur(ram.data(), &ctx, runtime.get());
+    check(blurs.size() == 2u && blurs.back().angle == -0.02f && guestScreenBlurs == 5u,
+          "PAL screenBlur keeps guest rotation above the threshold even at unit scale and zero shift");
+    g_viewport = {512u, 512u, 512u, 416u};
+    ctx.f[12] = 0.0f;
+    SET_GPR_U32(&ctx, 8, 13u);
+    SET_GPR_U32(&ctx, 9, static_cast<uint32_t>(-13));
+    palScreenBlur(ram.data(), &ctx, runtime.get());
+    check(blurs.size() == 3u && blurs.back().dx == 13.0f && std::fabs(blurs.back().dy + 14.0f) < 0.00001f &&
+          guestScreenBlurs == 6u, "PAL 50 Hz screenBlur normalizes displacement from the 416-line draw buffer");
+    g_viewport = viewportBeforeBlur;
+
+    const bool palPreviewBeforeBlur = g_palNativePreview;
+    g_palNativePreview = false;
+    g_screenBlur = countUsaScreenBlur;
+    runtime->registerFunction(kScreenBlur, screenBlurHook);
+    SET_GPR_U32(&ctx, 8, 0u);
+    SET_GPR_U32(&ctx, 9, 0u);
+    runtime->lookupFunction(kScreenBlur)(ram.data(), &ctx, runtime.get());
+    check(blurs.size() == 4u && guestUsaScreenBlurs == 1u && guestScreenBlurs == 6u,
+          "USA screenBlur retains its native submission for a valid identity pass");
+    g_palNativePreview = palPreviewBeforeBlur;
+    palScreenBlur(ram.data(), &ctx, runtime.get());
+    check(blurs.size() == 4u && guestUsaScreenBlurs == 1u && guestScreenBlurs == 7u,
+          "PAL screenBlur skips the identity pass and forwards to its own original function");
 
     const auto solarReg = [&](uint32_t caller, uint32_t reg, uint64_t value) {
         SET_GPR_U32(&ctx, 31, caller);

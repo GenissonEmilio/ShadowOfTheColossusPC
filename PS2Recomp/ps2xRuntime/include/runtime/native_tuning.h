@@ -32,6 +32,10 @@ namespace native_renderer
         float bloomSpread = 1.0f;   // each further round's growth (SOTC_BLOOM_SPREAD)
         bool vertexFog = true;      // the GS fog by distance (SOTC_NATIVE_NOVFOG)
         float vertexFogAmount = 0.55f; // x the fog's share (0: none, 1: the game's; SOTC_FOG_AMOUNT)
+        // The distance fog worked out for each pixel instead of spread from
+        // the vertices, which leaves creases on large walls and ceilings
+        // (SOTC_SMOOTH_FOG=0 for the GS's way).
+        bool smoothFog = true;
         bool zFog = true;           // fade into the sky by depth (SOTC_NATIVE_ZFOG=0)
         bool glow = true;           // layer 8 glow (SOTC_NATIVE_NOGLOW)
         bool depthOfField = true;   // SOTC_NATIVE_NODOF
@@ -130,6 +134,20 @@ namespace native_renderer
     Tuning &tuningFirst();
     inline Tuning &tuning() { return g_tuning ? *g_tuning : tuningFirst(); }
 #endif
+    // The largest render scale the menus offer. Each GPU allows less when
+    // its largest texture or framebuffer is smaller than 512 x 448 times it.
+    inline constexpr float kMaxRenderScale = 8.0f;
+    // The render scale this GPU can draw: its texture and framebuffer limit
+    // (set by the backend), lowered below any size whose targets could not
+    // be made, in steps of 0.5.
+    float renderScaleLimit();
+    // tuning().renderScale within 0.5 and renderScaleLimit().
+    float effectiveRenderScale();
+    namespace detail
+    {
+        void setRenderTargetLimit(uint32_t size);
+        void noteRenderTargetFailure(uint32_t width, uint32_t height);
+    }
     // This platform's defaults (no environment).
     Tuning defaultTuning();
     // The values that differ from the defaults, as environment variables

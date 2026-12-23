@@ -45,9 +45,9 @@ namespace native_renderer::vulkan
             return previousView(scene) && image ? image->view : VK_NULL_HANDLE;
         }
 
-        VkResult prepareBloom(VkExtent2D scene, VkExtent2D extent, bool gs)
+        VkResult prepareBloom(VkExtent2D scene, VkExtent2D extent, bool gs, bool writesHistory = true)
         {
-            if (bloomView(scene, gs))
+            if (!writesHistory || bloomView(scene, gs))
             {
                 m_pendingBloom.reset();
                 return VK_SUCCESS;

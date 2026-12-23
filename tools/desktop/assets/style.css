@@ -125,6 +125,7 @@ headerbar button { background: transparent; color: #ddd1b6; border: none; box-sh
 .footer-action { background-image: none; background-color: transparent; border-color: transparent; padding: 4px 11px; }
 .secondary, .play { padding: 8px 13px; min-height: 24px; }
 .strip-action { min-height: 23px; padding: 5px 9px; }
+.settings-header { padding: 0 18px; }
 .play {
     background-image: linear-gradient(to right, #cba46a, #e6cd96);
     color: #2c2315;

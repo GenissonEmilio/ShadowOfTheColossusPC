@@ -44,7 +44,7 @@ renderer (`PS2Recomp/ps2xRuntime/src/lib/native/`):
 - shadow volumes;
 - particles;
 - all 2D (sprites, fades, cinema bars, subtitles, HUD, menus);
-- GS vertex fog, the zFog into the sky;
+- GS vertex fog, the zFog into the sky; by default the vertex fog is worked out for each pixel (Smooth fog), which removes the creases the GS's screen-linear fog leaves on large walls and ceilings, such as the Shrine of Worship's (`SOTC_SMOOTH_FOG=0` keeps the GS's way);
 - bloom, the boss-death glow;
 - depth of field;
 - screen blur;
@@ -84,7 +84,7 @@ the ... renderer in use" (the F10 panel greys it).
 | Item | What it does on Metal (Mac) | On OpenGL / Vita | Variable |
 | --- | --- | --- | --- |
 | Graphics preset | sets the five below at once; changing any of them shows Custom | same | `SOTC_PRESET=0..3` |
-| Resolution | the picture drawn at 512×448 × 0.5–4 ("1x native", "3x (1536x1344)") | same | `SOTC_RENDER_SCALE` |
+| Resolution | the picture drawn at 512×448 × 0.5–8 ("1x native", "3x (1536x1344)"); above the GPU's largest texture or framebuffer, or a size whose targets fail, the largest scale it can draw | same | `SOTC_RENDER_SCALE` |
 | Anti-aliasing (MSAA) | off / 2x / 4x / 8x samples a pixel (as many as the GPU has); the 3D layers and the glow layer drawn multisampled and resolved before each full-screen effect | not available (vitaGL's MSAA is for the screen only) | `SOTC_MSAA=1/2/4/8` |
 | Texture filtering | nearest / bilinear / trilinear at the game's mip level (the PS2's rule, the default) / anisotropic 2x–16x (the GPU picks the mip level from each pixel's footprint: sharp ground and slopes at a high resolution). 3D only: 2D stays as it was | nearest / bilinear / trilinear; anisotropic falls back to trilinear | `SOTC_TEXTURE_FILTER=0..6` |
 | Model detail | game's choice / one level finer / always the finest of a model's LOD tables; the parts are then tested against the camera here (the game's results are for its own level). On the shrine-to-plain route the game already draws every model at level 0, so it changed nothing there; it applies to models the game draws at a coarser level | same | `SOTC_MODEL_DETAIL=0..2` |

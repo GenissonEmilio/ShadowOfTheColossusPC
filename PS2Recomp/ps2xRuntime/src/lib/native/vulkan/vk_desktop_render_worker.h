@@ -3,11 +3,14 @@
 #include "../native_backend.h"
 #include "vk_recorded_draw.h"
 #include "runtime/native_tuning.h"
+#include "runtime/ps2_stats.h"
 
 #include <algorithm>
-#include <chrono>
+#include <cinttypes>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <thread>
 #include <type_traits>
@@ -42,7 +45,7 @@ namespace native_renderer::detail
 
         DesktopVulkanRenderWorker(std::unique_ptr<Backend> backend, Options options)
             : m_backend(std::move(backend)), m_options(std::move(options)), m_canSkin(m_backend->canSkin()),
-              m_worker(&DesktopVulkanRenderWorker::run, this)
+              m_profileProduction(productionProfileEnabled()), m_worker(&DesktopVulkanRenderWorker::run, this)
         {
         }
 
@@ -217,11 +220,15 @@ namespace native_renderer::detail
         void endFrame(uint32_t width, uint32_t height) override
         {
             const Tuning tuning = m_options.tuning();
-            const uint64_t start = tuning.frameLog ? now() : 0;
+            const uint64_t profileFrame = m_profileProduction && m_nextProfileFrame <= kProfileFrameLimit ? m_nextProfileFrame : 0;
+            const bool measure = tuning.frameLog || profileFrame;
+            const uint64_t start = measure ? ps2_stats::nowUs() : 0;
+            const uint64_t vblank = profileFrame ? ps2_stats::vblanks.load(std::memory_order_relaxed) : 0;
+            const uint64_t vif1 = profileFrame ? ps2_stats::vif1Chains.load(std::memory_order_relaxed) : 0;
             std::unique_lock lock(m_mutex);
             const bool canBuffer = m_options.boundedQueue && tuning.renderThread && m_recording.uploads.empty();
             m_idle.wait(lock, [&] { return !m_ready && (!m_busy || (canBuffer && !m_nextEviction)); });
-            const uint64_t previousWait = tuning.frameLog ? now() - start : 0;
+            const uint64_t previousWait = measure ? ps2_stats::nowUs() - start : 0;
             if (m_failed)
             {
                 m_recording.uploads.clear();
@@ -235,7 +242,8 @@ namespace native_renderer::detail
             const bool waitCurrent = !tuning.renderThread || eviction;
             const bool waitUploads = !waitCurrent && !m_recording.uploads.empty();
             cancelFrameMesh();
-            Frame &destination = m_busy ? m_bufferedFrame : m_queuedFrame;
+            const bool buffered = m_busy;
+            Frame &destination = buffered ? m_bufferedFrame : m_queuedFrame;
             std::swap(m_recording, destination);
             m_recording.clearTransient();
             m_recording.uploads.clear();
@@ -245,13 +253,25 @@ namespace native_renderer::detail
             m_uploadsPending = waitUploads;
             m_ready = true;
             m_work.notify_one();
-            const uint64_t handoff = tuning.frameLog ? now() : 0;
+            const uint64_t handoff = measure ? ps2_stats::nowUs() : 0;
+            if (profileFrame)
+            {
+                ++m_nextProfileFrame;
+                destination.profileFrame = profileFrame;
+                destination.handoffUs = handoff;
+            }
+            uint64_t unblocked = handoff;
+            uint64_t cacheReconcileUs = 0;
             if (waitCurrent)
             {
                 waitIdle(lock);
+                if (profileFrame)
+                    unblocked = ps2_stats::nowUs();
                 if (m_failed)
                     return;
                 reconcileCache(eviction);
+                if (profileFrame)
+                    cacheReconcileUs = ps2_stats::nowUs() - unblocked;
                 const FrameCounters current = std::exchange(m_completed, {});
                 timing.renderUs += current.renderUs;
                 timing.presentUs += current.presentUs;
@@ -259,17 +279,32 @@ namespace native_renderer::detail
             else if (waitUploads)
             {
                 m_idle.wait(lock, [this] { return !m_uploadsPending; });
+                if (profileFrame)
+                    unblocked = ps2_stats::nowUs();
                 if (m_failed)
                     return;
             }
-            if (tuning.frameLog && m_options.report)
+            const bool reportFrame = tuning.frameLog && m_options.report;
+            if (reportFrame)
             {
-                timing.waitUs = previousWait + (waitCurrent || waitUploads ? now() - handoff : 0u);
+                timing.waitUs = previousWait + (waitCurrent || waitUploads ? ps2_stats::nowUs() - handoff : 0u);
                 timing.submitUs = handoff - start - previousWait;
                 timing.renderWorker = true;
                 timing.renderThread = tuning.renderThread;
+            }
+            if (reportFrame || profileFrame)
                 lock.unlock();
+            if (reportFrame)
                 m_options.report(timing);
+            if (profileFrame)
+            {
+                std::fprintf(stderr,
+                    "[vulkan-worker-handoff] frame=%" PRIu64 " time_us=%" PRIu64 " vblank=%" PRIu64 " vif1=%" PRIu64
+                    " previous_wait_us=%" PRIu64 " handoff_us=%" PRIu64 " current_wait_us=%" PRIu64
+                    " upload_wait_us=%" PRIu64 " cache_reconcile_us=%" PRIu64 " buffered=%u\n",
+                    profileFrame, start, vblank, vif1, previousWait, handoff - start - previousWait,
+                    waitCurrent ? unblocked - handoff : 0, waitUploads ? unblocked - handoff : 0,
+                    cacheReconcileUs, unsigned(buffered));
             }
         }
 
@@ -392,6 +427,7 @@ namespace native_renderer::detail
             GlowComposite glow{};
             DepthOfField dof{};
             Tuning tuning{};
+            uint64_t profileFrame = 0, handoffUs = 0;
             uint32_t width = 0, height = 0;
             bool hold = false;
 
@@ -526,10 +562,6 @@ namespace native_renderer::detail
             m_backend->setDepthOfField(frame.dof);
             if (frame.hold)
                 m_backend->holdFrame();
-            if (m_options.endFrameWithDraws)
-                m_options.endFrameWithDraws(frame.draws, frame.width, frame.height);
-            else
-                m_backend->endFrame(frame.width, frame.height);
         }
 
         void reconcileCache(bool eviction)
@@ -558,10 +590,10 @@ namespace native_renderer::detail
             }
         }
 
-        static uint64_t now()
+        static bool productionProfileEnabled()
         {
-            return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
-                std::chrono::steady_clock::now().time_since_epoch()).count());
+            const char *profile = std::getenv("SOTC_VULKAN_PRODUCTION_PROFILE");
+            return profile && std::strcmp(profile, "1") == 0;
         }
 
         void waitIdle(std::unique_lock<std::mutex> &lock) const
@@ -590,15 +622,22 @@ namespace native_renderer::detail
                 lock.unlock();
 
                 FrameCounters timing{};
-                s_tuning = &m_queuedFrame.tuning;
+                Frame &frame = m_queuedFrame;
+                s_tuning = &frame.tuning;
                 s_timing = &timing;
-                const uint64_t start = s_tuning->frameLog ? now() : 0;
+                const uint64_t profileFrame = m_profileProduction ? std::exchange(frame.profileFrame, 0) : 0;
+                const uint64_t start = s_tuning->frameLog || profileFrame ? ps2_stats::nowUs() : 0;
+                const uint64_t scheduleUs = profileFrame ? start - frame.handoffUs : 0;
+                const size_t uploadCount = profileFrame ? frame.uploads.size() : 0;
+                uint64_t uploadsEnd = 0, replayStart = 0, endFrameStart = 0;
                 bool failed = false;
                 try
                 {
                     m_backend->beginFrame();
-                    for (const auto &upload : m_queuedFrame.uploads)
+                    for (const auto &upload : frame.uploads)
                         std::visit([this](const auto &item) { apply(item); }, upload);
+                    if (profileFrame)
+                        uploadsEnd = ps2_stats::nowUs();
                     failed = confirmUploads && m_options.backendFailed && m_options.backendFailed();
                     if (!failed)
                     {
@@ -611,7 +650,15 @@ namespace native_renderer::detail
                             m_uploadsPending = false;
                             m_idle.notify_all();
                         }
-                        replay(m_queuedFrame);
+                        if (profileFrame)
+                            replayStart = ps2_stats::nowUs();
+                        replay(frame);
+                        if (profileFrame)
+                            endFrameStart = ps2_stats::nowUs();
+                        if (m_options.endFrameWithDraws)
+                            m_options.endFrameWithDraws(frame.draws, frame.width, frame.height);
+                        else
+                            m_backend->endFrame(frame.width, frame.height);
                         failed = m_options.backendFailed && m_options.backendFailed();
                     }
                 }
@@ -622,8 +669,9 @@ namespace native_renderer::detail
                     if (m_options.failed)
                         m_options.failed();
                 }
-                if (start)
-                    timing.renderUs = now() - start - timing.presentUs;
+                const uint64_t end = start ? ps2_stats::nowUs() : 0;
+                if (s_tuning->frameLog && start)
+                    timing.renderUs = end - start - timing.presentUs;
                 s_timing = nullptr;
                 s_tuning = nullptr;
 
@@ -639,6 +687,19 @@ namespace native_renderer::detail
                 m_uploadsPending = false;
                 m_busy = false;
                 m_idle.notify_all();
+                if (profileFrame)
+                {
+                    lock.unlock();
+                    std::fprintf(stderr,
+                        "[vulkan-worker] frame=%" PRIu64 " time_us=%" PRIu64 " schedule_us=%" PRIu64
+                        " uploads_us=%" PRIu64 " upload_count=%zu upload_confirm_us=%" PRIu64
+                        " replay_us=%" PRIu64 " end_frame_us=%" PRIu64 " failed=%u\n",
+                        profileFrame, start, scheduleUs, (uploadsEnd ? uploadsEnd : end) - start, uploadCount,
+                        replayStart ? replayStart - uploadsEnd : 0,
+                        replayStart ? (endFrameStart ? endFrameStart : end) - replayStart : 0,
+                        endFrameStart ? end - endFrameStart : 0, unsigned(failed));
+                    lock.lock();
+                }
             }
         }
 
@@ -648,6 +709,10 @@ namespace native_renderer::detail
         std::unique_ptr<Backend> m_backend;
         const Options m_options;
         const bool m_canSkin;
+        const bool m_profileProduction;
+        // Vulkan geometry frames start at 1 and advance even when held.
+        static constexpr uint64_t kProfileFrameLimit = 12000;
+        uint64_t m_nextProfileFrame = 1;
         std::unordered_set<uint64_t> m_knownMeshes, m_knownTextures;
         Frame m_recording, m_queuedFrame, m_bufferedFrame;
         uint32_t m_pendingVertices = 0, m_pendingIndices = 0;

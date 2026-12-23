@@ -20,6 +20,7 @@
 #include "runtime/native_tuning.h"
 #include "runtime/achievements.h"
 #include "runtime/host_menu.h"
+#include "ps2_pad_rumble.h"
 #include "runtime/state_manager.h"
 #include "runtime/desktop_input.h"
 #include "runtime/desktop_video.h"
@@ -32,6 +33,8 @@
 #include "rlgl.h"
 #if !defined(__ANDROID__)
 #include "desktop_benchmark.h"
+#include "external/glad.h" // raylib loads the desktop GL entry points
+#include <future>
 #include <optional>
 #if defined(PS2X_HAVE_VULKAN)
 #include "desktop_vulkan_output.h"
@@ -499,6 +502,256 @@ static GLFWwindow *g_nativeUnsharedGlContext = nullptr;
 #if defined(PS2X_HAVE_VULKAN)
 static std::unique_ptr<native_renderer::vulkan::DesktopVulkanOutput> g_desktopVulkanOutput;
 #endif
+
+class DesktopGlScreenshots
+{
+public:
+    explicit DesktopGlScreenshots(GLFWwindow *window) : m_window(window)
+    {
+        if (m_window)
+        {
+            s_active = this;
+            m_previous = glfwSetKeyCallback(m_window, onKey);
+        }
+    }
+
+    ~DesktopGlScreenshots()
+    {
+        if (m_fence)
+            finishReadback(true);
+        if (m_window)
+        {
+            glfwSetKeyCallback(m_window, m_previous);
+            s_active = nullptr;
+        }
+        // The async task owns the pixels. Its future waits for the last write at shutdown.
+    }
+
+    bool captureRequested()
+    {
+        if (m_fence)
+        {
+            finishReadback(false);
+            return true;
+        }
+        if (!m_pendingRequests ||
+            (m_save.valid() && m_save.wait_for(std::chrono::seconds(0)) != std::future_status::ready))
+            return false;
+
+        int width = 0, height = 0;
+        glfwGetFramebufferSize(m_window, &width, &height);
+        if (width <= 0 || height <= 0 || width > std::numeric_limits<int>::max() / 4 / height)
+            return false;
+        --m_pendingRequests;
+        // Read the next available back buffer while it contains the picture
+        // and overlays. Keep only one readback or PNG export in flight.
+        m_capture = {width, height, GetTime(), native_renderer::nowUs(), 0};
+        rlDrawRenderBatchActive();
+        Pixels pixels(nullptr, MemFree);
+        if (canSetPackState())
+        {
+            const PackState state;
+            if (!canReadAsync() || !beginReadback())
+            {
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+                pixels.reset(rlReadScreenPixels(width, height));
+            }
+        }
+        else
+            pixels.reset(rlReadScreenPixels(width, height));
+        m_capture.submitUs = native_renderer::nowUs() - m_capture.started;
+        // EndDrawing swaps the window immediately afterward and submits the commands.
+        if (!m_fence)
+            savePixels(std::move(pixels), false, 0, 0);
+        return true;
+    }
+
+private:
+    using Pixels = std::unique_ptr<void, decltype(&MemFree)>;
+
+    struct Capture
+    {
+        int width, height;
+        double time;
+        uint64_t started, submitUs;
+        int bytes() const { return width * height * 4; }
+    };
+
+    // Capture the window's back buffer into tightly packed RGBA pixels without
+    // changing the read framebuffer or pixel-pack state for the next GL call.
+    struct PackState
+    {
+        PackState()
+        {
+            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &framebuffer);
+            if (framebuffer)
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+            glGetIntegerv(GL_READ_BUFFER, &readBuffer);
+            if (readBuffer != GL_BACK)
+                glReadBuffer(GL_BACK);
+            glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &buffer);
+            for (size_t i = 0; i < parameters.size(); ++i)
+            {
+                glGetIntegerv(parameters[i], &values[i]);
+                glPixelStorei(parameters[i], i == 0 ? 1 : 0);
+            }
+        }
+
+        ~PackState()
+        {
+            for (size_t i = 0; i < parameters.size(); ++i)
+                glPixelStorei(parameters[i], values[i]);
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer);
+            if (readBuffer != GL_BACK)
+                glReadBuffer(readBuffer);
+            if (framebuffer)
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+        }
+
+        static constexpr std::array<GLenum, 4> parameters{GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS};
+        std::array<GLint, parameters.size()> values{};
+        GLint framebuffer = 0, readBuffer = 0, buffer = 0;
+    };
+
+    static bool canSetPackState()
+    {
+        return GLAD_GL_VERSION_3_0 && glGetIntegerv && glBindFramebuffer && glReadBuffer && glBindBuffer && glPixelStorei;
+    }
+
+    static bool canReadAsync()
+    {
+        return GLAD_GL_VERSION_3_3 && glGenBuffers && glBufferData && glDeleteBuffers && glGetBufferParameteriv &&
+               glReadPixels && glGetError && glFenceSync && glClientWaitSync && glDeleteSync && glMapBufferRange && glUnmapBuffer;
+    }
+
+    bool beginReadback()
+    {
+        glGenBuffers(1, &m_buffer);
+        if (!m_buffer)
+            return false;
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, m_buffer);
+        glBufferData(GL_PIXEL_PACK_BUFFER, m_capture.bytes(), nullptr, GL_STREAM_READ);
+        GLint size = 0;
+        glGetBufferParameteriv(GL_PIXEL_PACK_BUFFER, GL_BUFFER_SIZE, &size);
+        if (size == m_capture.bytes())
+        {
+            glReadPixels(0, 0, m_capture.width, m_capture.height, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            if (glGetError() == GL_NO_ERROR)
+                m_fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        }
+        if (m_fence)
+            return true;
+        glDeleteBuffers(1, &m_buffer);
+        m_buffer = 0;
+        return false;
+    }
+
+    void finishReadback(bool closing)
+    {
+        const auto started = native_renderer::nowUs();
+        // A request should still be saved on exit. Only shutdown waits for GL.
+        constexpr GLuint64 shutdownTimeoutNs = 500'000'000;
+        const GLenum status = glClientWaitSync(m_fence, closing ? GL_SYNC_FLUSH_COMMANDS_BIT : 0,
+                                               closing ? shutdownTimeoutNs : 0);
+        if (status == GL_TIMEOUT_EXPIRED && !closing)
+            return;
+        const uint64_t fenceUs = native_renderer::nowUs() - m_capture.started - m_capture.submitUs;
+        Pixels pixels(nullptr, MemFree);
+        if (status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED)
+        {
+            pixels.reset(MemAlloc(m_capture.bytes()));
+            if (pixels)
+            {
+                GLint previous = 0;
+                glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &previous);
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, m_buffer);
+                const void *mapped = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, m_capture.bytes(), GL_MAP_READ_BIT);
+                if (mapped)
+                    std::memcpy(pixels.get(), mapped, m_capture.bytes());
+                if (!mapped || !glUnmapBuffer(GL_PIXEL_PACK_BUFFER))
+                    pixels.reset();
+                glBindBuffer(GL_PIXEL_PACK_BUFFER, previous);
+            }
+        }
+        glDeleteSync(std::exchange(m_fence, nullptr));
+        glDeleteBuffers(1, &m_buffer);
+        m_buffer = 0;
+        if (status == GL_TIMEOUT_EXPIRED)
+            std::fprintf(stderr, "[screenshot] Framebuffer readback timed out during shutdown\n");
+        else
+            savePixels(std::move(pixels), true, native_renderer::nowUs() - started, fenceUs);
+    }
+
+    void savePixels(Pixels pixels, bool fromPbo, uint64_t harvestUs, uint64_t fenceUs)
+    {
+        if (!pixels)
+        {
+            std::fprintf(stderr, "[screenshot] Could not read the framebuffer\n");
+            return;
+        }
+        char name[32];
+        std::snprintf(name, sizeof(name), "screenshot%03u.png", m_count++);
+        try
+        {
+            m_save = std::async(std::launch::async, [image = std::move(pixels), path = std::string(name),
+                                                   capture = m_capture, fromPbo, harvestUs, fenceUs]() mutable {
+                const auto [width, height, time, started, submitUs] = capture;
+                std::fprintf(stderr, "[screenshot] t=%.3f steadyUs=%llu file=%s readbackMs=%.2f mode=%s submitMs=%.2f harvestMs=%.2f fenceMs=%.2f\n",
+                             time, static_cast<unsigned long long>(started), path.c_str(), (submitUs + harvestUs) / 1000.0,
+                             fromPbo ? "pbo" : "sync", submitUs / 1000.0, harvestUs / 1000.0, fenceUs / 1000.0);
+                const auto exportStarted = native_renderer::nowUs();
+                if (fromPbo)
+                {
+                    auto *data = static_cast<uint8_t *>(image.get());
+                    const size_t rowBytes = static_cast<size_t>(width) * 4;
+                    // Match rlReadScreenPixels: top-down rows and opaque alpha.
+                    for (int y = 0; y < height / 2; ++y)
+                    {
+                        auto *row = data + y * rowBytes;
+                        std::swap_ranges(row, row + rowBytes, data + (height - 1 - y) * rowBytes);
+                    }
+                    for (size_t i = 3; i < rowBytes * height; i += 4)
+                        data[i] = 255;
+                }
+                const bool saved = ExportImage({image.get(), width, height, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8}, path.c_str());
+                image.reset();
+                std::fprintf(stderr, "[screenshot] file=%s saved=%d exportMs=%.2f\n", path.c_str(), saved ? 1 : 0,
+                             (native_renderer::nowUs() - exportStarted) / 1000.0);
+            });
+        }
+        catch (const std::exception &e)
+        {
+            std::fprintf(stderr, "[screenshot] Could not start PNG export: %s\n", e.what());
+        }
+    }
+
+    static void onKey(GLFWwindow *window, int key, int scancode, int action, int mods)
+    {
+        auto &capture = *s_active;
+        // Raylib's plain F12 handler encodes and writes a PNG during EndDrawing.
+        // Leave Ctrl+F12 and all other keyboard events with raylib.
+        if (key == GLFW_KEY_F12 && action == GLFW_PRESS && glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) != GLFW_PRESS)
+        {
+            constexpr unsigned maxPendingRequests = 2;
+            if (capture.m_pendingRequests < maxPendingRequests)
+                ++capture.m_pendingRequests;
+            else
+                std::fprintf(stderr, "[screenshot] Capture queue is full\n");
+        }
+        else if (capture.m_previous)
+            capture.m_previous(window, key, scancode, action, mods);
+    }
+
+    inline static DesktopGlScreenshots *s_active = nullptr;
+    GLFWwindow *m_window;
+    GLFWkeyfun m_previous = nullptr;
+    unsigned m_pendingRequests = 0;
+    unsigned m_count = 0;
+    Capture m_capture{};
+    GLuint m_buffer = 0;
+    GLsync m_fence = nullptr;
+    std::future<void> m_save;
+};
 
 static void shutdownNativeDesktopGl()
 {
@@ -3289,6 +3542,9 @@ void PS2Runtime::run()
 #endif
     if (!directVulkan && std::getenv("SOTC_BENCHMARK_TRACE"))
         glBenchmark.emplace("opengl");
+    std::optional<DesktopGlScreenshots> screenshots;
+    if (!directVulkan && !m_debugUiInitialized)
+        screenshots.emplace(glfwGetCurrentContext());
 #endif
     const char *presentationStallTrace = std::getenv("SOTC_PRESENT_STALL_TRACE");
     const bool tracePresentationStalls = presentationStallTrace != nullptr;
@@ -3441,7 +3697,11 @@ void PS2Runtime::run()
                 }
 #endif
 #ifdef PS2X_DESKTOP_VIDEO
-            const auto swapStart = tracePresentation("overlays", overlayStart);
+            auto swapStart = tracePresentation("overlays", overlayStart);
+#if !defined(__ANDROID__)
+            if (screenshots && screenshots->captureRequested())
+                swapStart = tracePresentation("screenshot-readback", swapStart);
+#endif
 #endif
 #if defined(PS2X_DESKTOP_VIDEO) && defined(_WIN32) && !defined(__linux__)
             const bool gamePicture = hostFrame.source == desktop_video::FrameSource::Native ||
@@ -4645,7 +4905,7 @@ void PS2Runtime::run()
                     };
                     std::fprintf(stderr, "[present-gap] t=%.3f ms=%.2f source=%s->%s hostSwaps=%llu submissions=%llu "
                                          "guestVBlank=%llu->%llu mpegActiveNow=%d repeatedSwaps=%llu generatedSwaps=%llu "
-                                         "revision=%llu->%llu cap30=%d\n",
+                                         "revision=%llu->%llu cap30=%d steadyUs=%llu\n",
                                  GetTime(), gap / 1000.0, source(lastRealTrace.picture.source), source(current.picture.source),
                                  static_cast<unsigned long long>(current.hostFrame - lastRealTrace.hostFrame),
                                  static_cast<unsigned long long>(current.submissions - lastRealTrace.submissions),
@@ -4655,7 +4915,8 @@ void PS2Runtime::run()
                                  static_cast<unsigned long long>(current.repeated - lastRealTrace.repeated),
                                  static_cast<unsigned long long>(current.generated - lastRealTrace.generated),
                                  static_cast<unsigned long long>(lastRealTrace.picture.revision),
-                                 static_cast<unsigned long long>(current.picture.revision), frameCap30 ? 1 : 0);
+                                 static_cast<unsigned long long>(current.picture.revision), frameCap30 ? 1 : 0,
+                                 static_cast<unsigned long long>(current.atUs));
                 }
                 lastRealTrace = current;
             }
@@ -4669,11 +4930,17 @@ void PS2Runtime::run()
 #endif
         hostmenu::update();
 #if defined(PS2X_DESKTOP_VIDEO) && defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+        const auto inputWindow = directVulkan ? g_desktopVulkanOutput->inputWindow() : nullptr;
         if (directVulkan)
-            desktop_input::pollVulkan(hostmenu::inputBlocked(), g_desktopVulkanOutput->inputWindow());
+            desktop_input::pollVulkan(hostmenu::inputBlocked(), inputWindow);
         else
 #endif
             desktop_input::poll(hostmenu::inputBlocked());
+#if defined(PS2X_DESKTOP_VIDEO) && defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
+        ps2pad::pollRumble(inputWindow ? glfwGetWindowAttrib(inputWindow, GLFW_FOCUSED) != 0 : IsWindowFocused());
+#elif defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+        ps2pad::pollRumble(IsWindowFocused());
+#endif
 
         if (WindowShouldClose() || hostmenu::quitRequested()
 #if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
@@ -4726,9 +4993,11 @@ void PS2Runtime::run()
 #if defined(__ANDROID__)
     ps2x::android::shutdownRenderer();
 #else
+    screenshots.reset();
     shutdownNativeDesktopGl();
 #endif
 #endif
+    ps2pad::stopRumble();
     CloseWindow();
 
     savestates::bind(nullptr);

@@ -11,6 +11,13 @@ labels and buttons above it. The icon has an actual alpha channel, and is used
 by the sidebar, window and desktop shortcut. Artwork is loaded from bundled
 assets and does not require a network connection.
 
+## Repository button
+
+`github-colossus.png` is a transparent cutout of the stone cat illustration
+supplied by the project owner on 16 December 2026. The imagegen edit isolates
+the head, retaining its cyan eyes and forehead sigil. The supplied illustration
+is preserved in the owner's Downloads folder.
+
 ## Banner prompt
 
 Use case: precise-object-edit. Asset type: wide desktop game launcher hero banner, 3:1 landscape composition. Edit target: supplied illustration of Wander raising his sword on the giant colossus with cyan eyes. Preserve the original illustrated appearance, the character pose, sword, the colossus face, cyan glowing eyes, and birds. Remove the entire purple console frame and PS2 badge, without replacing them with any text or marks. Recompose for a wide 3:1 landscape banner: the full sword, Wander and both eyes must fit comfortably in the RIGHT half of the image; the LEFT half is quiet, almost solid deep forest green #1f2b24 to hold actual UI text later. Blend the illuminated misty sky into that dark green smoothly across the middle, with no vertical seam. Match an atmospheric dark green, muted gold and cyan game launcher. No lettering, no UI, no frame, no icons, no logos. Keep the sword tip and both glowing eyes inside the canvas, with some breathing room. Finished production artwork, not a screenshot.
@@ -26,3 +33,10 @@ the owner's launcher mockup as a reference for composition. The artwork has
 no interface elements. GTK draws the live controls, title, and status strip.
 
 > Create a production background plate for a desktop launcher based on the attached layout reference's mood and composition, stylized-concept. Output a landscape 16:9 image, full bleed, scene artwork only. Dark weathered megalithic wall and foreground pillars on the left, shadowed and with subdued texture so cream controls can be placed over it later. A small original hooded rider with a horse at lower middle-right seen from behind, in the mossy foreground. Jagged ruined aqueduct crossing a misty ravine, and on the far right a colossal original ancient stone sentinel, half silhouette against a break in thick cloud. Design an original angular monolithic silhouette with an offset crown of eroded slabs and architectural shoulders; no known character designs. Backlit smoky olive green and warm gray limestone, desaturated cream backlight. Rich cinematic realism, fine grain, mellow contrast, dark olive-black at top left and lower edge. Preserve clear atmospheric depth, carefully avoid any bright area at far left; place highest brightness top right. Do not include any words, letters, branding, windows, menus, UI or borders. The reference is for color, image placement and scene composition only.
+
+## Desktop menu artwork
+
+The PNGs in `menu/` are transparent cutouts of the five illustrations supplied
+by the project maintainer for Settings, About, Achievements, Check now and Exit.
+The built-in imagegen edit isolated each stone emblem and its cyan details
+from the wall. The launcher scales the cutouts to 32 pixels.

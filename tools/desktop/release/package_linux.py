@@ -32,7 +32,7 @@ O pacote contém o compilador. Não é necessário instalar Docker ou um SDK.
 Requisitos: Linux x86_64 com glibc 2.39+ (Ubuntu 24.04+, Fedora 40+), OpenGL 3.3,
 8 GB de memória e pelo menos 15 GB livres para importação e compilação.
 
-WASD: movimentar. Espaço: pular. Q/E: trocar arma. F/R: L1/L2.
+WASD: movimentar. Espaço: pular. Q/E ou roda do mouse: trocar arma. F/R: L1/L2.
 Esc: Start (pausa). I: Select (mapa). C: chamar/acelerar Agro. Shift esquerdo: R2.
 Enter: confirmar nos menus. Backspace: voltar nos menus. Espaço também monta Agro.
 Mouse: câmera. Esquerdo: atacar. Direito: agarrar. Central: ação/luz da espada.
@@ -43,7 +43,7 @@ F5: salvar estado rápido. F8: carregar estado rápido.
 F1 > Estados: slot rápido e cinco slots manuais, com data, tamanho e exclusão.
 Os estados salvos continuam compatíveis após atualizações do aplicativo para a mesma edição do jogo. Aguarde o fim de vídeos/carregamentos.
 Continuar salvando nos altares permite transferir progresso entre versões.
-Carregar estado não substitui o cartão real; cartão alterado bloqueia o load.
+Carregar um estado preserva os dados atuais do cartão de memória.
 Controle USB/Bluetooth também funciona junto com teclado e mouse.
 Configurações > Ícones dos botões no jogo: Automático, PlayStation, Xbox ou teclado/mouse.
 Automático acompanha o último dispositivo usado durante a partida. O teclado segue seu perfil.

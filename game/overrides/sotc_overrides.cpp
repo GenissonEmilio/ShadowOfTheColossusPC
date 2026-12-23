@@ -1,3 +1,4 @@
+#include "sotc_rumble.h"
 #include <cstring>
 // Shadow of the Colossus (SCUS-97472) runtime overrides.
 #include <cstdio>
@@ -26,6 +27,11 @@ namespace sotc_widescreen { void install(PS2Runtime &runtime); }
 #include "decomp_ground_support.h"
 #include "sotc_assists.h"
 #include "sotc_achievements.h"
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+#include "sotc_bow_aim.h"
+#include "sotc_progressive_scan.h"
+#include "sotc_option_input.h"
+#endif
 #include "sotc_coop_title.h"
 #include "sotc_coop_wander.h"
 
@@ -853,6 +859,7 @@ namespace
 
     void applySotcOverrides(PS2Runtime &runtime)
     {
+        sotc_rumble::install<sotc_rumble::usa>(runtime);
         if (runtime.hasFunction(0x001AFFD8u) && runtime.hasFunction(0x001B00F0u) && runtime.hasFunction(0x001B0328u))
         {
             g_mallocAlign = runtime.lookupFunction(0x001AFFD8u);
@@ -886,6 +893,11 @@ namespace
         installCensus(runtime);
         if (!std::getenv("PS2X_MODULE_CAPTURE"))
         {
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+            sotc_bow_aim::install<sotc_bow_aim::usa>(runtime);
+            sotc_progressive_scan::install<sotc_progressive_scan::usa>(runtime);
+            sotc_option_input::install<sotc_option_input::usa>(runtime);
+#endif
             installSotcNative(runtime);
             sotc_widescreen::install(runtime);
         }

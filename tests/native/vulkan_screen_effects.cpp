@@ -176,9 +176,21 @@ int main()
 
         if (!hardShadows)
         {
+            receiver.order = 2;
+            constexpr uint32_t shadowWidth = 1152, shadowHeight = 1008, shadowX = 508;
+            // Project a single stencil column between the old mask samples at 2.25x.
+            constexpr float thinClip[] = {0.5f / shadowWidth, 0, 0, 0, 0, 0.5f, 0, 0, 0, 0, 1, 0,
+                                          (shadowX + 0.5f) / shadowWidth - 0.5f, 0, 0, 0.5f};
+            backend->beginFrame();
+            backend->draw(Red, clip, receiver);
+            backend->draw(Green, thinClip, volume);
+            output.finish(*backend, shadowWidth, shadowHeight);
+            output.expect(shadowX - 16u, shadowHeight / 2u, red, "soft shadow leaves pixels outside the mask clear");
+            const auto centre = output.rgba[4u * (shadowHeight / 2u * shadowWidth + shadowX)];
+            require(centre < 253 && centre > 210, "the reduced mask keeps thin shadow coverage at a fractional render scale");
+
             // Each resize replaces the shadow views. Use only soft shadows so
             // another effect cannot hide a missing fullscreen pool reset.
-            receiver.order = 2;
             for (uint32_t i = 1; i <= 16; ++i)
             {
                 const uint32_t resizedWidth = width + i, resizedHeight = height + i % 5;

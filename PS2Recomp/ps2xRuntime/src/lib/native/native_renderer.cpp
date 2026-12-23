@@ -88,6 +88,43 @@ namespace native_renderer
         return d;
     }
 
+    namespace
+    {
+        std::atomic<uint32_t> g_targetLimit{0};   // 0: not known yet
+        std::atomic<uint32_t> g_failedWidth{0};   // 0: none failed
+    }
+
+    void detail::setRenderTargetLimit(uint32_t size)
+    {
+        g_targetLimit.store(size, std::memory_order_relaxed);
+    }
+
+    void detail::noteRenderTargetFailure(uint32_t width, uint32_t height)
+    {
+        // Remembers the narrowest width that failed, in 512 x 448 steps.
+        const uint32_t w = std::max(width, (height * 512u + 447u) / 448u);
+        uint32_t failed = g_failedWidth.load(std::memory_order_relaxed);
+        while ((failed == 0u || w < failed) && !g_failedWidth.compare_exchange_weak(failed, w, std::memory_order_relaxed))
+        {
+        }
+    }
+
+    float renderScaleLimit()
+    {
+        const auto steps = [](double scale) { return static_cast<float>(std::floor(scale * 2.0) / 2.0); };
+        float limit = kMaxRenderScale;
+        if (const uint32_t size = g_targetLimit.load(std::memory_order_relaxed))
+            limit = std::min(limit, steps(static_cast<double>(size) / 512.0));
+        if (const uint32_t failed = g_failedWidth.load(std::memory_order_relaxed))
+            limit = std::min(limit, steps((static_cast<double>(failed) - 1.0) / 512.0));
+        return std::max(limit, 0.5f);
+    }
+
+    float effectiveRenderScale()
+    {
+        return std::clamp(tuning().renderScale, 0.5f, renderScaleLimit());
+    }
+
     // The quality items' variables (over a preset).
     static void qualityFromEnv(Tuning &d)
     {
@@ -125,6 +162,7 @@ namespace native_renderer
             d.bloomSpread = number("SOTC_BLOOM_SPREAD", 1.0f);
             d.vertexFog = !on("SOTC_NATIVE_NOVFOG");
             d.vertexFogAmount = number("SOTC_FOG_AMOUNT", d.vertexFogAmount);
+            d.smoothFog = !on("SOTC_SMOOTH_FOG") || std::atoi(std::getenv("SOTC_SMOOTH_FOG")) != 0;
             d.zFog = !on("SOTC_NATIVE_ZFOG") || std::atoi(std::getenv("SOTC_NATIVE_ZFOG")) != 0;
             d.glow = !on("SOTC_NATIVE_NOGLOW");
             d.depthOfField = !on("SOTC_NATIVE_NODOF");
@@ -246,6 +284,8 @@ namespace native_renderer
             add("SOTC_NATIVE_NOVFOG=1");
         if (t.vertexFogAmount != d.vertexFogAmount)
             add("SOTC_FOG_AMOUNT=" + number(t.vertexFogAmount));
+        if (!t.smoothFog)
+            add("SOTC_SMOOTH_FOG=0");
         if (!t.zFog)
             add("SOTC_NATIVE_ZFOG=0");
         const std::pair<bool, const char *> offs[] = {{t.glow, "SOTC_NATIVE_NOGLOW=1"}, {t.depthOfField, "SOTC_NATIVE_NODOF=1"}, {t.shadows, "SOTC_NATIVE_NOSHADOWS=1"},
@@ -308,9 +348,11 @@ namespace native_renderer
 #endif
              nullptr, &Tuning::preset, 0.0f, static_cast<float>(kLastPreset), 1.0f, "SOTC_PRESET"},
             {"render_scale", "Resolution", "Resolução",
-             "The picture is drawn at 512 x 448 times this: 0.5 is faster, 1 is the PS2's, 2 to 4 are sharper.",
-             "A imagem é desenhada em 512 x 448 vezes este valor: 0,5 é mais rápido, 1 é a do PS2, 2 a 4 ficam mais nítidas.",
-             nullptr, &Tuning::renderScale, 0.5f, 4.0f, 0.5f, "SOTC_RENDER_SCALE"},
+             "The picture is drawn at 512 x 448 times this: 0.5 is faster, 1 is the PS2's, 2 to 8 are sharper. "
+             "Past what the GPU allows, the largest scale it can draw is used.",
+             "A imagem é desenhada em 512 x 448 vezes este valor: 0,5 é mais rápido, 1 é a do PS2, 2 a 8 ficam mais nítidas. "
+             "Acima do que a GPU permite, vale a maior escala que ela consegue desenhar.",
+             nullptr, &Tuning::renderScale, 0.5f, kMaxRenderScale, 0.5f, "SOTC_RENDER_SCALE"},
 #ifdef PS2X_DESKTOP_VIDEO
             {"fxaa", "Anti-aliasing (FXAA)", "Anti-aliasing (FXAA)",
              "Smooths edges in the final picture. Use a higher internal resolution to retain more texture detail.",
@@ -364,6 +406,10 @@ namespace native_renderer
              "A névoa do PS2 que apaga o que está longe na cor do ar.", &Tuning::vertexFog, nullptr, 0, 1, 1, "SOTC_NATIVE_NOVFOG"},
             {"fog_amount", "Fog amount", "Quantidade de névoa", "Times the game's fog: 1 is the game's own.",
              "Vezes a névoa do jogo: 1 é a do próprio jogo.", nullptr, &Tuning::vertexFogAmount, 0.0f, 2.0f, 0.05f, "SOTC_FOG_AMOUNT"},
+            {"smooth_fog", "Smooth fog", "Névoa suave",
+             "The distance fog worked out for each pixel. Off: spread from the corners like the PS2, with creases on large walls and ceilings.",
+             "A névoa por distância calculada em cada pixel. Desligada: espalhada a partir dos cantos como no PS2, com vincos em paredes e tetos grandes.",
+             &Tuning::smoothFog, nullptr, 0, 1, 1, "SOTC_SMOOTH_FOG"},
             {"zfog", "Depth fog", "Névoa de profundidade", "Far scenery fades into the sky.", "O cenário distante some no céu.",
              &Tuning::zFog, nullptr, 0, 1, 1, "SOTC_NATIVE_ZFOG"},
             {"glow", "Glow", "Brilho (glow)", "The cutscenes' glowing layer.", "A camada brilhante das cenas.", &Tuning::glow, nullptr, 0, 1, 1,
@@ -621,6 +667,8 @@ namespace native_renderer
         {
             if (v == 1.0f)
                 std::snprintf(b, sizeof(b), portuguese ? "1x nativa (512x448)" : "1x native (512x448)");
+            else if (const float limit = renderScaleLimit(); v > limit)
+                std::snprintf(b, sizeof(b), portuguese ? "%gx (GPU: até %gx)" : "%gx (GPU: up to %gx)", v, limit);
             else
                 std::snprintf(b, sizeof(b), "%gx (%dx%d)", v, static_cast<int>(512 * v + 0.5f), static_cast<int>(448 * v + 0.5f));
         }

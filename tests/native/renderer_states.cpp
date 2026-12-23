@@ -196,14 +196,15 @@ int main(int argc, char **argv) {
         return Texture2D{value.texture, static_cast<int>(value.width), static_cast<int>(value.height),
                          1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8};
     };
-    auto frame = [&](uint8_t r, uint8_t g, uint8_t b, bool held = false, uint32_t side = 64, bool readPixels = true) {
+    auto frame = [&](uint8_t r, uint8_t g, uint8_t b, bool held = false, uint32_t side = 64, bool readPixels = true,
+                     float temporal = 0.75f) {
         using V = native_renderer::Vertex;
         V vertices[] = {{-1,-1,0,0,0,1,0,0,b,r,g,63}, {1,-1,0,0,0,1,1,0,b,r,g,63}, {1,1,0,0,0,1,1,1,r,g,b,63},
                         {-1,-1,0,0,0,1,0,0,b,r,g,63}, {1,1,0,0,0,1,1,1,r,g,b,63}, {-1,1,0,0,0,1,0,1,r,g,b,63}};
         native_renderer::beginFrame(); native_renderer::uploadMesh(1, vertices, 6);
         native_renderer::DrawState draw; draw.blend = native_renderer::Blend::Opaque; draw.order = 2;
         native_renderer::draw(1, clip, draw);
-        native_renderer::Bloom bloom; bloom.enabled = true; bloom.temporal = 0.75f;
+        native_renderer::Bloom bloom; bloom.enabled = true; bloom.temporal = temporal;
         bloom.threshold = 0.5f; bloom.zA = 1; bloom.zB = 0;
         bloom.maskColor[0] = r / 255.0f; bloom.maskColor[1] = g / 255.0f; bloom.maskColor[2] = b / 255.0f;
         bloom.color[0] = bloom.color[1] = bloom.color[2] = 0.25f; bloom.color[3] = 0.4f;
@@ -305,6 +306,21 @@ int main(int argc, char **argv) {
     const auto actual = frame(25, 200, 40);
     check(actual == expected, "same next whole frame renders identical RGBA8 after restore");
     check(native_renderer::captureState(actualHistory, error) && actualHistory == expectedHistory, "next-frame temporal state matches uninterrupted execution");
+    if (!oldBloom) {
+        check(native_renderer::restoreState(saved, error), error);
+        frame(25, 200, 40, false, 64, true, 0.0f);
+        native_renderer::detail::HistoryState bypassed;
+        check(native_renderer::captureState(actualHistory, error) &&
+                  native_renderer::detail::decodeHistoryState(actualHistory, bypassed, error) &&
+                  bypassed.gsBloom && bypassed.gsBloomPixels == decoded.gsBloomPixels,
+              "zero temporal alpha preserves the last GS bloom history");
+        frame(25, 200, 40);
+        check(native_renderer::captureState(actualHistory, error) &&
+                  native_renderer::detail::decodeHistoryState(actualHistory, bypassed, error) &&
+                  native_renderer::detail::decodeHistoryState(expectedHistory, decoded, error) &&
+                  bypassed.gsBloomPixels == decoded.gsBloomPixels,
+              "positive temporal alpha resumes the preserved GS bloom history");
+    }
     frame(10, 20, 230, false, 96, false);
     check(native_renderer::resetStateFrame(error), error);
     check(native_renderer::restoreState(saved, error), error);
@@ -481,6 +497,38 @@ int main(int argc, char **argv) {
           "PAL solar feedback carries the earlier visible mask through the guest history pass");
     const auto absentSolar = renderSolar(-1.0f, nullptr);
     check(redAt(absentSolar, 23, 23) == 0, "a frame with no PAL flare packet draws no stale flare");
+
+    constexpr uint32_t shadowWidth = 1152, shadowHeight = 1008, shadowX = 508;
+    const float shadowLeft = -1.0f + 2.0f * shadowX / shadowWidth;
+    const float shadowRight = shadowLeft + 2.0f / shadowWidth;
+    // A single stencil column between the old mask samples at 2.25x.
+    using V = native_renderer::Vertex;
+    const V shadow[] = {
+        {shadowLeft,-1,1,0,0,1,0,0,0,0,0,128}, {shadowRight,-1,1,0,0,1,0,0,0,0,0,128},
+        {shadowLeft,1,1,0,0,1,0,0,0,0,0,128}, {shadowLeft,1,1,0,0,1,0,0,0,0,0,128},
+        {shadowRight,-1,1,0,0,1,0,0,0,0,0,128}, {shadowRight,1,1,0,0,1,0,0,0,0,0,128}
+    };
+    native_renderer::beginFrame();
+    drawScreen(-1, 1, 255, 255, 2);
+    const uint64_t shadowMesh = ++frameNumber;
+    native_renderer::uploadMesh(shadowMesh, shadow, 6);
+    native_renderer::DrawState shadowState;
+    shadowState.order = 7;
+    shadowState.shadowVolume = true;
+    shadowState.shadow = 1.0f;
+    native_renderer::draw(shadowMesh, clip, shadowState);
+    native_renderer::endFrame(shadowWidth, shadowHeight);
+    check(native_renderer::stateBarrier(error), error);
+    std::vector<uint8_t> shadowImage;
+    uint32_t actualWidth = 0, actualHeight = 0;
+    check(native_renderer::latestFrame(shadowImage, actualWidth, actualHeight) &&
+          actualWidth == shadowWidth && actualHeight == shadowHeight &&
+          shadowImage.size() == size_t(shadowWidth) * shadowHeight * 4u, "read back the shadow mask fixture");
+    const auto shadowRed = [&](uint32_t x) { return shadowImage[(shadowHeight / 2u * shadowWidth + x) * 4u]; };
+    check(shadowRed(shadowX - 16u) == 255 && shadowRed(shadowX + 16u) == 255,
+          "soft shadow leaves pixels outside the mask clear");
+    check(shadowRed(shadowX) < 250 && shadowRed(shadowX) > 180,
+          "the reduced mask keeps thin shadow coverage at a fractional render scale");
 
     if (shared) {
         Image savedFrame = LoadImageFromTexture(textureView(retained));

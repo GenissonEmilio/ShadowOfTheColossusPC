@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import sys
 import tempfile
@@ -10,7 +11,7 @@ import zlib
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"tools/desktop"))
 from graphics import Graphics
 from gpu import amd_environment, amd_is_integrated, nvidia_environment, prefer_discrete_gpu, prefer_windows_gpu, switcheroo_environment
-from model import BOOT, PAL_BOOT, Library
+from model import BOOT, PAL_BOOT, PREFERENCES, Library, atomic_json
 from texture_mods import TextureMods
 from texture_pack_import import MissingTextureDumps, pcsx2_id
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"tools/linux"))
@@ -46,6 +47,20 @@ class GraphicsTests(unittest.TestCase):
         self.assertEqual(graphics.display(), (True, 3))
         self.assertEqual(graphics.upscaling(), (4, True))
 
+    def test_scan_mode_is_forwarded_on_desktop_launch(self):
+        with patch.object(self.library, "prepare_game", return_value=self.folder / "game"), \
+             patch("gpu.prefer_discrete_gpu"), patch("gpu.prefer_windows_gpu"), patch("model.subprocess.Popen") as launch, \
+             patch.dict(os.environ, {"SOTC_PROGRESSIVE_SCAN": "1"}):
+            for boot in (BOOT, PAL_BOOT):
+                disc = self.folder / boot
+                disc.touch()
+                self.library.state["disc"] = str(disc)
+                for mode, expected in (("game", None), ("progressive", "1"), ("interlaced", "0"), ("invalid", None)):
+                    with self.subTest(boot=boot, mode=mode):
+                        atomic_json(self.library.directory / PREFERENCES, {"scan_mode": mode, "language": "en"})
+                        self.library.launch()
+                        self.assertEqual(launch.call_args.kwargs["env"].get("SOTC_PROGRESSIVE_SCAN"), expected)
+
     def test_menu_language_round_trips_without_overwriting_video_settings(self):
         self.assertEqual(self.graphics.menu_language(), "0")
         self.graphics.save_display(False, 3)
@@ -70,6 +85,32 @@ class GraphicsTests(unittest.TestCase):
         })
         self.graphics.save_display(True, 1)
         self.assertEqual(self.graphics.quality_profile(), "6")
+
+    def test_individual_quality_override_starts_from_the_selected_preset(self):
+        self.graphics.save_quality_profile("6")
+        self.graphics.save_game_setting("volume", 7)
+        self.graphics.save_game_setting("render_scale", 2.25)
+        self.assertEqual(self.graphics.quality_profile(), "4")
+        current = self.graphics.game_settings()
+        self.assertEqual((current["render_scale"], current["fxaa"], current["texture_filter"],
+                          current["model_detail"], current["water_detail"], current["volume"]),
+                         (2.25, 1, 5, 1, 1, 7))
+        self.graphics.save_quality_profile("0")
+        self.assertEqual(self.graphics.game_settings()["render_scale"], 0.5)
+        self.assertEqual(self.graphics.game_settings()["volume"], 7)
+
+    def test_f1_settings_are_read_without_disturbing_unrelated_fields(self):
+        self.graphics.config.parent.mkdir(parents=True)
+        self.graphics.config.write_text("cap30=1\nvolume=3\nfog_amount=0.65\nvsync=nan\ndbg_frame_log=1\n")
+        current = self.graphics.game_settings()
+        self.assertEqual((current["cap30"], current["volume"], current["fog_amount"], current["vsync"]),
+                         (1, 3, 0.65, 1))
+        self.graphics.save_game_setting("frame_generation", 1)
+        self.assertEqual(self.graphics.settings()["dbg_frame_log"], "1")
+        before = self.graphics.config.read_bytes()
+        with self.assertRaises(ValueError):
+            self.graphics.save_game_setting("volume", 11)
+        self.assertEqual(self.graphics.config.read_bytes(), before)
 
     def test_invalid_shader_preserves_current_selection(self):
         self.library.directory.mkdir()
@@ -497,6 +538,59 @@ class GraphicsTests(unittest.TestCase):
             mods.set_pack(right)
         mods.set_pack(right, pcsx2_dumps=separate)
         self.assertEqual(mods.state()["cache"]["report"]["matched"], 1)
+
+    def test_exported_pcsx2_map_loads_on_a_fresh_profile_without_dumps(self):
+        mods = TextureMods(self.library)
+        pack = self.folder / "Original" / "SCUS-97472"
+        replacements = pack / "replacements" / "Cenário"
+        originals = self.folder / "Original PNGs"
+        for folder in (replacements, originals, mods.exports):
+            folder.mkdir(parents=True)
+        stem = "abcd-1234-00000114"
+        native_id = "0400123456789abc"
+        self.write_texture_png(originals / f"{stem}.png", 64)
+        self.write_texture_png(mods.exports / f"{native_id}.png", 128)
+        self.write_texture_png(replacements / f"{stem}.PNG", 96, color=200, width=4, height=4)
+        dds = bytearray(128 + 8)
+        dds[:4] = b"DDS "
+        struct.pack_into("<7I", dds, 4, 124, 0x81007, 4, 4, 8, 0, 1)
+        struct.pack_into("<II4s", dds, 76, 32, 4, b"DXT1")
+        (replacements / f"{stem}.dds").write_bytes(dds)
+        self.write_texture_png(replacements / "babe-00000214.png", 32)
+        mods.set_pack(pack, pcsx2_dumps=originals)
+
+        other_pack = self.folder / "Other computer" / "SCUS-97472"
+        shutil.copytree(pack, other_pack)
+        destination = other_pack / "texture-map.json"
+        mods.export_map(destination)
+        document = json.loads(destination.read_text(encoding="utf-8"))
+        self.assertEqual(document, {"version": 2, "serial": "SCUS-97472", "alpha": "gs", "textures": {
+            native_id: [f"replacements/Cenário/{stem}.PNG", f"replacements/Cenário/{stem}.dds"],
+        }})
+        with patch("texture_mods.MAX_MAP_BYTES", destination.stat().st_size - 1):
+            with self.assertRaisesRegex(ValueError, "grande demais|too large"):
+                mods.export_map(destination)
+        source_table = Path(mods.environment()["SOTC_TEXTURE_MOD_MAP"])
+        other_library = Library(self.folder / "fresh-profile", self.folder / "program")
+        other_mods = TextureMods(other_library)
+        self.assertFalse(other_mods.exports.exists())
+        self.assertFalse((other_pack / "dumps").exists())
+        other_mods.set_pack(other_pack)
+        environment = other_mods.environment()
+        self.assertEqual(environment["SOTC_TEXTURE_MOD_ALPHA"], "gs")
+        self.assertEqual(environment["SOTC_TEXTURE_MOD_DIR"], str(other_pack.resolve()))
+        self.assertEqual(Path(environment["SOTC_TEXTURE_MOD_MAP"]).read_bytes(), source_table.read_bytes())
+
+        document["alpha"] = "invalid"
+        destination.write_text(json.dumps(document), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "transparência|transparency"):
+            other_mods.set_pack(other_pack)
+        self.assertEqual(other_mods.environment(), environment)
+
+        source_table.write_bytes(source_table.read_bytes() + b"\n")
+        with self.assertRaisesRegex(ValueError, "indisponível|unavailable"):
+            mods.export_map(destination)
+        self.assertEqual(json.loads(destination.read_text(encoding="utf-8")), document)
 
     def test_pcsx2_cache_detects_texture_changes_with_preserved_metadata(self):
         mods = TextureMods(self.library)

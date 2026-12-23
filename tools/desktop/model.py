@@ -12,12 +12,12 @@ import sys
 import tempfile
 from achievement_data import PROGRESS_FILE
 from import_disc import PROFILES, import_disc, validate_disc
-from language import GRAPHICS_APIS, PREFERENCES, preferences, translate as tr
+from language import GRAPHICS_APIS, PREFERENCES, STICK_DEADZONES, preferences, translate as tr, valid_stick_deadzone
 from compile_inputs import file_sha256
 from pipeline import (BOOT, CompilationError, PAL_BOOT, Pipeline, PROCESS_FLAGS, WINDOWS,
                       build_directory, compatible_build_ids, compiler_tool, executable_name, read_completion_stamp)
 
-VERSION = "1.2.34"
+VERSION = "1.2.43"
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 APPLICATION_ID = "io.github.GenissonEmilio.ShadowOfTheColossusPC"
 PORTABLE_MARKER_NAME = "portable.ini"
@@ -345,6 +345,41 @@ class Library:
             atomic_json(self.directory / PREFERENCES, selected_preferences)
         return selected_preferences
 
+    def apply_launcher_settings(self, changes):
+        from graphics import Graphics
+
+        path = self.directory / PREFERENCES
+        values = preferences(self.directory)
+        requested = dict(changes)
+        for key in STICK_DEADZONES.keys() & requested.keys():
+            if not valid_stick_deadzone(requested[key]):
+                raise ValueError(tr("Zona morta inválida."))
+        game_settings = {key: requested.pop(key) for key in ("f1_language", "volume") if key in requested}
+        campaign = requested.pop("campaign_language", None)
+        if campaign is not None:
+            if campaign not in self.campaign_language_options():
+                raise ValueError("Unsupported campaign language for this disc")
+            if self.is_pal:
+                requested["campaign_languages"] = {**values["campaign_languages"],
+                                                   SERIAL_BY_BOOT[self.disc.name]: campaign}
+            else:
+                game_settings["campaign_language"] = campaign
+        if requested:
+            try:
+                original = path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                original = None
+            atomic_json(path, {**values, **requested})
+        try:
+            Graphics(self).save_launcher_settings(**game_settings)
+        except (OSError, ValueError):
+            if requested:
+                if original is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    atomic_text(path, original)
+            raise
+
     def campaign_language(self, selected_preferences=None, options=None):
         if options is None:
             options = self.campaign_language_options()
@@ -391,6 +426,10 @@ class Library:
                 environment.setdefault("PS2X_AUDIO_STREAM_BURST_CREDIT", "1")
         selected_preferences = preferences(self.directory)
         environment["SOTC_BUTTON_PROMPTS"] = selected_preferences["button_prompts"]
+        for key, variable in STICK_DEADZONES.items():
+            value = selected_preferences.get(key)
+            if value is not None:
+                environment[variable] = f"{value / 100:.2f}"
         environment["SOTC_INFINITE_HEALTH"] = "1" if not pal and selected_preferences["infinite_health"] else "0"
         environment["SOTC_INFINITE_GRIP"] = "1" if not pal and selected_preferences["infinite_grip"] else "0"
         environment["PS2X_GS_THREADS"] = "2"
@@ -487,6 +526,11 @@ class Library:
         graphics.save_display(*graphics.display())
         environment = self.game_environment(test)
         selected_preferences = preferences(self.directory)
+        scan_mode = selected_preferences["scan_mode"]
+        if scan_mode != "game":
+            environment["SOTC_PROGRESSIVE_SCAN"] = "1" if scan_mode == "progressive" else "0"
+        else:
+            environment.pop("SOTC_PROGRESSIVE_SCAN", None)
         if environment.get("SOTC_GRAPHICS_API") not in GRAPHICS_APIS:
             environment["SOTC_GRAPHICS_API"] = selected_preferences["graphics_api"]
         if boot.name != PAL_BOOT and environment["SOTC_GRAPHICS_API"] == "vulkan":
@@ -544,7 +588,8 @@ class Library:
             print(f"[launcher] version={VERSION} disc={SERIAL_BY_BOOT[boot.name]} "
                   f"prompts={environment['SOTC_BUTTON_PROMPTS']} f1Language={graphics.menu_language()} "
                   f"campaignLanguage={campaign_language} launcherLanguage={selected_preferences['language']} "
-                  f"campaignChoice={campaign_choice} graphicsApiRequested={environment['SOTC_GRAPHICS_API']}",
+                  f"campaignChoice={campaign_choice} scanMode={scan_mode} "
+                  f"graphicsApiRequested={environment['SOTC_GRAPHICS_API']}",
                   file=output, flush=True)
             if boot.name == PAL_BOOT:
                 print(f"[launcher] pal_renderer={pal_renderer}", file=output, flush=True)

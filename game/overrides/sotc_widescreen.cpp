@@ -7,7 +7,9 @@
 #include "../../PS2Recomp/ps2xRuntime/src/lib/desktop_widescreen.h"
 #endif
 
+#include <algorithm>
 #include <bit>
+#include <climits>
 #include <cmath>
 #include <cstring>
 
@@ -32,6 +34,22 @@ namespace
     // sprite starts right of the 4:3 frame.
     bool spriteFirstVertex = false;
     bool spriteBeyondFrame = false;
+
+    // The grip gauge grows with every colossus. Late in the game it covers
+    // the weapon icon's left edge and the life bar's top, which shows more
+    // on a wide picture. Its bounds from the last frame fit it into the
+    // space left of the icon and above the bar, in GS 12.4 units of the
+    // 4:3 layout.
+    struct GripBounds
+    {
+        int32_t left = INT32_MAX, top = INT32_MAX, right = INT32_MIN, bottom = INT32_MIN;
+        bool empty() const { return right < left; }
+    };
+    GripBounds gripDrawn;
+    GripBounds gripLast;
+    constexpr int32_t kGripRight = 35696;    // 3 pixels left of the weapon icon's frame
+    constexpr int32_t kGripBottom = 35680;   // 3 pixels above the life bar
+    constexpr int32_t kGripHeight = 54 * 16; // a little taller than the weapon icon
 
     template <uint32_t Address>
     PS2Runtime::RecompiledFunction original = nullptr;
@@ -119,6 +137,8 @@ namespace
 
     void releaseFrame(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
+        gripLast = gripDrawn;
+        gripDrawn = {};
         // Static menus can draw again without rebuilding a camera.
         if (projectionReady)
         {
@@ -164,15 +184,82 @@ namespace
         return caller >= 0x001C2DD0u && caller < 0x001C30D0u;
     }
 
+    bool isGripCoordinate(uint32_t caller)
+    {
+        return caller >= 0x013F6B20u && caller < 0x013F8AA0u;
+    }
+
     bool isUiCoordinate(uint32_t caller)
     {
         // Full-frame fades, cinema bars, screen copies, and the title
         // backdrop keep their original screen-wide coordinates.
         return (isSpriteCoordinate(caller) && !(texturedSprite && widescreenBackdropTexture)) || // menu and map sprites
                (caller >= 0x0134B490u && caller < 0x0134B6F8u) || // subtitles
-               (caller >= 0x013F6B20u && caller < 0x013F8AA0u) || // HUD gauges
+               isGripCoordinate(caller) ||
                (caller >= 0x0114FD00u && caller < 0x011500F8u) || // spriteDraw and variants
                (caller >= 0x01155B98u && caller < 0x01155ED8u);   // window sprites
+    }
+
+    // Sprite objects share one default draw routine (0x011143A8), which calls
+    // spriteDrawSprite and returns here. Its own saved return PC, above
+    // spriteDrawSprite's 0x190-byte frame, tells which object is drawn.
+    constexpr uint32_t kObjectSpriteReturn = 0x01114440u;
+    constexpr uint32_t kSpriteReturnOffset = 0x168u;
+    constexpr uint32_t kSpritePositionOffset = 0x70u; // X in pixels from the center, float
+    constexpr uint32_t kObjectReturnOffset = 0x1A8u;
+    constexpr uint32_t kWeaponIconReturn = 0x013FA8ECu;  // spriteselweapon
+    constexpr uint32_t kWeaponSightReturn = 0x01406E80u; // spriteweaponsight
+
+    bool isWeaponSight(const uint8_t *rdram, uint32_t caller, uint32_t stack)
+    {
+        return caller >= 0x010A24C0u && caller < 0x010A4120u &&
+               Ps2FastRead32(rdram, stack + kSpriteReturnOffset) == kObjectSpriteReturn &&
+               Ps2FastRead32(rdram, stack + kObjectReturnOffset) == kWeaponSightReturn;
+    }
+
+    int32_t weaponSightCenter(const uint8_t *rdram, uint32_t stack)
+    {
+        // The sight's position comes from the world through the wide camera
+        // matrix, so it is already right. Only its width needs correcting.
+        constexpr int32_t center = 2048 * 16; // GS 12.4
+        const float x = std::bit_cast<float>(Ps2FastRead32(rdram, stack + kSpritePositionOffset));
+        return std::abs(x) < 2048.0f ? center + static_cast<int32_t>(std::lround(x * 16.0f)) : center;
+    }
+
+    bool isPlayerHudSprite(const uint8_t *rdram, uint32_t caller, uint32_t stack)
+    {
+        // The SCUS player life bar and weapon selector call these shared
+        // sprite routines indirectly. Their saved return PCs distinguish them
+        // from the boss bar, map, and menus that use the same sprite routines.
+        struct SpriteFrame
+        {
+            uint32_t end;
+            uint32_t returnOffset;
+        };
+        constexpr SpriteFrame frames[] = {
+            {0x010A4120u, kSpriteReturnOffset}, // spriteDrawSpriteTexNoSet and spriteDrawSprite
+            {0x010A43C8u, 0x000u}, // register setup helper, no vertices
+            {0x010A45F0u, 0x000u}, // setVertexPos, no GS writes
+            {0x010A4890u, 0x028u}, // spriteDrawSpriteUV
+            {0x010A4B38u, 0x040u}, // spriteDrawSpriteST
+            {0x010A4ED0u, 0x020u}, // spriteDrawSpriteUV2
+            {0x010A5270u, 0x038u}, // spriteDrawSpriteST2
+        };
+        if (!isSpriteCoordinate(caller))
+            return false;
+        for (const SpriteFrame &frame : frames)
+        {
+            if (caller >= frame.end)
+                continue;
+            if (!frame.returnOffset)
+                return false;
+            const uint32_t drawCaller = Ps2FastRead32(rdram, stack + frame.returnOffset);
+            // The equipped weapon's icon beside the grip gauge is a sprite object.
+            if (drawCaller == kObjectSpriteReturn && frame.returnOffset == kSpriteReturnOffset)
+                return Ps2FastRead32(rdram, stack + kObjectReturnOffset) == kWeaponIconReturn;
+            return drawCaller == 0x013F92A4u || drawCaller == kWeaponIconReturn;
+        }
+        return false;
     }
 
     bool isWidescreenBackdrop(const uint8_t *rdram, uint32_t resource)
@@ -211,6 +298,30 @@ namespace
         original<kTexTransRequest>(rdram, ctx, runtime);
     }
 
+    uint64_t placeGrip(uint64_t value)
+    {
+        // XYZ registers keep X in bits 0-15 and Y in bits 16-31.
+        const int32_t x = static_cast<int32_t>(value & 0xFFFFu);
+        const int32_t y = static_cast<int32_t>((value >> 16) & 0xFFFFu);
+        gripDrawn.left = std::min(gripDrawn.left, x);
+        gripDrawn.right = std::max(gripDrawn.right, x);
+        gripDrawn.top = std::min(gripDrawn.top, y);
+        gripDrawn.bottom = std::max(gripDrawn.bottom, y);
+        if (gripLast.empty())
+            return value;
+        // Shrink the gauge toward its lower right corner, and move that
+        // corner clear of the icon and the bar. A small gauge keeps its place.
+        const double height = std::max(1, gripLast.bottom - gripLast.top);
+        const double scale = std::min(1.0, kGripHeight / height);
+        const int32_t right = std::min(gripLast.right, kGripRight);
+        const int32_t bottom = std::min(gripLast.bottom, kGripBottom);
+        const auto px = static_cast<int32_t>(std::lround(right + (x - gripLast.right) * scale));
+        const auto py = static_cast<int32_t>(std::lround(bottom + (y - gripLast.bottom) * scale));
+        return (value & ~uint64_t{0xFFFFFFFFu}) |
+               static_cast<uint64_t>(std::clamp(px, 0, 0xFFFF)) |
+               (static_cast<uint64_t>(std::clamp(py, 0, 0xFFFF)) << 16);
+    }
+
     void gsReg(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t reg = GPR_U32(ctx, 4);
@@ -229,15 +340,20 @@ namespace
             return original<kGsReg>(rdram, ctx, runtime);
 
         const uint64_t value = GPR_U64(ctx, 5);
+        const uint64_t placed = isGripCoordinate(caller) ? placeGrip(value) : value;
         constexpr int32_t center = 2048 * 16; // GS 12.4
         constexpr int32_t right = center + (512 / 2) * 16;
-        // The indicator stays in the lower-right corner. Other UI uses the
-        // center of the original 4:3 layout.
-        const int32_t anchor = loading ? right : center;
+        // Scale around the right edge to keep the player HUD and loading
+        // indicator's original margins and proportions on wider displays.
+        const bool rightAligned = loading || isGripCoordinate(caller) ||
+                                 isPlayerHudSprite(rdram, caller, GPR_U32(ctx, 29));
+        const bool weaponSight = isWeaponSight(rdram, caller, GPR_U32(ctx, 29));
+        const int32_t anchor = rightAligned ? right :
+                               weaponSight ? weaponSightCenter(rdram, GPR_U32(ctx, 29)) : center;
         // Some menus park sprites past the right edge of the 4:3 frame, such
         // as a stray glyph on the memory card screen. Scaling them toward the
         // center would bring them into a wider picture, so they keep their place.
-        if (isSpriteCoordinate(caller) && !loading)
+        if (isSpriteCoordinate(caller) && !rightAligned && !weaponSight)
         {
             if (spriteFirstVertex)
                 spriteBeyondFrame = static_cast<int32_t>(value & 0xFFFFu) >= right;
@@ -245,9 +361,9 @@ namespace
             if (spriteBeyondFrame)
                 return original<kGsReg>(rdram, ctx, runtime);
         }
-        const auto x = static_cast<int32_t>(value & 0xFFFFu) - anchor;
+        const auto x = static_cast<int32_t>(placed & 0xFFFFu) - anchor;
         const float scale = hostmenu::kOriginalAspect / aspect;
-        SET_GPR_U64(ctx, 5, (value & ~uint64_t{0xFFFFu}) | static_cast<uint64_t>(anchor + uiX(x, scale)));
+        SET_GPR_U64(ctx, 5, (placed & ~uint64_t{0xFFFFu}) | static_cast<uint64_t>(anchor + uiX(x, scale)));
         original<kGsReg>(rdram, ctx, runtime);
         SET_GPR_U64(ctx, 5, value);
     }

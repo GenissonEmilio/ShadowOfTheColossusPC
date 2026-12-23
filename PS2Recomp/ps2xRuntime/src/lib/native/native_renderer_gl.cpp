@@ -244,7 +244,7 @@ layout(location = 2) in vec4 aColor;
 layout(location = 3) in vec2 aUV;
 uniform vec4 uClip[4], uDirections[4], uColours[4]; // matrix columns
 uniform vec4 uMisc;  // lit, opacity, uv offset
-uniform vec4 uFogB;  // clip near, unused, vertex fog, base
+uniform vec4 uFogB;  // clip near, fog per pixel, vertex fog, base
 uniform vec4 uFogC;  // scale, lod K, lod scale, max lod
 #ifdef GL_ES
 uniform bool uClampShadowDepth;
@@ -287,11 +287,39 @@ in vec4 vColor;
 in vec4 vScreen;
 uniform sampler2D uTex, uBackground, uReflection, uRefraction;
 uniform vec4 uFogA;      // start, width, steps, fogged
+uniform vec4 uFogB;      // clip near, fog per pixel, vertex fog, base
 uniform vec4 uFogC;      // scale, lod K, lod scale, max lod (-1: hardware footprint)
 uniform vec4 uFogColour; // rgb, textured mode
 uniform vec4 uDebug;
 uniform vec4 uAlphaTest; // FB_ONLY enabled, GS byte reference, depth-only phase
 out vec4 oColor;
+
+float rippleOffset(float band, vec2 ripple)
+{
+    return (sin(2.0 * (12.0 * band + ripple.x) * 75.39822 / ripple.y) + 1.0)
+         * (6.4 * band / ripple.y + 0.2) / 256.0;
+}
+
+vec3 sampleMirror(vec2 uv, vec2 ripple)
+{
+    if (ripple.y <= 0.0)
+        return textureLod(uReflection, uv, 0.0).rgb;
+
+    // The GS shifts eight-row strips in its 256-row copy, then samples
+    // that copy linearly. Interpolate the shifted colors across a strip seam.
+    float row = clamp((1.0 - uv.y) * 256.0 - 0.5, 0.0, 255.0);
+    float upperRow = floor(row);
+    float band = floor(upperRow / 8.0);
+    float nextBand = floor(min(upperRow + 1.0, 255.0) / 8.0);
+    float x = uv.x + rippleOffset(band, ripple);
+    if (band == nextBand)
+        return textureLod(uReflection, vec2(x, uv.y), 0.0).rgb;
+    vec3 upper = textureLod(uReflection, vec2(x, 1.0 - (upperRow + 0.5) / 256.0), 0.0).rgb;
+    vec3 lower = textureLod(uReflection, vec2(uv.x + rippleOffset(nextBand, ripple),
+                                            1.0 - (upperRow + 1.5) / 256.0), 0.0).rgb;
+    return mix(upper, lower, row - upperRow);
+}
+
 void main()
 {
     float textured = uFogColour.w;
@@ -320,14 +348,8 @@ void main()
     if (textured > 1.5)
     {
         // TEX0 TCC 0: the mirror's alpha is not read; the vertex alpha (microcode 1) x VU 0x3f3 w.
-        // reflectionBegin's ripple: band i of 32 (from the top) shifted by (sin(2 (12 i + t) 24 pi / H) + 1) (6.4 i / H + 0.2) texels.
-        vec2 uv = screen;
-        if (uFogC.z > 0.0)
-        {
-            float band = floor(clamp(1.0 - uv.y, 0.0, 0.999) * 32.0);
-            uv.x += (sin(2.0 * (12.0 * band + uFogC.y) * 75.39822 / uFogC.z) + 1.0) * (6.4 * band / uFogC.z + 0.2) / 256.0;
-        }
-        oColor = vec4(clamp(texture(uReflection, uv).rgb * uDebug.rgb * vColor.rgb, 0.0, 1.0), clamp(vColor.a * -uDebug.w, 0.0, 1.0));
+        vec3 mirror = sampleMirror(screen, uFogC.yz);
+        oColor = vec4(clamp(mirror * uDebug.rgb * vColor.rgb, 0.0, 1.0), clamp(vColor.a * -uDebug.w, 0.0, 1.0));
         return;
     }
     float lod = uFogC.w > 0.0 ? clamp(log2(max(depth, 1e-3)) * uFogC.z + uFogC.y, 0.0, uFogC.w) : 0.0;
@@ -356,7 +378,13 @@ void main()
         return;
     }
     vec3 rgb = clamp(t.rgb * vColor.rgb, 0.0, 1.0);
-    rgb = mix(uFogColour.rgb, rgb, vUV.w / vUV.z);
+    // The GS spreads the clamped vertex fog linearly across the screen. Large
+    // walls and ceilings that cross the fog's range then show creases
+    // along their triangle edges; per pixel the same curve stays smooth.
+    float fog = vUV.w / vUV.z;
+    if (uFogB.z > 0.5 && uFogB.y > 0.5)
+        fog = clamp(uFogB.w + uFogC.x / max(vUV.z, 1e-3), 0.0, 255.0) / 255.0;
+    rgb = mix(uFogColour.rgb, rgb, fog);
     if (uFogA.w > 0.5)
     {
         float f = clamp((depth - uFogA.x) / uFogA.y, 0.0, 1.0);
@@ -507,7 +535,7 @@ void main()
         oColor = vec4(texture(uSrc, vec2(uv.x, 1.0 - uv.y)).rgb * uB.rgb * uB.a, 1.0);
     }
 #ifndef GL_ES
-    else if (uMode == 19) // Average bilinear samples across each DoF pixel's footprint.
+    else if (uMode == 19) // Average bilinear samples across each reduced pixel's footprint.
     {
         int taps = int(uA.z);
         vec2 stepUV = uA.xy / float(taps);
@@ -1564,6 +1592,21 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
 #if !defined(PS2X_NATIVE_VITA)
             maxAnisotropy = queryMaxAnisotropy();
+            {
+                // The render targets are textures with framebuffers.
+                GLint texture = 0, renderbuffer = 0, viewport[2] = {};
+                glGetIntegerv(GL_MAX_TEXTURE_SIZE, &texture);
+                glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &renderbuffer);
+                glGetIntegerv(GL_MAX_VIEWPORT_DIMS, viewport);
+                GLint limit = texture;
+                for (const GLint other : {renderbuffer, viewport[0], viewport[1]})
+                    if (other > 0)
+                        limit = limit > 0 ? std::min(limit, other) : other;
+                if (limit > 0)
+                    native_renderer::detail::setRenderTargetLimit(static_cast<uint32_t>(limit));
+                std::cerr << "[native:gl] render targets up to " << limit << " pixels (render scale up to "
+                          << native_renderer::renderScaleLimit() << "x)" << std::endl;
+            }
 #if defined(__ANDROID__)
             ps2x::android::setMaxAnisotropy(maxAnisotropy);
 #endif
@@ -1895,8 +1938,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 return false;
             gsBloomHistory = false;
 #else
-            makeTarget(color, w, h, true);
-            makeTarget(background, w, h, true);
+            // A size the GPU cannot hold (its memory) lowers the render
+            // scale from the next frame on.
+            if (!makeTarget(color, w, h, true) || !makeTarget(background, w, h, true))
+                native_renderer::detail::noteRenderTargetFailure(w, h);
             makeTarget(snapshot, w, h, false);
             makeTarget(shadowMask, w, h, false);
             if (!makeTarget(previous, w, h, false))
@@ -3493,7 +3538,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     }
                 }
                 const float misc[4] = {d.state.fresnel ? -1.0f : (d.state.lit ? 1.0f : 0.0f), d.state.opacity, d.state.uvOffset[0], d.state.uvOffset[1]};
-                const bool vertexFog = fog.vertexFog && !d.state.screen && (!d.state.background || d.state.backgroundVertexFog || bgFog);
+                const bool suppressMaterialFog = !d.state.background && d.state.order == 18u && d.state.backgroundVertexFog;
+                const bool vertexFog = fog.vertexFog && !d.state.screen && !suppressMaterialFog &&
+                    (!d.state.background || d.state.backgroundVertexFog || bgFog);
 #if defined(PS2X_NATIVE_VITA)
                 // No depth texture for the zFog pass: the world before its layer
                 // blends to the background by its own depth here, slice for slice.
@@ -3502,7 +3549,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 const bool zFogged = false;
 #endif
                 const float fogA[4] = {fog.start, fog.width, static_cast<float>(fog.steps), (!backgroundOnly && fogOn && (d.state.fogged || zFogged)) ? 1.0f : 0.0f};
-                const float fogB[4] = {d.nearClip, 0.0f, vertexFog ? 1.0f : 0.0f, fog.base};
+                const float fogB[4] = {d.nearClip, native_renderer::tuning().smoothFog ? 1.0f : 0.0f, vertexFog ? 1.0f : 0.0f, fog.base};
                 // The mirror's ripple (t, H) where a reflection reads no mip level.
                 const float fogC[4] = {fog.scale, d.state.reflectionSample ? d.state.mirrorRipple[0] : d.state.lodK,
                                        d.state.reflectionSample ? d.state.mirrorRipple[1] : d.state.lodScale, d.state.reflectionSample ? 0.0f : maxLod};
@@ -3837,7 +3884,22 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             discardDepthStencil(backdropTarget);
 #endif
             if (fogOn)
-                copy(backdropTarget, backgroundSmall); // bgEnd: reduced to 256 x 256
+            {
+                // bgEnd keeps a 256 x 256 copy. A single bilinear sample can
+                // miss thin scenery when the rendered footprint exceeds two pixels.
+#if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
+                const uint32_t w = backgroundSmall.width, h = backgroundSmall.height;
+                if (backdropTarget.width > 2u * w || backdropTarget.height > 2u * h)
+                {
+                    const bool wideFootprint = backdropTarget.width > 4u * w || backdropTarget.height > 4u * h;
+                    const float offsets[4] = {1.0f / w, 1.0f / h, wideFootprint ? 4.0f : 2.0f, 0.0f};
+                    bindTexture(0, backdropTarget.texture);
+                    quad(backgroundSmall, 19, QuadBlend::None, offsets);
+                }
+                else
+#endif
+                    copy(backdropTarget, backgroundSmall);
+            }
         }
 #if defined(PS2X_NATIVE_VITA)
         const bool bloomOn = false; // the Mac's reads depth; the Vita's is vitaBloom
@@ -3873,15 +3935,20 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 quad(gsBloom[1], 0, QuadBlend::None);
                 bindTexture(0, gsBloom[1].texture);
                 quad(gsBloom[2], 0, QuadBlend::None);
-                const float alpha[4] = {gsBloomHistory ? bloom.temporal : 0.0f, 0, 0, 0};
                 bindTexture(0, gsBloom[2].texture);
-                bindTexture(1, gsBloomHistory ? gsBloom[4].texture : gsBloom[2].texture);
-                quad(gsBloom[3], 17, QuadBlend::None, alpha);
-                const auto r64 = native_renderer::detail::gsBloomBlurParameters(64.0f, bloom.temporal);
-                const auto r128 = native_renderer::detail::gsBloomBlurParameters(128.0f, bloom.temporal);
-                bindTexture(0, gsBloom[3].texture);
-                quad(gsBloom[4], 16, QuadBlend::None, r64.data());
-                gsBloomHistory = true;
+                const bool temporal = bloom.temporal > 0.0f;
+                if (temporal)
+                {
+                    const float alpha[4] = {gsBloomHistory ? bloom.temporal : 0.0f, 0, 0, 0};
+                    bindTexture(1, gsBloomHistory ? gsBloom[4].texture : gsBloom[2].texture);
+                    quad(gsBloom[3], 17, QuadBlend::None, alpha);
+                    const auto r64 = native_renderer::detail::gsBloomBlurParameters(64.0f, bloom.temporal);
+                    bindTexture(0, gsBloom[3].texture);
+                    quad(gsBloom[4], 16, QuadBlend::None, r64.data());
+                    gsBloomHistory = true;
+                }
+                // The newly reduced GS mask has alpha 0x80 before its temporal blend.
+                const auto r128 = native_renderer::detail::gsBloomBlurParameters(128.0f, temporal ? bloom.temporal : 1.0f);
                 quad(gsBloom[5], 16, QuadBlend::None, r128.data());
                 bindTexture(0, gsBloom[5].texture);
                 quad(gsBloom[6], 0, QuadBlend::None);
@@ -4012,9 +4079,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 // Keep the GS's 256 -> 128 -> 256 footprint at every render scale.
                 if (shadowTarget.width >= 2u * filtered->width && shadowTarget.height >= 2u * filtered->height)
                 {
-                    const float taps = std::min(shadowTarget.width / filtered->width,
-                                                shadowTarget.height / filtered->height) >= 4u ? 4.0f : 2.0f;
-                    const float offsets[4] = {1.0f / filtered->width, 1.0f / filtered->height, taps, 0.0f};
+                    // Two bilinear samples can skip coverage once either axis spans more than four source pixels.
+                    const bool wideFootprint = shadowTarget.width > 4u * filtered->width ||
+                                               shadowTarget.height > 4u * filtered->height;
+                    const float offsets[4] = {1.0f / filtered->width, 1.0f / filtered->height, wideFootprint ? 4.0f : 2.0f, 0.0f};
                     bindTexture(0, shadowTarget.texture);
                     quad(glowSmall[0], 19, QuadBlend::None, offsets);
                 }

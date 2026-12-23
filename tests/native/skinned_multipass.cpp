@@ -56,7 +56,7 @@ namespace {
         append(out,(command<<24)|(3u<<16)|field);append(out,payload);
         while(out.size()%4)out.push_back(0);
     }
-    uint32_t packet(bool skin,bool separateUv) {
+    uint32_t packet(bool skin,bool separateUv,bool signedWeight=false) {
         std::vector<uint8_t> bytes;
         append(bytes,0x01000606u); // STCYCL; parser consumes the following UNPACKs.
         unpack(bytes,0x68,1,positions);
@@ -77,6 +77,11 @@ namespace {
             for(unsigned i=0;i<3;++i) {
                 std::memcpy(packed[i].data(),weights[i],12);
                 packed[i][3]=i==1 ? 2u:1u;
+            }
+            if (signedWeight) {
+                const float negativeRootInfluence[3] = {-0.125f, 1.75f, 1.375f};
+                std::memcpy(packed[1].data(), negativeRootInfluence, sizeof(negativeRootInfluence));
+                packed[1][3] = 3;
             }
             unpack(bytes,0x6c,5,packed);
         }
@@ -164,6 +169,73 @@ namespace {
             }
         }
     }
+    void verifySignedSkinWeight(bool fast, bool gpu)
+    {
+        setup(true, false, fast, gpu);
+        put(packets, packet(true, true, true));
+        auto secondBone = bone;
+        secondBone[12] = 30.0f;
+        put(ret + 12 + 64, secondBone);
+
+        R5900Context ctx{};
+        SET_GPR_U32(&ctx, 4, instance);
+        SET_GPR_U32(&ctx, 5, matrix);
+        SET_GPR_U32(&ctx, 31, 0x1234);
+        sotc_native::modelDispHook(ram.data(), &ctx, nullptr);
+        check(draws.size() == 1, "signed skin influence keeps the mesh drawable");
+        if (draws.size() != 1)
+            return;
+        const auto mesh = meshes.find(draws.front().mesh);
+        check(mesh != meshes.end(), "signed skin influence keeps the mesh upload");
+        if (mesh == meshes.end())
+            return;
+
+        if (gpu) {
+            const auto &skin = mesh->second.skin;
+            check(skin.size() == 3, "signed skin influence keeps all GPU vertices");
+            if (skin.size() == 3)
+                check(near(skin[1].bone[0], 0.0f) && near(skin[1].weight[0], -0.125f),
+                      "GPU bind pose preserves the negative influence on matrix zero");
+        } else {
+            const auto &vertices = mesh->second.vertices;
+            check(vertices.size() == 3, "signed skin influence keeps all CPU vertices");
+            if (vertices.size() == 3)
+                check(near(vertices[1].x, 36.5f) && near(vertices[1].y, 26.0f) && near(vertices[1].z, 42.0f),
+                      "CPU pose applies the signed weight without adding a full matrix contribution");
+        }
+    }
+    void verifyTitleFog()
+    {
+        setup(false, false, true, false);
+        using namespace sotc_native;
+        const auto previousGsReg = std::exchange(g_gsReg, originalModel);
+        auto &tuning = native_renderer::tuning();
+        constexpr float defaultAmount = native_renderer::Tuning{}.vertexFogAmount;
+        const float previousAmount = std::exchange(tuning.vertexFogAmount, defaultAmount);
+        const auto writeGsReg = [&](uint32_t caller, uint32_t reg, uint64_t value) {
+            R5900Context ctx{};
+            SET_GPR_U32(&ctx, 31, caller);
+            SET_GPR_U32(&ctx, 4, reg);
+            SET_GPR_U64(&ctx, 5, value);
+            gsRegHook(ram.data(), &ctx, nullptr);
+        };
+
+        writeGsReg(0x010A4290u, 0x47u, 0x31001u);
+        writeGsReg(0x01403470u, 0x47u, 0x31000u);
+        check(near(consumeUsaVertexFogAmount(), defaultAmount), "ordinary GS writes keep the gameplay fog strength");
+
+        writeGsReg(0x01403470u, 0x47u, 0x31001u);
+        const float expectedTitleAmount = std::getenv("SOTC_FOG_AMOUNT") ? defaultAmount : 1.0f;
+        check(near(consumeUsaVertexFogAmount(), expectedTitleAmount), "the title backdrop uses full guest fog by default");
+        check(near(consumeUsaVertexFogAmount(), defaultAmount), "the title backdrop marker lasts one frame");
+
+        tuning.vertexFogAmount = 0.25f;
+        writeGsReg(0x01403470u, 0x47u, 0x31001u);
+        check(near(consumeUsaVertexFogAmount(), 0.25f), "a custom fog strength still applies at the title");
+        tuning.vertexFogAmount = previousAmount;
+        g_gsReg = previousGsReg;
+    }
+
     void verifyPortalBackdrop()
     {
         setup(false, false, true, false);
@@ -196,7 +268,7 @@ namespace {
         constexpr uint32_t call = 0x7000u;
         put(packets + 0x1Cu, call);
         put(call + 0x18u, 0x14000000u | program);
-        put(surface + 0x18u, 1u << 5);
+        put(surface + 0x18u, skin ? 1u << 5 : 0x010000B7u);
         put(surface + 0x60u, 0x44u);
         put(surface + 0x70u, 0x44u);
         put(surface + 0xf0u, 192.0f);
@@ -204,6 +276,28 @@ namespace {
         put(surface + 0xf8u, 64.0f);
         put(textureHeaders + 0x200u + 0x100u, 0x80402010u);
         put(0x0118BA60u, 0.3f);
+        if (program == 0x20u || !skin)
+        {
+            auto tiltedBone = bone;
+            tiltedBone[8] = 0.5f;
+            tiltedBone[9] = -0.25f;
+            if (skin)
+                put(ret + 12, tiltedBone);
+            else
+            {
+                // The sword's five-qword RET unpacks the rigid matrix at
+                // relative offset zero before invoking MSCAL 6.
+                put(0x01186290u, 2u);
+                put(ret, 0x60000005u);
+                put(ret + 8u, 0x01000101u);
+                put(ret + 12u, 0x6C048000u);
+                put(ret + 16u, tiltedBone);
+                put(ret + 0x50u, 0u);
+                put(ret + 0x54u, 0x14000006u);
+                put(ret + 0x58u, 0u);
+                put(ret + 0x5Cu, 0u);
+            }
+        }
         R5900Context ctx{};
         SET_GPR_U32(&ctx, 4, instance);
         SET_GPR_U32(&ctx, 5, matrix);
@@ -220,7 +314,8 @@ namespace {
         const auto v = shade();
         const auto &p = meshes.at(base.mesh).vertices.at(0);
         check(near(v.x, p.x) && near(v.y, p.y) && near(v.z, p.z) &&
-              base.transform == light.transform, "base and specular use the same depth");
+              base.transform == light.transform && base.state.order == light.state.order,
+              "base and specular use the same depth and display layer");
         check(v.r == 192 && v.g == 128 && v.b == 64 && v.a == 38,
               "specular RGBA uses material RGB and truncates scaled vertex alpha");
         if (program == 0x26)
@@ -229,6 +324,8 @@ namespace {
             check(near(v.u, (1.0f + viewZ) * 0.5f) && near(v.v, (1.0f + 4.0f * viewZ) * 0.5f),
                   "MSCAL 0x26 maps the camera vector and posed normal to UV");
         }
+        else if (program == 0x20u || !skin)
+            check(near(v.u, 0.75f) && near(v.v, 0.375f), "highlight UVs use the camera-space normal XY");
         else
             check(near(v.u, 0.5f) && near(v.v, 0.5f), "MSCAL 0x28 maps the posed normal XY to UV");
 
@@ -236,12 +333,12 @@ namespace {
         {
             put(ret + 12 + 12 * 4, 20.0f);
             sotc_native::refreshSkinnedDrawsAtKick();
-            check(near(shade().x, 22.0f) && near(meshes.at(base.mesh).vertices.at(0).x, 22.0f),
+            check(near(shade().x, v.x + 10.0f) && near(meshes.at(base.mesh).vertices.at(0).x, v.x + 10.0f),
                   "base and highlight both follow the final VIF pose");
             if (program == 0x26)
                 check(shade().u < v.u, "generated UV follows late changes to the bone palette");
         }
-        put(call + 0x18u, 0x14000020u);
+        put(call + 0x18u, 0x14000010u);
         draws.clear();
         sotc_native::modelDispHook(ram.data(), &ctx, nullptr);
         check(draws.size() == 1, "unrelated MSCAL does not get a specular pass");
@@ -452,6 +549,24 @@ namespace {
               "foreground geometry keeps the usual near plane");
     }
 
+    void verifyLayer18VertexFog() {
+        setup(false, false, false, false);
+        put(surface + 0x18u, 1u << 15u);
+        R5900Context ctx{};
+        SET_GPR_U32(&ctx, 4, instance);
+        SET_GPR_U32(&ctx, 5, matrix);
+        const auto verify = [&](uint32_t gifTag, bool suppressFog, const char *message) {
+            draws.clear();
+            put(surface + 0xD4u, gifTag);
+            sotc_native::modelDispHook(ram.data(), &ctx, nullptr);
+            check(draws.size() == 1 && draws[0].state.order == 18u && !draws[0].state.background &&
+                  draws[0].state.backgroundVertexFog == suppressFog, message);
+        };
+        verify(0x302EC000u, true, "layer-18 boss cloud material leaves vertex fog disabled");
+        verify(0x303EC000u, false, "layer-18 material with FGE keeps vertex fog");
+        verify(0x302E8000u, false, "layer-18 material without PRE keeps default vertex fog");
+    }
+
     void verifySceneryTrace() {
         using namespace sotc_native;
         setup(false, false, false, false);
@@ -625,7 +740,12 @@ int main(){
     verifyCase("GPU dual opacity",true,true,true,true,0.5f);
     verifyCase("CPU dual opacity",true,true,true,false,0.75f);
     verifyCase("single opacity",true,false,true,true,0.25f);
+    verifySignedSkinWeight(true, true);
+    verifySignedSkinWeight(true, false);
+    verifySignedSkinWeight(false, false);
+    verifyTitleFog();
     verifyPortalBackdrop();
+    verifySpecular(true, true, 0x20);
     verifySpecular(true, true, 0x26);
     verifySpecular(true, false, 0x26);
     verifySpecular(true, true, 0x28);
@@ -649,6 +769,7 @@ int main(){
     verifyModelDetail(2, 3, {{0, false, true}, {3}}, 0u, 3, "maximum detail keeps coverage of the world pass as well");
     verifyAlphaMetadata();
     verifyBackdropNearClip();
+    verifyLayer18VertexFog();
     verifySceneryTrace();
     verifyClothMaterial();
     std::printf("%s: %u checks; %u failures (synthetic skinned, rigid and cloth materials, no GPU)\n",failures?"FAIL":"PASS",checks,failures);

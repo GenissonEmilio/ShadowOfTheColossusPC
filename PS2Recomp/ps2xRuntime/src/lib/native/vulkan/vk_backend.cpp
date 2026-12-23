@@ -122,6 +122,16 @@ namespace native_renderer::detail
         }
 #endif
 
+        bool smoothFog()
+        {
+#if defined(PS2X_HAVE_VULKAN)
+            return vulkanTuning().smoothFog;
+#else
+            const char *value = std::getenv("SOTC_SMOOTH_FOG");
+            return !value || std::atoi(value) != 0;
+#endif
+        }
+
         bool showBackdrop()
         {
 #if defined(PS2X_HAVE_VULKAN)
@@ -294,6 +304,43 @@ namespace native_renderer::detail
                 return end >= start ? end - start : 0;
             }
 #endif
+            struct HostStage
+            {
+                uint64_t us = 0;
+#if defined(_WIN32)
+                uint64_t cycles = 0;
+#endif
+            } geometryFence, retireCleanup, submitEndCommandBuffer, submitResetFences, submitQueueMutex;
+
+            template <typename Operation>
+            decltype(auto) measureHostStage(HostStage &stage, Operation operation) const
+            {
+                struct Sample
+                {
+#if defined(_WIN32)
+                    const AlphaProfile &profile;
+#endif
+                    HostStage &stage;
+#if defined(_WIN32)
+                    const uint64_t cycles = profile.threadCycles();
+#endif
+                    const uint64_t start = ps2_stats::nowUs();
+
+                    ~Sample()
+                    {
+                        stage.us = ps2_stats::nowUs() - start;
+#if defined(_WIN32)
+                        stage.cycles = profile.elapsedCycles(cycles);
+#endif
+                    }
+                } sample{
+#if defined(_WIN32)
+                    *this,
+#endif
+                    stage};
+                return operation();
+            }
+
             struct DrawPrep
             {
                 unsigned long long samples = 0, draws = 0, groupCalls = 0, cachedGroupCalls = 0, triangles = 0;
@@ -305,11 +352,20 @@ namespace native_renderer::detail
                 unsigned long long count = 0, bytes = 0;
                 unsigned long long imageUs = 0, stagingUs = 0, copyUs = 0, alphaUs = 0;
             } textureUploads;
+            struct Retirement
+            {
+                unsigned long long historyUs = 0, submittedUploadsUs = 0, frameMeshesUs = 0;
+                unsigned long long replacedMeshesUs = 0, deferTexturesUs = 0, replacedTexturesUs = 0;
+                unsigned long long submittedUploads = 0, frameMeshes = 0, replacedMeshes = 0;
+                unsigned long long deferredTextures = 0, replacedTextures = 0;
+                bool historyCommitted = false;
+            } retirement;
 
             std::vector<AlphaProbe> probes;
             std::array<AlphaCounters, 2> counters{};
             uint64_t time = 0, vblank = 0, submission = 0;
-            uint64_t fenceUs = 0, prepareUs = 0, prepareDrawsUs = 0, recordUs = 0, submitUs = 0;
+            bool geometryFenceWaited = false;
+            uint64_t prepareUs = 0, prepareDrawsUs = 0, recordUs = 0, submitUs = 0;
             uint64_t retireUs = 0, evictUs = 0, stagingFlushUs = 0, recordSetupUs = 0;
             unsigned long long evictedMeshes = 0, evictedTextures = 0, pendingTextureBytes = 0, releaseTexturesUs = 0;
             uint64_t submitEndResetUs = 0, submitQueueWaitUs = 0, submitDriverUs = 0;
@@ -324,10 +380,13 @@ namespace native_renderer::detail
                 probes.clear();
                 counters = {};
                 drawPrep = {};
+                retirement = {};
                 time = ps2_stats::nowUs();
                 vblank = ps2_stats::vblanks.load(std::memory_order_relaxed);
                 submission = ps2_stats::vif1Chains.load(std::memory_order_relaxed);
-                fenceUs = prepareUs = prepareDrawsUs = recordUs = submitUs = alphaDrawsSaved = 0;
+                geometryFenceWaited = false;
+                geometryFence = retireCleanup = submitEndCommandBuffer = submitResetFences = submitQueueMutex = {};
+                prepareUs = prepareDrawsUs = recordUs = submitUs = alphaDrawsSaved = 0;
                 retireUs = evictUs = stagingFlushUs = recordSetupUs = 0;
                 evictedMeshes = evictedTextures = pendingTextureBytes = releaseTexturesUs = 0;
                 submitEndResetUs = submitQueueWaitUs = submitDriverUs = 0;
@@ -400,10 +459,22 @@ namespace native_renderer::detail
 #if defined(_WIN32)
                     " render_tid=%llu record_cycles=%llu submit_cycles=%llu"
 #endif
+                    " geometry_fence_waited=%u retire_cleanup_us=%llu submit_end_command_buffer_us=%llu"
+                    " submit_reset_fences_us=%llu submit_queue_mutex_us=%llu"
+#if defined(_WIN32)
+                    " fence_cycles=%llu retire_cleanup_cycles=%llu submit_end_command_buffer_cycles=%llu"
+                    " submit_reset_fences_cycles=%llu submit_queue_mutex_cycles=%llu"
+#endif
+                    " retire_history_us=%llu retire_history_committed=%u"
+                    " retire_submitted_uploads_us=%llu retire_submitted_uploads=%llu"
+                    " retire_frame_meshes_us=%llu retire_frame_meshes=%llu"
+                    " retire_replaced_meshes_us=%llu retire_replaced_meshes=%llu"
+                    " retire_defer_textures_us=%llu retire_deferred_textures=%llu"
+                    " retire_replaced_textures_us=%llu retire_replaced_textures=%llu"
                     "\n",
                     static_cast<unsigned long long>(frame), static_cast<unsigned long long>(vblank),
                     static_cast<unsigned long long>(submission), static_cast<unsigned long long>(time), unsigned(submitted),
-                    static_cast<unsigned long long>(fenceUs), static_cast<unsigned long long>(prepareUs),
+                    static_cast<unsigned long long>(geometryFence.us), static_cast<unsigned long long>(prepareUs),
                     static_cast<unsigned long long>(prepareDrawsUs), static_cast<unsigned long long>(recordUs),
                     static_cast<unsigned long long>(submitUs), static_cast<unsigned long long>(ps2_stats::nowUs() - start),
                     static_cast<unsigned long long>(alphaDrawsSaved),
@@ -429,6 +500,18 @@ namespace native_renderer::detail
                     , static_cast<unsigned long long>(threadId), static_cast<unsigned long long>(recordCycles),
                     static_cast<unsigned long long>(submitCycles)
 #endif
+                    , unsigned(geometryFenceWaited), static_cast<unsigned long long>(retireCleanup.us),
+                    static_cast<unsigned long long>(submitEndCommandBuffer.us),
+                    static_cast<unsigned long long>(submitResetFences.us), static_cast<unsigned long long>(submitQueueMutex.us)
+#if defined(_WIN32)
+                    , static_cast<unsigned long long>(geometryFence.cycles), static_cast<unsigned long long>(retireCleanup.cycles),
+                    static_cast<unsigned long long>(submitEndCommandBuffer.cycles),
+                    static_cast<unsigned long long>(submitResetFences.cycles), static_cast<unsigned long long>(submitQueueMutex.cycles)
+#endif
+                    , retirement.historyUs, unsigned(retirement.historyCommitted),
+                    retirement.submittedUploadsUs, retirement.submittedUploads, retirement.frameMeshesUs, retirement.frameMeshes,
+                    retirement.replacedMeshesUs, retirement.replacedMeshes, retirement.deferTexturesUs, retirement.deferredTextures,
+                    retirement.replacedTexturesUs, retirement.replacedTextures
                 );
                 // Texture uploads are prepared before endFrame calls begin().
                 textureUploads = {};
@@ -564,7 +647,7 @@ namespace native_renderer::detail
             bool queueTexture(std::shared_ptr<Texture> texture, VkExtent2D extent, const uint8_t *pixels, uint32_t levels);
             void recordUploads();
             bool submitCommands();
-            bool retireGeometry(uint64_t *fenceUs = nullptr);
+            bool retireGeometry(AlphaProfile *profile = nullptr);
             void initializeGeometryTimestamps();
             void reportGeometryTimestamps();
             bool makeMesh(Mesh &mesh, HostArena &arena, const void *vertices, uint32_t count,
@@ -773,6 +856,14 @@ namespace native_renderer::detail
         {
             if (!m_context.initialize(options, error))
                 return false;
+#if defined(PS2X_HAVE_VULKAN)
+            {
+                const auto &limits = m_context.properties.limits;
+                native_renderer::detail::setRenderTargetLimit(std::min({limits.maxImageDimension2D, limits.maxFramebufferWidth,
+                                                                        limits.maxFramebufferHeight, limits.maxViewportDimensions[0],
+                                                                        limits.maxViewportDimensions[1]}));
+            }
+#endif
 
             const VkFormatFeatureFlags colorFeatures = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
                 VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
@@ -1501,9 +1592,10 @@ namespace native_renderer::detail
                     m_bloomQuality.spread = options.bloomSpread;
                 }
 #endif
+                const bool writesHistory = legacy || m_bloom.temporal > 0.0f;
                 const auto historyExtent = BloomPass::historyExtent(extent, m_bloomQuality);
                 if (!check(m_bloomPass.prepare(extent, m_bloomQuality), "allocate bloom passes") ||
-                    !check(m_history.prepareBloom(extent, historyExtent, m_bloomQuality.gs), "prepare bloom history"))
+                    !check(m_history.prepareBloom(extent, historyExtent, m_bloomQuality.gs, writesHistory), "prepare bloom history"))
                     return false;
             }
 
@@ -2101,7 +2193,10 @@ namespace native_renderer::detail
             }
             uniforms.state[0] = textureMode;
             uniforms.state[1] = state.fresnel ? kLightFresnel : (state.lit ? kLightDiffuse : kLightNone);
-            uniforms.state[2] = m_fog.vertexFog && !state.screen && (!state.background || state.backgroundVertexFog) ? 1u : 0u;
+            const bool suppressMaterialFog = !state.background && state.order == 18u && state.backgroundVertexFog;
+            // 2: the fog worked out for each pixel (Smooth fog).
+            uniforms.state[2] = m_fog.vertexFog && !state.screen && !suppressMaterialFog &&
+                (!state.background || state.backgroundVertexFog) ? (smoothFog() ? 2u : 1u) : 0u;
             uniforms.state[3] = alphaMode;
             uniforms.alphaReference = state.alphaReference;
             uniforms.paletteOffset = paletteOffset;
@@ -2563,7 +2658,19 @@ namespace native_renderer::detail
             if (!fogActive())
                 return true;
             const auto &small = *m_backgroundSmall;
-            return check(m_effects.draw(m_cmd, small.framebuffer, small.extent, m_backdrop->color.view, {}), "reduce backdrop");
+            FullscreenParams params;
+#if !defined(__ANDROID__)
+            // Match the desktop OpenGL footprint for the fixed-size bgEnd copy.
+            const auto [w, h] = small.extent;
+            const auto source = m_backdrop->extent;
+            if (source.width > 2u * w || source.height > 2u * h)
+            {
+                params.mode = FullscreenMode::Downsample;
+                params.values = {1.0f / w, 1.0f / h, 0.0f, 0.0f};
+                params.count = source.width > 4u * w || source.height > 4u * h ? 4u : 2u;
+            }
+#endif
+            return check(m_effects.draw(m_cmd, small.framebuffer, small.extent, m_backdrop->color.view, params), "reduce backdrop");
         }
 
         bool VulkanBackend::recordSoftShadows()
@@ -2608,8 +2715,9 @@ namespace native_renderer::detail
                 {
                     params.mode = FullscreenMode::Downsample;
                     params.values = {1.0f / reduced.extent.width, 1.0f / reduced.extent.height, 0.0f, 0.0f};
-                    params.count = std::min(extent.width / reduced.extent.width,
-                                            extent.height / reduced.extent.height) >= 4u ? 4u : 2u;
+                    // Keep coverage when either axis exceeds two bilinear samples.
+                    params.count = extent.width > 4u * reduced.extent.width ||
+                                   extent.height > 4u * reduced.extent.height ? 4u : 2u;
                 }
                 if (!check(m_effects.draw(m_cmd, reduced.framebuffer, reduced.extent, target.shadowMask->view, params),
                            "sample the shadow mask") ||
@@ -2757,6 +2865,8 @@ namespace native_renderer::detail
             useDepthForSampling(false);
             if (!check(result, "draw bloom"))
                 return false;
+            if (!history)
+                return true;
 
             // A scratch output becomes temporal history only after submission.
             // Include the attachment write even for the GS 64 x 64 result,
@@ -2967,35 +3077,61 @@ namespace native_renderer::detail
             submit.commandBufferCount = 1;
             submit.pCommandBuffers = &m_cmd;
             auto *profile = m_alphaProfile.get();
-            const uint64_t endStart = profile ? ps2_stats::nowUs() : 0;
-            const bool finalized = check(vkEndCommandBuffer(m_cmd), "finish geometry commands") &&
-                check(vkResetFences(m_context.device, 1, &m_finished), "reset geometry fence");
+            const auto endCommands = [&] { return vkEndCommandBuffer(m_cmd); };
+            const auto resetFence = [&] { return vkResetFences(m_context.device, 1, &m_finished); };
+
+            uint64_t waitStart = 0;
+#if defined(_WIN32)
+            uint64_t waitCycles = 0;
+#endif
             if (profile)
+            {
+                const uint64_t endStart = ps2_stats::nowUs();
+                const bool finalized =
+                    check(profile->measureHostStage(profile->submitEndCommandBuffer, endCommands), "finish geometry commands") &&
+                    check(profile->measureHostStage(profile->submitResetFences, resetFence), "reset geometry fence");
                 profile->submitEndResetUs = ps2_stats::nowUs() - endStart;
-            if (!finalized)
+                if (!finalized)
+                    return false;
+#if defined(_WIN32)
+                waitCycles = profile->threadCycles();
+#endif
+                waitStart = ps2_stats::nowUs();
+            }
+            else if (!check(endCommands(), "finish geometry commands") || !check(resetFence(), "reset geometry fence"))
                 return false;
 
-            const uint64_t waitStart = profile ? ps2_stats::nowUs() : 0;
-            uint64_t driverStart = 0, driverEnd = 0;
+            uint64_t mutexAcquired = 0, driverStart = 0, driverEnd = 0;
+#if defined(_WIN32)
+            uint64_t mutexAcquiredCycles = 0;
+#endif
             VkResult result;
             {
                 const std::lock_guard lock(m_context.queueMutex);
-#if defined(_WIN32)
-                const uint64_t startCycles = profile ? profile->threadCycles() : 0;
-#endif
                 if (profile)
+                {
+                    mutexAcquired = ps2_stats::nowUs();
+#if defined(_WIN32)
+                    mutexAcquiredCycles = profile->threadCycles();
+#endif
                     driverStart = ps2_stats::nowUs();
+                }
                 result = vkQueueSubmit(m_context.graphicsQueue, 1, &submit, m_finished);
                 if (profile)
                 {
                     driverEnd = ps2_stats::nowUs();
 #if defined(_WIN32)
-                    profile->submitCycles = profile->elapsedCycles(startCycles);
+                    profile->submitCycles = profile->elapsedCycles(mutexAcquiredCycles);
 #endif
                 }
             }
             if (profile)
             {
+                profile->submitQueueMutex.us = mutexAcquired - waitStart;
+#if defined(_WIN32)
+                if (waitCycles && mutexAcquiredCycles >= waitCycles)
+                    profile->submitQueueMutex.cycles = mutexAcquiredCycles - waitCycles;
+#endif
                 profile->submitQueueWaitUs = driverStart - waitStart;
                 profile->submitDriverUs = driverEnd - driverStart;
                 profile->submitDriverBeginUs = driverStart;
@@ -3006,16 +3142,23 @@ namespace native_renderer::detail
             return true;
         }
 
-        bool VulkanBackend::retireGeometry(uint64_t *fenceUs)
+        bool VulkanBackend::retireGeometry(AlphaProfile *profile)
         {
             if (m_deviceFailed)
                 return false;
             if (!m_geometryInFlight)
                 return true;
-            const uint64_t start = fenceUs ? ps2_stats::nowUs() : 0;
-            const VkResult result = vkWaitForFences(m_context.device, 1, &m_finished, VK_TRUE, UINT64_MAX);
-            if (fenceUs)
-                *fenceUs = ps2_stats::nowUs() - start;
+            const auto waitForGeometry = [&] {
+                return vkWaitForFences(m_context.device, 1, &m_finished, VK_TRUE, UINT64_MAX);
+            };
+            VkResult result;
+            if (profile)
+            {
+                profile->geometryFenceWaited = true;
+                result = profile->measureHostStage(profile->geometryFence, waitForGeometry);
+            }
+            else
+                result = waitForGeometry();
             if (!check(result, "wait for geometry work"))
             {
                 deviceFailed();
@@ -3024,15 +3167,41 @@ namespace native_renderer::detail
             m_geometryInFlight = false;
             if (m_timestampFrame)
                 reportGeometryTimestamps();
-            if (std::exchange(m_commitHistory, false))
-                m_history.commitPrevious(m_commitBloom, m_commitGsBloom);
-            m_submittedUploads.clear();
-            m_submittedFrameMeshes.clear();
-            m_replacedMeshes.clear();
-            if (m_deferTextureRelease)
-                for (auto &texture : m_replacedTextures)
-                    deferTextureRelease(texture);
-            m_replacedTextures.clear();
+            const auto retireResources = [&](auto run) {
+                if (std::exchange(m_commitHistory, false))
+                    run(&AlphaProfile::Retirement::historyUs, [&] {
+                        m_history.commitPrevious(m_commitBloom, m_commitGsBloom);
+                    });
+                run(&AlphaProfile::Retirement::submittedUploadsUs, [&] { m_submittedUploads.clear(); });
+                run(&AlphaProfile::Retirement::frameMeshesUs, [&] { m_submittedFrameMeshes.clear(); });
+                run(&AlphaProfile::Retirement::replacedMeshesUs, [&] { m_replacedMeshes.clear(); });
+                if (m_deferTextureRelease)
+                    run(&AlphaProfile::Retirement::deferTexturesUs, [&] {
+                        for (auto &texture : m_replacedTextures)
+                            deferTextureRelease(texture);
+                    });
+                run(&AlphaProfile::Retirement::replacedTexturesUs, [&] { m_replacedTextures.clear(); });
+            };
+            if (profile)
+            {
+                auto &retirement = profile->retirement;
+                retirement.historyCommitted = m_commitHistory;
+                retirement.submittedUploads = m_submittedUploads.size();
+                retirement.frameMeshes = m_submittedFrameMeshes.size();
+                retirement.replacedMeshes = m_replacedMeshes.size();
+                retirement.replacedTextures = m_replacedTextures.size();
+                const auto deferredBefore = m_deferredTextureCount;
+                profile->measureHostStage(profile->retireCleanup, [&] {
+                    retireResources([&](auto time, auto release) {
+                        const uint64_t start = ps2_stats::nowUs();
+                        release();
+                        retirement.*time = ps2_stats::nowUs() - start;
+                    });
+                });
+                retirement.deferredTextures = m_deferredTextureCount - deferredBefore;
+            }
+            else
+                retireResources([](auto, auto release) { release(); });
             return true;
         }
 
@@ -3077,7 +3246,7 @@ namespace native_renderer::detail
             auto *profile = m_alphaProfile.get();
             if (profile)
                 profile->begin();
-            if (!retireGeometry(profile ? &profile->fenceUs : nullptr))
+            if (!retireGeometry(profile))
             {
                 if (profile)
                     profile->report(m_frame, false);
@@ -3098,7 +3267,13 @@ namespace native_renderer::detail
                     return draw.state.background && !draw.state.reflectionSource;
                 });
 #endif
-            const bool drawReady = !held && width && height && createTarget({width, height}) &&
+            // A size the GPU cannot hold lowers the render scale from the next frame on.
+            const bool targetReady = !held && width && height && createTarget({width, height});
+#if defined(PS2X_HAVE_VULKAN)
+            if (!held && width && height && !targetReady)
+                native_renderer::detail::noteRenderTargetFailure(width, height);
+#endif
+            const bool drawReady = targetReady &&
                 prepareEffects() && prepareScreenEffects();
             const uint64_t prepareDrawsStart = profile && drawReady ? ps2_stats::nowUs() : 0;
             const bool render = drawReady && prepareDraws();

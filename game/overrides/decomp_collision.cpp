@@ -1421,6 +1421,50 @@ namespace decomp_collision
         return inside;
     }
 
+    // Skinned surfaces four at a time: which of them lie clearly outside the
+    // segment's radius. A colossus has over a thousand, and nearly every one
+    // fails this first test. A surface is given by its boundary sphere, in the
+    // rest pose (posed = 0: by the matrix toSegment, radius to scale) or posed
+    // this frame (by the matrix posedToSegment, w the radius squared).
+    //
+    // x and y are the bits transform() makes. The comparison keeps a margin,
+    // and a set lane means the exact test fails too: a close call, an overflow
+    // or a NaN stays clear and takes the original path.
+    struct SkinnedCull
+    {
+        __m128 rest[4][2], posed[4][2]; // each row's x and y, clamped, broadcast
+        __m128 scale;
+        SkinnedCull(const G &g, uint32_t toSegment, uint32_t posedToSegment, float s) : scale(_mm_set1_ps(s))
+        {
+            for (uint32_t i = 0; i < 4u; ++i)
+            {
+                const __m128 a = vu::clamp(g.q(toSegment + i * 16u)), b = vu::clamp(g.q(posedToSegment + i * 16u));
+                rest[i][0] = vu::lane<0>(a);
+                rest[i][1] = vu::lane<1>(a);
+                posed[i][0] = vu::lane<0>(b);
+                posed[i][1] = vu::lane<1>(b);
+            }
+        }
+
+        int outside(__m128 s0, __m128 s1, __m128 s2, __m128 s3, __m128 isPosed) const
+        {
+            _MM_TRANSPOSE4_PS(s0, s1, s2, s3);
+            const __m128 center[4] = {vu::clamp(s0), vu::clamp(s1), vu::clamp(s2), _mm_set1_ps(1.0f)};
+            __m128 sum = _mm_setzero_ps();
+            for (int axis = 0; axis < 2; ++axis)
+            {
+                __m128 t = vu::mulN(_mm_blendv_ps(rest[0][axis], posed[0][axis], isPosed), center[0]);
+                for (int i = 1; i < 4; ++i)
+                    t = vu::addN(t, vu::mulN(_mm_blendv_ps(rest[i][axis], posed[i][axis], isPosed), center[i]));
+                sum = _mm_add_ps(sum, _mm_mul_ps(t, t));
+            }
+            const __m128 radius = _mm_mul_ps(s3, scale);
+            const __m128 squared = _mm_blendv_ps(_mm_mul_ps(radius, radius), s3, isPosed);
+            const __m128 sane = _mm_and_ps(_mm_cmpge_ps(squared, _mm_setzero_ps()), _mm_cmplt_ps(sum, _mm_set1_ps(1.0e30f)));
+            return _mm_movemask_ps(_mm_and_ps(sane, _mm_cmpgt_ps(sum, _mm_add_ps(_mm_mul_ps(squared, _mm_set1_ps(1.0001f)), _mm_set1_ps(1.0e-20f)))));
+        }
+    };
+
     // The matrix at m by the one at by: by x each of m's rows.
     void matrixProduct(const G &g, uint32_t out, uint32_t by, uint32_t m)
     {
@@ -1652,8 +1696,34 @@ namespace decomp_collision
                                             g.put32(sp + 0x1ECu, g.u32(g.u32(sp + 0x1C4u) + 8u));
                                             uint32_t s4 = g.u32(s7 + 0x54u);
                                             g.put32(sp + 0x1F0u, g.u32(g.u32(sp + 0x1C4u) + 0x14u));
+                                            const SkinnedCull cull(g, sp + 0xE0u, sp + 0x40u, scale);
+                                            int32_t exactUntil = 0; // surfaces below it take the exact path
                                             for (int32_t s8 = 0; s8 < static_cast<int32_t>(g.u32(sp + 0x1F4u)); ++s8, s2 += 0x10u, s4 += 4u)
                                             {
+                                                // The last surface is always exact: it leaves f0 and the
+                                                // frame's scratch as the original does.
+                                                while (s8 >= exactUntil && s8 + 4 < static_cast<int32_t>(count))
+                                                {
+                                                    const uint32_t flags = g.u32(s3 + 8u), spheres = g.u32(s3 + 0x14u);
+                                                    __m128 sphere[4];
+                                                    alignas(16) uint32_t isPosed[4];
+                                                    for (uint32_t i = 0; i < 4u; ++i)
+                                                    {
+                                                        const uint32_t vertex = g.u32(s4 + i * 4u);
+                                                        isPosed[i] = g.u8(flags + vertex) != 0u ? ~0u : 0u;
+                                                        sphere[i] = g.q(isPosed[i] != 0u ? spheres + vertex * 16u : s2 + i * 16u);
+                                                    }
+                                                    const int outside = cull.outside(sphere[0], sphere[1], sphere[2], sphere[3],
+                                                                                     _mm_castsi128_ps(_mm_load_si128(reinterpret_cast<const __m128i *>(isPosed))));
+                                                    // From the first candidate on, the rest of the four is exact:
+                                                    // the candidate may pose a surface they share.
+                                                    const int32_t skip = __builtin_ctz(~static_cast<uint32_t>(outside));
+                                                    s8 += skip;
+                                                    s2 += static_cast<uint32_t>(skip) * 0x10u;
+                                                    s4 += static_cast<uint32_t>(skip) * 4u;
+                                                    if (skip != 4)
+                                                        exactUntil = s8 + 4 - skip;
+                                                }
                                                 const uint32_t s0 = g.u32(s4);
                                                 const uint32_t t3 = g.u32(g.u32(sp + 0x1C4u) + 0x18u) + s0 * 64u;
                                                 const uint32_t s1 = g.u32(s3 + 0x14u) + s0 * 16u;
@@ -1758,9 +1828,287 @@ namespace decomp_collision
             call(g, 0x001C77B8u, 0x0112E140u, sp, {last, 0u}); // isysGroupForExit
         finish(static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(g.u32(sp + 0x1B4u)))));
     }
+
+    // ---- the finder over an object without a tree (0x1116958) -------------
+    // The surfaces of an object near a moving sphere: a0 the finder, a1 the
+    // object, a2 / a3 the sphere's two centers in world space, t0 the center
+    // for the first test, t1-t3 the filters (part, surface, id) and the
+    // caller's user pointer on the stack; f12 the radius, f13 the reach of
+    // the first test. v0: how many surfaces were added.
+
+    // x^2 + y^2 + z^2 of a - b, in x (vsub / vmul.xyz / vaddy.x / vaddz.x).
+    inline float distance2(__m128 a, __m128 b)
+    {
+        __m128 d = PS2_VSUB(a, b);
+        d = PS2_VMUL(d, d);
+        return x(PS2_VADD(PS2_VADD(d, lane<1>(d)), lane<2>(d)));
+    }
+
+    // (int)f squared, back as a float (cvt.w.s / mult / cvt.s.w).
+    inline float wholeSquared(float f)
+    {
+        const int32_t whole = FPU_CVT_W_S(f);
+        return FPU_CVT_S_W(static_cast<int32_t>(static_cast<uint32_t>(whole) * static_cast<uint32_t>(whole)));
+    }
+
+    // SkinnedCull for this search: a surface's sphere at rest (scaled, against
+    // `rest`, w the radius) or posed (against `posed`, w the radius squared),
+    // both reaching `reach` further. The same margin, and the same promise.
+    int sphereOutside(__m128 s0, __m128 s1, __m128 s2, __m128 s3, __m128 isPosed, __m128 rest, __m128 posed, __m128 scale, __m128 reach)
+    {
+        _MM_TRANSPOSE4_PS(s0, s1, s2, s3);
+        const __m128 one = _mm_set1_ps(1.0f), by = _mm_blendv_ps(scale, one, isPosed);
+        const __m128 dx = _mm_sub_ps(_mm_mul_ps(s0, by), _mm_blendv_ps(lane<0>(rest), lane<0>(posed), isPosed));
+        const __m128 dy = _mm_sub_ps(_mm_mul_ps(s1, by), _mm_blendv_ps(lane<1>(rest), lane<1>(posed), isPosed));
+        const __m128 dz = _mm_sub_ps(_mm_mul_ps(s2, by), _mm_blendv_ps(lane<2>(rest), lane<2>(posed), isPosed));
+        const __m128 sum = _mm_add_ps(_mm_add_ps(_mm_mul_ps(dx, dx), _mm_mul_ps(dy, dy)), _mm_mul_ps(dz, dz));
+        const __m128 radius = _mm_add_ps(_mm_blendv_ps(_mm_mul_ps(s3, scale), _mm_sqrt_ps(s3), isPosed), reach);
+        const __m128 sane = _mm_and_ps(_mm_cmpge_ps(radius, _mm_setzero_ps()), _mm_cmplt_ps(sum, _mm_set1_ps(1.0e30f)));
+        return _mm_movemask_ps(_mm_and_ps(sane, _mm_cmpgt_ps(sum, _mm_add_ps(_mm_mul_ps(_mm_mul_ps(radius, radius), _mm_set1_ps(1.0001f)), _mm_set1_ps(1.0e-20f)))));
+    }
+
+    void findSurfaces(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const G g{rdram, ctx, runtime};
+        const uint32_t ra = GPR_U32(ctx, 31), spIn = GPR_U32(ctx, 29), sp = spIn - 0x190u;
+        const uint32_t finder = GPR_U32(ctx, 4), object = GPR_U32(ctx, 5), from = GPR_U32(ctx, 6), to = GPR_U32(ctx, 7), center = GPR_U32(ctx, 8);
+        const uint32_t partFilter = GPR_U32(ctx, 9), surfaceFilter = GPR_U32(ctx, 10), idFilterAt = GPR_U32(ctx, 11), user = g.u32(spIn);
+        const float radius = ctx->f[12], reach = ctx->f[13], zero = 0.0f, half = 0.5f;
+        const __m128 vf0 = ctx->vu0_vf[0];
+        auto finish = [&](uint64_t v0)
+        {
+            SET_GPR_U32(ctx, 31, ra);
+            SET_GPR_U32(ctx, 29, spIn);
+            SET_GPR_U64(ctx, 2, v0);
+            returnTo(ctx);
+        };
+        const uint32_t cls = layoutClassAny(g, object, 0x011169C4u, sp);
+        if (g.u8(cls + 0x1BBu) == 0u || g.u8(cls + 0x1B8u) == 0u)
+            return finish(0u);
+        g.f0(zero);
+        float scale = g.f32(cls + 0x90u);
+        if (FPU_C_EQ_S(scale, zero))
+            return finish(0u);
+        // The largest of the three scales.
+        {
+            const float sx = scale, sy = g.f32(cls + 0x94u), sz = g.f32(cls + 0x98u);
+            if (FPU_C_OLE_S(sz, sy))
+                scale = FPU_C_OLE_S(sy, sx) ? sx : sy;
+            else
+                scale = FPU_C_OLE_S(sz, sx) ? sx : sy;
+            if (!FPU_C_OLE_S(sz, scale))
+                scale = sz;
+        }
+        const uint32_t before = g.u32(finder);
+        const uint32_t db = g.u32(g.u32(cls + 0x184u) + 0x20u), sphere = g.u32(cls + 0x174u);
+        if (g.u32(sphere + 0x1Cu) == 0u)
+        {
+            // The object's sphere, from its box.
+            const __m128 a = g.q(g.u32(cls + 0x138u)), b = g.q(g.u32(cls + 0x134u));
+            ctx->vu0_q = ps2VuSqrt(ctx->vu0_status, distance2(a, b));
+            const __m128 halves = _mm_set1_ps(half);
+            const __m128 middle = PS2_VMUL(PS2_VADD(a, b), halves);
+            g.put(sphere, setLane3(middle, PS2_VMUL(PS2_VMUL(vf0, _mm_set1_ps(ctx->vu0_q)), halves)));
+            g.put32(sphere + 0x1Cu, 1u);
+        }
+        const float dbRadius = g.f32(db + 0x2Cu);
+        float f0 = FPU_ADD_S(FPU_MUL_S(dbRadius, scale), g.f32(sphere + 0xCu));
+        f0 = FPU_ADD_S(FPU_ADD_S(f0, reach), radius);
+        g.f0(f0);
+        auto added = [&] { return static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(g.u32(finder) - before))); };
+        if (!FPU_C_EQ_S(dbRadius, zero))
+        {
+            f0 = FPU_MUL_S(f0, f0);
+            g.f0(f0);
+            if (!FPU_C_OLT_S(distance2(g.q(g.u32(cls + 0x174u)), g.q(center)), f0))
+                return finish(added());
+        }
+
+        const int32_t parts = static_cast<int32_t>(g.u32(db + 4u));
+        const uint32_t base = g.u32(cls + 0x174u), firstCache = g.u32(base + 0x24u), skinned = base + 0x28u;
+        const uint32_t firstPose = g.u32(cls + 0x15Cu);
+        const uint32_t firstM = g.u32(cls + 0x158u), firstA = g.u32(cls + 0x164u), firstB = g.u32(cls + 0x168u);
+        const uint32_t middleAt = sp + 0x30u, worldAt = sp + 0x40u;
+        uint32_t record = g.u32(db + 8u);
+        for (int32_t part = 0; part < parts; ++part, record += 0x90u)
+        {
+            if (g.u32(record + 4u) == 0u)
+                continue;
+            const uint32_t step = static_cast<uint32_t>(part) * 0x40u, pose = firstPose + step, inverse = firstA + step;
+            // The sphere around the two centers, in the part's space.
+            const __m128 a = transform(g, inverse, g.q(from)), b = transform(g, firstB + step, g.q(to));
+            g.put(sp + 0x50u, a);
+            g.put(sp + 0x60u, b);
+            const __m128 halves = _mm_set1_ps(half), rest = PS2_VSUB(lane<3>(vf0), halves);
+            const __m128 middle = PS2_VADD(PS2_VMUL(a, halves), PS2_VMUL(b, rest));
+            g.f0(half);
+            g.put(middleAt, middle);
+            __m128 d = PS2_VSUB(middle, a);
+            d = PS2_VMUL(d, d);
+            __m128 acc = PS2_VMUL(vf0, lane<0>(d));
+            acc = PS2_VADD(acc, PS2_VMUL(vf0, lane<1>(d)));
+            acc = PS2_VADD(acc, PS2_VMUL(vf0, lane<2>(d)));
+            ctx->vu0_q = ps2VuSqrt(ctx->vu0_status, x(lane<3>(acc)));
+            const float around = FPU_ADD_S(ctx->vu0_q, radius);
+            const __m128 world = transform(g, firstM + step, g.q(middleAt));
+            g.put(worldAt, world);
+
+            // A group's sphere against ours, then the part's filter.
+            auto group = [&](uint32_t count, uint32_t scratch, uint32_t site)
+            {
+                const float r = FPU_MUL_S(g.f32(count + 0xCu), scale), r1 = FPU_ADD_S(around, r);
+                ctx->f[12] = r1;
+                const __m128 c = g.q(count + 0x10u);
+                const __m128 scaled = setXyz(c, PS2_VMUL(c, _mm_set1_ps(scale)));
+                g.put(scratch, scaled);
+                const float r2 = FPU_MUL_S(r1, r1);
+                g.f0(r2);
+                if (!FPU_C_OLT_S(distance2(g.q(middleAt), scaled), r2))
+                    return false;
+                if (partFilter == 0u)
+                    return true;
+                call(g, partFilter, site, sp, {middleAt, pose, inverse, user});
+                return GPR_U64(ctx, 2) != 0u;
+            };
+            // The id's filter, then EntryCollisionFinder.
+            auto add = [&](uint32_t id, uint32_t scratch, uint32_t filterSite, uint32_t site)
+            {
+                if (idFilterAt != 0u)
+                {
+                    g.put32(scratch, object);
+                    g.put32(scratch + 4u, id);
+                    if (!directFilter(g, idFilterAt, scratch, user, filterSite, sp))
+                        return;
+                }
+                SET_GPR_U32(ctx, 4, finder);
+                SET_GPR_U32(ctx, 5, object);
+                SET_GPR_S32(ctx, 6, static_cast<int32_t>(id));
+                guestCall(rdram, ctx, runtime, 0x0112A250u, site, sp);
+            };
+
+            if (g.u32(record + 0x10u) != 0u && group(record + 0x10u, sp + 0x70u, 0x01116D2Cu))
+            {
+                if (g.u32(db + 0x1Cu) != 0u)
+                {
+                    g.put32(sp, object);
+                    g.put32(sp + 8u, static_cast<uint32_t>(part));
+                    g.put32(sp + 0x10u, surfaceFilter);
+                    g.put32(sp + 0x18u, idFilterAt);
+                    g.put32(sp + 0x20u, user);
+                    ctx->f[12] = around;
+                    ctx->f[13] = scale;
+                    call(g, 0x01115D00u, 0x01116D94u, sp,
+                         {finder, firstCache + static_cast<uint32_t>(part) * 0x60u, db, record, pose, middleAt, worldAt, cls});
+                }
+                else
+                {
+                    int32_t left = static_cast<int32_t>(g.u32(record + 0x10u));
+                    for (uint32_t surface = 0; left != 0; --left, ++surface)
+                    {
+                        const uint32_t bnd = boundary(g, cls, static_cast<uint32_t>(part), surface, 0x01116DD0u, sp);
+                        const float r2 = wholeSquared(FPU_ADD_S(g.f32(bnd + 0xCu), around));
+                        g.f0(r2);
+                        if (!FPU_C_OLT_S(distance2(g.q(bnd), g.q(worldAt)), r2))
+                            continue;
+                        if (surfaceFilter != 0u)
+                        {
+                            call(g, surfaceFilter, 0x01116E30u, sp, {bnd, pose, user});
+                            if (GPR_U64(ctx, 2) == 0u)
+                                continue;
+                        }
+                        const uint32_t planes = g.u32(g.u32(cls + 0x174u) + 0x24u) + static_cast<uint32_t>(part) * 0x60u + 0x30u;
+                        const uint32_t slot = g.u32(planes + 0x14u) + surface * 16u;
+                        if (g.u8(g.u32(planes + 8u) + surface) == 0u)
+                        {
+                            verticesIndep(g, sp + 0x80u, sp + 0x90u, cls, static_cast<uint32_t>(part), surface, 0x01116E84u, sp);
+                            plane(g, sp + 0x80u, slot);
+                            call(g, kEntryModified, 0x01116F18u, sp, {planes, surface});
+                        }
+                        const __m128 n = vu::clamp(g.q(slot)), prod = vu::mulN(n, vu::clamp(g.q(worldAt)));
+                        __m128 sum = vu::addN(vu::clamp(vf0), lane<0>(prod));
+                        sum = vu::addN(vu::addN(sum, lane<1>(prod)), lane<2>(prod));
+                        float dist = x(vu::addN(sum, lane<3>(n)));
+                        g.f0(zero);
+                        if (FPU_C_OLT_S(dist, zero))
+                            dist = FPU_NEG_S(dist);
+                        if (!FPU_C_OLT_S(dist, around))
+                            continue;
+                        add((static_cast<uint32_t>(part) << 24) | surface | 0x80000000u, sp + 0x80u, 0x01116F98u, 0x01116FB0u);
+                    }
+                }
+            }
+
+            if (g.u32(record + 0x50u) == 0u || !group(record + 0x50u, sp + 0x80u, 0x01117044u))
+                continue;
+            const int32_t count = static_cast<int32_t>(g.u32(record + 0x50u));
+            const uint32_t cache = skinned + 0x48u, vertices = g.u32(db + 8u), weights = g.u32(db + 0x14u);
+            uint32_t bnd = g.u32(record + 0x58u), ids = g.u32(record + 0x54u);
+            const __m128 scales = _mm_set1_ps(scale), arounds = _mm_set1_ps(around);
+            int32_t exactUntil = 0; // surfaces below it take the exact path
+            for (int32_t surface = 0; surface < count; ++surface, bnd += 0x10u, ids += 4u)
+            {
+                // As in directCallBack: the last one is always exact.
+                while (surface >= exactUntil && surface + 4 < count)
+                {
+                    const uint32_t flags = g.u32(cache + 8u), spheres = g.u32(cache + 0x14u);
+                    __m128 s[4];
+                    alignas(16) uint32_t isPosed[4];
+                    for (uint32_t i = 0; i < 4u; ++i)
+                    {
+                        const uint32_t id = g.u32(ids + i * 4u);
+                        isPosed[i] = g.u8(flags + id) != 0u ? ~0u : 0u;
+                        s[i] = g.q(isPosed[i] != 0u ? spheres + id * 16u : bnd + i * 16u);
+                    }
+                    const int outside = sphereOutside(s[0], s[1], s[2], s[3], _mm_castsi128_ps(_mm_load_si128(reinterpret_cast<const __m128i *>(isPosed))),
+                                                      middle, world, scales, arounds);
+                    const int32_t skip = __builtin_ctz(~static_cast<uint32_t>(outside));
+                    surface += skip;
+                    bnd += static_cast<uint32_t>(skip) * 0x10u;
+                    ids += static_cast<uint32_t>(skip) * 4u;
+                    if (skip != 4)
+                        exactUntil = surface + 4 - skip;
+                }
+                const uint32_t id = g.u32(ids), slot = g.u32(cache + 0x14u) + id * 16u;
+                if (g.u8(g.u32(cache + 8u) + id) == 0u)
+                {
+                    const float r2 = wholeSquared(FPU_ADD_S(FPU_MUL_S(g.f32(bnd + 0xCu), scale), around));
+                    const __m128 c = PS2_VMUL(g.q(bnd), scales);
+                    g.put(sp + 0xA0u, c);
+                    g.f0(r2);
+                    if (FPU_C_OLT_S(r2, distance2(c, g.q(middleAt))))
+                        continue;
+                    call(g, kVertices, 0x01117154u, sp,
+                         {sp + 0xB0u, 0u, skinned, firstCache, firstPose, vertices, weights, g.u32(db + 0x18u) + id * 64u});
+                    // Its sphere this frame: the middle, and the farthest corner's distance squared.
+                    const __m128 v0 = g.q(g.u32(sp + 0xB0u)), v1 = g.q(g.u32(sp + 0xB4u)), v2 = g.q(g.u32(sp + 0xB8u));
+                    const __m128 c3 = PS2_VMUL(PS2_VADD(PS2_VADD(v0, v1), v2), _mm_castsi128_ps(_mm_set1_epi32(0x3EAAAAAA)));
+                    const __m128 far = _mm_max_ps(_mm_max_ps(_mm_set1_ps(distance2(v0, c3)), _mm_set1_ps(distance2(v1, c3))), _mm_set1_ps(distance2(v2, c3)));
+                    g.put(slot, setLane3(c3, PS2_VMUL(vf0, far)));
+                    call(g, kEntryModified, 0x011171CCu, sp, {cache, id});
+                }
+                float r2 = FPU_ADD_S(ps2FpuSqrt(ctx->fcr31, g.f32(slot + 0xCu)), around);
+                r2 = FPU_MUL_S(r2, r2);
+                g.f0(r2);
+                if (!FPU_C_OLE_S(distance2(g.q(slot), g.q(worldAt)), r2))
+                    continue;
+                if (surfaceFilter != 0u)
+                {
+                    call(g, surfaceFilter, 0x01117220u, sp, {slot, 0u, user});
+                    if (GPR_U64(ctx, 2) == 0u)
+                        continue;
+                }
+                add((static_cast<uint32_t>(part) << 24) | static_cast<uint32_t>(surface), sp + 0xB0u, 0x01117258u, 0x01117270u);
+            }
+        }
+        finish(added());
+    }
 }
 
-SOTC_DECOMP_COLLISION_FUNCTION(0x0112D590u, ClipCollisionDirectCallBack, decomp_collision::directCallBack);
+// In place by default: checked call by call on moving colossi (Quadratus from
+// the ground and from his head, Gaius from his shoulder) as well as in the open
+// field; docs/decomp.md. The ones below still wait for the same proof.
+SOTC_DECOMP_FUNCTION(0x0112D590u, ClipCollisionDirectCallBack, decomp_collision::directCallBack);
+SOTC_DECOMP_FUNCTION(0x01116958u, collisionFindSurfaces, decomp_collision::findSurfaces);
 SOTC_DECOMP_COLLISION_FUNCTION(0x0111B9F0u, ClipCollisionDB, decomp_collision::clipCollisionDB);
 SOTC_DECOMP_COLLISION_FUNCTION(0x01119248u, getLayoutClassCollisionIndepSurfBoundary, decomp_collision::indepSurfBoundary);
 SOTC_DECOMP_COLLISION_FUNCTION(0x0112BE58u, collisionLeaf, decomp_collision::entry<decomp_collision::leaf>);

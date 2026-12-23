@@ -582,6 +582,10 @@ if(WIN32)
 endif()
 if(WIN32 OR (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID))
     find_package(OpenGL REQUIRED)
+    # Use GLFW's exact native joystick identity for force feedback.
+    target_sources(glfw PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/lib/ps2_glfw_rumble.c")
+    add_executable(sotc-controller-rumble-test EXCLUDE_FROM_ALL ../../tests/native/controller_rumble.cpp)
+    target_include_directories(sotc-controller-rumble-test PRIVATE include ../ps2xIOP/include)
     target_link_libraries(ps2_runtime PUBLIC OpenGL::GL glfw)
     target_include_directories(ps2_runtime PRIVATE "${raylib_SOURCE_DIR}/src"
         "${raylib_SOURCE_DIR}/src/external/glfw/include")
