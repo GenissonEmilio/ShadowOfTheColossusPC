@@ -48,11 +48,11 @@ final class OnDevicePreparation {
     private static final long NICO_BYTES = 2_667_340_678L;
     private static final int BATCH_MEMBERS = 64;
     private static final int BATCH_BYTES = 512 * 1024;
-    static final String WORK_DIRECTORY = "work/o2";
-    private static final String STATIC_WORK_DIRECTORY = "work/static-o2";
-    // The game code runs every frame on the phone: -O2 makes the one-time
-    // preparation longer but the game faster and cooler than -O1.
-    private static final String COMPILER_OPTIMIZATION = "-O2";
+    static final String WORK_DIRECTORY = "work/o1";
+    private static final String STATIC_WORK_DIRECTORY = "work/static-o1";
+    // -O1 keeps the one-time preparation short; -O2 made it longer for a
+    // small gain and preparation time must not regress.
+    private static final String COMPILER_OPTIMIZATION = "-O1";
     private static final String SHARED_PREFIX = """
             #include "android_guest_memory.h"
             """;
@@ -156,7 +156,8 @@ final class OnDevicePreparation {
         } catch (IOException error) {
             Log.w("SOTC", "Could not list earlier preparations", error);
         }
-        for (String name : new String[] {"work/o1", "work/static-o1"}) {
+        // Test builds prepared at -O2 left these behind.
+        for (String name : new String[] {"work/o2", "work/static-o2"}) {
             Path work = current.resolve(name);
             if (Files.isDirectory(work, LinkOption.NOFOLLOW_LINKS)) stale.add(work);
         }

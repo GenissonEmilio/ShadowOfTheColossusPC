@@ -859,6 +859,28 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         float clip[16];
     };
 
+#if defined(__ANDROID__)
+    // [gl-calls]: could b join a's GL draw if both meshes shared a buffer?
+    // Same matrix, texture and every state the draw loop sends.
+    bool sameDrawSetup(const Draw &a, const Draw &b)
+    {
+        const auto &x = a.state, &y = b.state;
+        const auto plain = [](const native_renderer::DrawState &s) {
+            return !s.shadowVolume && !s.reflectionSample && !s.refractionSample && !s.screenCopy && !s.previousFrame &&
+                   !s.fresnel && !s.debugColour && !s.skinPalette;
+        };
+        return plain(x) && plain(y) && x.texture == y.texture && x.clamp == y.clamp && x.blend == y.blend &&
+               x.opacity == y.opacity && x.uvOffset[0] == y.uvOffset[0] && x.uvOffset[1] == y.uvOffset[1] &&
+               x.lodK == y.lodK && x.lodScale == y.lodScale && x.maxLod == y.maxLod && x.background == y.background &&
+               x.fogged == y.fogged && x.writeDepth == y.writeDepth && x.framebufferOnlyAlphaFail == y.framebufferOnlyAlphaFail &&
+               x.alphaReference == y.alphaReference && x.noDepthWrite == y.noDepthWrite && x.overlay == y.overlay &&
+               x.screen == y.screen && x.screenDepthTest == y.screenDepthTest && x.lit == y.lit &&
+               x.backgroundVertexFog == y.backgroundVertexFog && x.reflectionSource == y.reflectionSource &&
+               a.nearClip == b.nearClip && std::memcmp(a.clip, b.clip, sizeof(a.clip)) == 0 &&
+               (!x.lit || std::memcmp(x.light, y.light, sizeof(x.light)) == 0);
+    }
+#endif
+
 #if !defined(PS2X_NATIVE_VITA)
     struct AlphaBounds
     {
@@ -993,7 +1015,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #if defined(__ANDROID__)
         // GL work per frame, logged every 5 s by the render thread.
         struct CallCounts { uint64_t frames = 0, meshDraws = 0, quads = 0, targets = 0, vaos = 0, records = 0,
-                            alphaRanges = 0, alphaDepth = 0, alphaSplit = 0; } calls;
+                            alphaRanges = 0, alphaDepth = 0, alphaSplit = 0, joinable = 0, sameMatrix = 0, textures = 0; } calls;
         uint64_t nextCallLogUs = 0;
 #endif
 #if PS2X_GL_MESH_VAO
@@ -3382,6 +3404,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             // this pass's layers while preserving the original order within each layer.
             auto first = std::lower_bound(drawOrder.begin(), drawOrder.end(), uint64_t{fromOrder} << 32);
             const auto last = std::lower_bound(first, drawOrder.end(), uint64_t{toOrder} << 32);
+#if defined(__ANDROID__)
+            const Draw *previousDraw = nullptr;
+#endif
             for (; first != last; ++first)
             {
                 const uint64_t key = *first;
@@ -3404,6 +3429,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 mesh->second.used = arenaFrame;
 #if defined(__ANDROID__)
                 ++calls.records;
+                if (previousDraw)
+                {
+                    calls.joinable += sameDrawSetup(*previousDraw, d);
+                    calls.sameMatrix += std::memcmp(previousDraw->clip, d.clip, sizeof(d.clip)) == 0;
+                }
+                previousDraw = &d;
 #endif
                 bindTarget(target);
                 const bool skinned = mesh->second.skinned;
@@ -3636,6 +3667,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         // also selects unit 0 for both parameter updates.
                         bindTexture(0, tex->second.name);
                         cache.texture = tex->second.name;
+#if defined(__ANDROID__)
+                        ++calls.textures;
+#endif
                     }
                     if (setWrap)
                     {
@@ -5746,10 +5780,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     {
                         const double frames = static_cast<double>(std::max<uint64_t>(calls.frames, 1u));
                         std::fprintf(stderr, "[gl-calls] frames=%llu per_frame: mesh_draws=%.0f quads=%.0f targets=%.0f vao_binds=%.0f "
-                                     "records=%.0f alpha_ranges=%.0f alpha_depth=%.0f alpha_split_tris=%.0f fast_alpha=%d\n",
+                                     "records=%.0f alpha_ranges=%.0f alpha_depth=%.0f alpha_split_tris=%.0f fast_alpha=%d "
+                                     "joinable=%.0f same_matrix=%.0f texture_binds=%.0f\n",
                                      static_cast<unsigned long long>(calls.frames), calls.meshDraws / frames, calls.quads / frames,
                                      calls.targets / frames, calls.vaos / frames, calls.records / frames, calls.alphaRanges / frames,
-                                     calls.alphaDepth / frames, calls.alphaSplit / frames, alphaFastOrder() ? 1 : 0);
+                                     calls.alphaDepth / frames, calls.alphaSplit / frames, alphaFastOrder() ? 1 : 0,
+                                     calls.joinable / frames, calls.sameMatrix / frames, calls.textures / frames);
                         calls = {};
                         r->nextCallLogUs = now + 5000000u;
                     }
