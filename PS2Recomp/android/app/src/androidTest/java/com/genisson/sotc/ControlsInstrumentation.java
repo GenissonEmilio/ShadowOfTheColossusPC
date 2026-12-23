@@ -295,7 +295,7 @@ public final class ControlsInstrumentation extends Instrumentation {
         GameMenu.MenuPanel menu = new GameMenu.MenuPanel(largeText);
         menu.back.setOnClickListener(view -> presses[0]++);
         menu.resume.setOnClickListener(view -> presses[1]++);
-        menu.showPage("Configurações de áudio e vídeo", false, "Voltar", "Retomar jogo");
+        menu.showPage("Configurações de áudio e vídeo", "Voltar", "Retomar jogo");
         for (int i = 0; i < 8; i++) {
             Button option = new Button(largeText);
             option.setText("Opção de exibição em tela cheia " + i);

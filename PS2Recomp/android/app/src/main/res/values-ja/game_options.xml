@@ -75,6 +75,7 @@
     <string name="game_renderer_vulkan_fallback">Vulkan を使用できないため、ゲームは OpenGL ES を使用しています。</string>
     <string name="game_cap30">30 FPS に制限</string>
     <string name="game_show_fps">FPS を表示</string>
+    <string name="game_fps_position">FPS の表示位置</string>
     <string name="game_volume">音量</string>
     <string name="game_menu_language">メニューの言語</string>
     <string name="game_follow_launcher">アプリの設定に従う</string>
@@ -124,6 +125,13 @@
         <item>PS2</item>
         <item>高</item>
         <item>最高</item>
+    </string-array>
+    <string-array name="game_fps_positions">
+        <item>左上</item>
+        <item>右上</item>
+        <item>左下</item>
+        <item>下中央</item>
+        <item>右下</item>
     </string-array>
     <string-array name="game_screen_modes">
         <item>適応型ワイド画面</item>

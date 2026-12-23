@@ -13,6 +13,7 @@
 #if defined(__ANDROID__)
 #include "native/native_backend.h"
 #include "runtime/ps2_android_runtime.h"
+#include "android_hud_status.h"
 #include "../../platform/android/raylib_presentation.h"
 #include <EGL/egl.h>
 #endif
@@ -3665,7 +3666,20 @@ void PS2Runtime::run()
 #endif
                 fpsWindowStart = now;
             }
-            if (sampledGameFrame && video.showFps.load(std::memory_order_relaxed))
+            const bool showCounter = sampledGameFrame && video.showFps.load(std::memory_order_relaxed);
+#if defined(__ANDROID__)
+            const bool appShowsStatus = ps2x::android::hudStatus().shownByApp();
+            std::string appCounter, appMessage;
+            if (appShowsStatus && showCounter)
+            {
+                appCounter = std::to_string(realFps);
+                if (video.frameGeneration.load(std::memory_order_relaxed) && native_renderer::shown())
+                    appCounter += " + " + std::to_string(generatedFps);
+            }
+#else
+            constexpr bool appShowsStatus = false;
+#endif
+            if (showCounter && !appShowsStatus)
             {
 #ifdef PS2X_DESKTOP_VIDEO
                 std::string fpsText = "new " + std::to_string(realFps) + " fps";
@@ -3692,13 +3706,24 @@ void PS2Runtime::run()
                 const std::string current = savestates::status();
                 if (current != stateMessage) { stateMessage = current; stateMessageAt = GetTime(); }
                 if (!stateMessage.empty() && (savestates::busy() || GetTime()-stateMessageAt < 8.0)) {
+#if defined(__ANDROID__)
+                    if (appShowsStatus)
+                        appMessage = stateMessage;
+                    else
+#endif
+                    {
                     drewOverMessage = true;
                     const int size=18;
                     const int width=std::min(GetScreenWidth()-32,MeasureText(stateMessage.c_str(),size)+24);
                     DrawRectangle(16,16,width,38,Color{12,18,16,235});
                     DrawText(stateMessage.c_str(),28,26,size,Color{235,217,165,255});
+                    }
                 }
             }
+#if defined(__ANDROID__)
+            if (appShowsStatus)
+                ps2x::android::hudStatus().publish(appCounter, appMessage);
+#endif
 #ifdef PS2X_DESKTOP_VIDEO
             static bool presentationCaptured = false;
             if (!presentationCaptured && GetTime() >= 12.0

@@ -120,6 +120,15 @@ final class GameOptions {
         context.getContentResolver().call(settingsUri(context), "write", option.name(), setting);
     }
 
+    static FpsPosition fpsPosition(Context context) {
+        Bundle settings = context.getContentResolver().call(settingsUri(context), "read", null, null);
+        return FpsPosition.named(settings.getString("fpsPosition"));
+    }
+
+    static void storeFpsPosition(Context context, FpsPosition position) {
+        context.getContentResolver().call(settingsUri(context), "write-fps-position", position.name(), null);
+    }
+
     private static Uri settingsUri(Context context) {
         return Uri.parse("content://" + context.getPackageName() + ".game-options");
     }

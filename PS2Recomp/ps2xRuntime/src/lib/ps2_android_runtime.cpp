@@ -1,6 +1,7 @@
 #include "runtime/ps2_android_runtime.h"
 #include "android_screen_presentation.h"
 #include "desktop_widescreen.h"
+#include "android_hud_status.h"
 #include "android_pad_input.h"
 #include "runtime/achievement_recomp.h"
 #include "runtime/achievements.h"
@@ -631,6 +632,13 @@ Java_com_genisson_sotc_NativeGameActivity_nativeAchievementToast(JNIEnv *env, jc
 {
     const char *badge = ps2x::achievements::androidToast();
     return badge ? env->NewStringUTF(badge) : nullptr;
+}
+
+// Frame counter and save state message for the app to draw; see HudStatus.
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_genisson_sotc_NativeGameActivity_nativeHudStatus(JNIEnv *env, jclass)
+{
+    return env->NewStringUTF(ps2x::android::hudStatus().read().c_str());
 }
 
 extern "C" JNIEXPORT void JNICALL

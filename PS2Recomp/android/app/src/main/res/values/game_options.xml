@@ -58,7 +58,6 @@
     <string name="game_frame_generation">Geração de quadros</string>
     <string name="game_frame_generation_help">O jogo usa quadros intermediários quando a tela tem margem, mantendo a taxa de quadros do jogo.</string>
     <string name="launcher_settings">Configurações</string>
-    <string name="launcher_settings_back_button" translatable="false">‹  %1$s</string>
     <string name="launcher_graphics">Gráficos</string>
     <string name="launcher_graphics_resolution">Resolução interna</string>
     <string name="launcher_graphics_resolution_value" translatable="false">%1$d × %2$d (%3$s)</string>
@@ -84,6 +83,7 @@
     </string-array>
     <string name="game_cap30">Limitar a 30 FPS</string>
     <string name="game_show_fps">Mostrar FPS</string>
+    <string name="game_fps_position">Posição do FPS</string>
     <string name="game_volume">Volume</string>
     <string name="game_menu_language">Idioma do menu</string>
     <string name="game_follow_launcher">Seguir o aplicativo</string>
@@ -133,6 +133,13 @@
         <item>PS2</item>
         <item>Alta</item>
         <item>Muito alta</item>
+    </string-array>
+    <string-array name="game_fps_positions">
+        <item>Superior esquerda</item>
+        <item>Superior direita</item>
+        <item>Inferior esquerda</item>
+        <item>Inferior centro</item>
+        <item>Inferior direita</item>
     </string-array>
     <string-array name="game_screen_modes">
         <item>Tela cheia adaptada</item>

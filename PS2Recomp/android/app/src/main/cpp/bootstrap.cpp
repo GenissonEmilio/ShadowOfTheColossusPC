@@ -45,6 +45,7 @@ Java_com_genisson_sotc_NativeGameActivity_nativeAttachRunner(JNIEnv *env, jclass
         {"nativeRendererBackend", "()I", true},
         {"nativeSetAchievementSession", "(Ljava/lang/String;)V", true},
         {"nativeAchievementToast", "()Ljava/lang/String;", true},
+        {"nativeHudStatus", "()Ljava/lang/String;", true},
         {"nativeOptionValues", "()[F", true},
         {"nativeApplyOptions", "([F)V", true},
         {"nativeOptionCapabilities", "()I", true},
