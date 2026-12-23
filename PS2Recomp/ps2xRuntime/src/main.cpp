@@ -227,6 +227,10 @@ namespace
 #if defined(__ANDROID__)
     void configureAndroidFrameOptions(const std::string &logFile)
     {
+        // TEST BUILD ONLY (claude/android-test-build): the release test APK
+        // cannot write the private renderer.env, so frame statistics are on.
+        setenv("SOTC_ANDROID_FRAME_STATS", "1", 0);
+        setenv("SOTC_FRAME_LOG", "1", 0);
         if (!logFile.empty())
         {
             const auto directory = std::filesystem::path(logFile).parent_path();
