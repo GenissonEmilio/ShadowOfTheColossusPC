@@ -20,13 +20,16 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.ImageView;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 final class LauncherControls {
     private static final AndroidController.Control[] CONTROLS = AndroidController.Control.values();
@@ -57,6 +60,11 @@ final class LauncherControls {
     private Button skip;
     private Button save;
     private LinearLayout settings;
+    private LinearLayout touchSettings;
+    private FrameLayout touchPreviewFrame;
+    private TouchControlsView touchPreview;
+    private boolean touchSelected;
+    private final Runnable touchChanged;
     private LinearLayout wizard;
     private SeekBar deadzone;
     private int deviceId = -1;
@@ -69,7 +77,13 @@ final class LauncherControls {
     private long testBackDown = -1;
 
     LauncherControls(Activity activity, Context labels) {
+        this(activity, labels, () -> {});
+    }
+
+    /** {@code touchChanged} runs after the touch layout or tuning was edited here. */
+    LauncherControls(Activity activity, Context labels, Runnable touchChanged) {
         this.activity = activity;
+        this.touchChanged = touchChanged;
         this.labels = labels;
         controlNames = labels.getResources().getStringArray(R.array.controller_controls);
         playStationNames = labels.getResources().getStringArray(R.array.controller_playstation_face);
@@ -215,6 +229,7 @@ final class LauncherControls {
         preview = new ControllerPreviewView(activity);
         preview.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         add(panel, preview, 8);
+        add(panel, buildTouchPreview(), 8);
         activityLabel = label("", 14, LauncherScreen.MUTED);
         activityLabel.setMinLines(2);
         add(panel, activityLabel, 2);
@@ -286,8 +301,136 @@ final class LauncherControls {
         error.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         error.setVisibility(View.GONE);
         add(actions, error, 8);
-        button(actions, R.string.launcher_touch_title, false, this::showTouchHelp);
+        touchSettings = buildTouchSettings();
+        add(actions, touchSettings, 0);
+        button(actions, R.string.launcher_touch_help_button, false, this::showTouchHelp);
         return actions;
+    }
+
+    // Scenery with the saved touch layout on top, drawn at the screen's
+    // landscape proportions so it matches what the game will show.
+    private FrameLayout buildTouchPreview() {
+        touchPreviewFrame = new FrameLayout(activity) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int width = MeasureSpec.getSize(widthSpec);
+                android.util.DisplayMetrics screen = activity.getResources().getDisplayMetrics();
+                float aspect = (float) Math.max(screen.widthPixels, screen.heightPixels)
+                        / Math.max(1, Math.min(screen.widthPixels, screen.heightPixels));
+                int height = Math.round(width / Math.max(1.3f, Math.min(2.4f, aspect)));
+                super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
+            }
+        };
+        touchPreviewFrame.setClipToOutline(true);
+        touchPreviewFrame.setBackground(LauncherScreen.panel(activity));
+        ImageView scenery = new ImageView(activity);
+        scenery.setImageResource(R.drawable.launcher_landscape);
+        scenery.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        scenery.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        touchPreviewFrame.addView(scenery, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
+        touchPreview = new TouchControlsView(labels, TouchControlsView.preferences(activity));
+        touchPreview.setPreview(true);
+        touchPreviewFrame.addView(touchPreview, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
+        touchPreviewFrame.setContentDescription(text(R.string.touch_edit_layout));
+        touchPreviewFrame.setOnClickListener(ignored -> editTouchLayout());
+        return touchPreviewFrame;
+    }
+
+    private LinearLayout buildTouchSettings() {
+        LinearLayout panel = panel();
+        button(panel, R.string.touch_edit_layout, true, this::editTouchLayout);
+        TouchControlsView touch = touchPreview;
+        touchSlider(panel, R.string.game_control_scale, R.string.game_percent, touch.getControlScale(),
+                .7f, 1.3f, .01f, touch::setControlScale);
+        touchSlider(panel, R.string.game_control_opacity, R.string.game_percent, touch.getOpacity(),
+                .2f, 1f, .01f, touch::setOpacity);
+        touchSlider(panel, R.string.game_camera_sensitivity, R.string.game_times, touch.getCameraSensitivity(),
+                .35f, 2.5f, .05f, touch::setCameraSensitivity);
+        touchToggle(panel, R.string.game_touch_controls, touch.areGameplayControlsEnabled(),
+                touch::setGameplayControlsEnabled);
+        touchToggle(panel, R.string.game_hide_touch_with_controller, touch.hidesWithController(),
+                touch::setHideWithController);
+        touchToggle(panel, R.string.game_show_menu_button, touch.showsMenuButton(), touch::setShowMenuButton);
+        touchToggle(panel, R.string.game_invert_horizontal, touch.isCameraXInverted(),
+                value -> touch.setInvertCamera(value, touch.isCameraYInverted()));
+        touchToggle(panel, R.string.game_invert_vertical, touch.isCameraYInverted(),
+                value -> touch.setInvertCamera(touch.isCameraXInverted(), value));
+        button(panel, R.string.game_reset_controls, false, () -> new AlertDialog.Builder(activity)
+                .setTitle(text(R.string.game_reset_controls))
+                .setMessage(text(R.string.touch_reset_help))
+                .setNegativeButton(text(R.string.game_close), null)
+                .setPositiveButton(text(R.string.game_reset_controls), (ignored, which) -> {
+                    touchPreview.resetSettings();
+                    rebuildTouchSettings();
+                    touchChanged.run();
+                }).show());
+        return panel;
+    }
+
+    private void rebuildTouchSettings() {
+        LinearLayout parent = (LinearLayout) touchSettings.getParent();
+        int index = parent.indexOfChild(touchSettings);
+        parent.removeView(touchSettings);
+        touchSettings = buildTouchSettings();
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+        parent.addView(touchSettings, index, params);
+        refresh();
+    }
+
+    private void touchSlider(LinearLayout parent, int name, int unit, float value, float min, float max,
+            float step, Consumer<Float> change) {
+        TextView label = label(sliderText(name, unit, value), 15, LauncherScreen.CREAM);
+        label.setLabelFor(View.generateViewId());
+        add(parent, label, 14);
+        SeekBar seek = new SeekBar(activity);
+        seek.setId(label.getLabelFor());
+        seek.setContentDescription(text(name));
+        seek.setMax(Math.round((max - min) / step));
+        seek.setProgress(Math.round((value - min) / step));
+        seek.setMinimumHeight(dp(48));
+        ColorStateList accent = ColorStateList.valueOf(LauncherScreen.GOLD);
+        seek.setProgressTintList(accent);
+        seek.setThumbTintList(accent);
+        seek.setProgressBackgroundTintList(ColorStateList.valueOf(BORDER));
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                float next = min + step * progress;
+                setText(label, sliderText(name, unit, next));
+                if (fromUser) {
+                    change.accept(next);
+                    touchChanged.run();
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        add(parent, seek, 0);
+    }
+
+    private String sliderText(int name, int unit, float value) {
+        String amount = unit == R.string.game_percent ? text(unit, Math.round(value * 100)) : text(unit, value);
+        return text(R.string.game_option_value, text(name), amount);
+    }
+
+    private void touchToggle(LinearLayout parent, int name, boolean checked, Consumer<Boolean> change) {
+        CheckBox check = new CheckBox(activity);
+        check.setText(text(name));
+        check.setTextColor(LauncherScreen.CREAM);
+        check.setButtonTintList(ColorStateList.valueOf(LauncherScreen.GOLD));
+        check.setMinHeight(dp(48));
+        check.setChecked(checked);
+        check.setOnCheckedChangeListener((view, value) -> {
+            change.accept(value);
+            touchChanged.run();
+        });
+        add(parent, check, 4);
+    }
+
+    private void editTouchLayout() {
+        new TouchLayoutEditor(activity, labels, () -> {
+            touchPreview.reloadSettings();
+            touchChanged.run();
+        }).show();
     }
 
     private void refresh() {
@@ -307,24 +450,31 @@ final class LauncherControls {
         }
         boolean connected = selected != null;
         boolean mapping = controller.isMapping();
+        boolean touch = (!connected || touchSelected) && !mapping;
+        if (touch) testing = false;
         mappingVisible = mapping;
         AndroidController.Control target = controller.mappingControl();
         AndroidController.Snapshot snapshot = connected ? controller.snapshot(deviceId) : null;
-        setText(deviceName, connected ? selected.name : text(R.string.controller_waiting));
-        chooseDevice.setVisibility(devices.size() > 1 && !mapping && !testing ? View.VISIBLE : View.GONE);
+        setText(deviceName, touch ? text(R.string.launcher_touch_title)
+                : connected ? selected.name : text(R.string.controller_waiting));
+        chooseDevice.setVisibility(!devices.isEmpty() && !mapping && !testing ? View.VISIBLE : View.GONE);
         int statusText = R.string.controller_connection_help;
         if (connected) {
             if (controller.isCustom(deviceId)) statusText = R.string.controller_custom_active;
             else statusText = selected.automatic ? R.string.controller_automatic_active
                     : R.string.controller_manual_required;
         }
+        if (touch) statusText = connected ? R.string.controller_touch_selected : R.string.controller_touch_status;
         preview.update(selected, snapshot, target);
+        preview.setVisibility(touch ? View.GONE : View.VISIBLE);
+        touchPreviewFrame.setVisibility(touch ? View.VISIBLE : View.GONE);
+        touchSettings.setVisibility(touch ? View.VISIBLE : View.GONE);
         setText(status, testing ? text(R.string.controller_test_exit, inputName(CIRCLE)) : text(statusText));
         setText(testInput, text(testing ? R.string.controller_finish_test : R.string.controller_test));
-        testInput.setVisibility(connected && !mapping ? View.VISIBLE : View.GONE);
-        setText(activityLabel, connected ? activeControls(snapshot) : "");
-        activityLabel.setVisibility(connected ? View.VISIBLE : View.GONE);
-        settings.setVisibility(connected && !mapping && !testing ? View.VISIBLE : View.GONE);
+        testInput.setVisibility(connected && !touch && !mapping ? View.VISIBLE : View.GONE);
+        setText(activityLabel, connected && !touch ? activeControls(snapshot) : "");
+        activityLabel.setVisibility(connected && !touch ? View.VISIBLE : View.GONE);
+        settings.setVisibility(connected && !touch && !mapping && !testing ? View.VISIBLE : View.GONE);
         wizard.setVisibility(mapping ? View.VISIBLE : View.GONE);
         if (connected && !mapping && !testing) {
             automatic.setEnabled(controller.isCustom(deviceId));
@@ -439,16 +589,18 @@ final class LauncherControls {
 
     private void chooseDevice() {
         List<AndroidController.Device> devices = controller.devices();
-        String[] names = new String[devices.size()];
-        int selected = -1;
-        for (int i = 0; i < names.length; i++) {
+        String[] names = new String[devices.size() + 1];
+        int selected = touchSelected ? devices.size() : -1;
+        for (int i = 0; i < devices.size(); i++) {
             AndroidController.Device device = devices.get(i);
             names[i] = device.name;
-            if (device.id == deviceId) selected = i;
+            if (device.id == deviceId && !touchSelected) selected = i;
         }
+        names[devices.size()] = text(R.string.launcher_touch_title);
         new AlertDialog.Builder(activity).setTitle(text(R.string.controller_choose))
                 .setSingleChoiceItems(names, selected, (picker, which) -> {
-                    deviceId = devices.get(which).id;
+                    touchSelected = which == devices.size();
+                    if (!touchSelected) deviceId = devices.get(which).id;
                     clearError();
                     picker.dismiss();
                     refresh();

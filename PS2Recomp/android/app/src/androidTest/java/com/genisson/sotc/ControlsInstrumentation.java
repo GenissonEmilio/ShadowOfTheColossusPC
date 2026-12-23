@@ -93,6 +93,8 @@ public final class ControlsInstrumentation extends Instrumentation {
             tests++;
             verifyDpad(view, probe);
             tests++;
+            verifyButtonResize(view, preferences, probe);
+            tests++;
             verifyLayoutPersistence(activity, view, preferences, probe);
             tests++;
             onMain(() -> verifyResponsiveHud(launched, preferences));
@@ -570,6 +572,29 @@ public final class ControlsInstrumentation extends Instrumentation {
             touch.send(MotionEvent.ACTION_MOVE, move, directions[3]);
             touch.send(MotionEvent.ACTION_CANCEL, move, directions[3]);
             check(probe.isNeutral(), "cancelling the D-pad drag left guest input held");
+        });
+    }
+
+    private void verifyButtonResize(TouchControlsView view, SharedPreferences preferences, Probe probe)
+            throws Exception {
+        onMain(() -> {
+            RectF before = view.controlBounds(TouchInputState.R1);
+            view.setEditing(true);
+            TouchSequence touch = new TouchSequence(view);
+            Contact grip = Contact.at(20, before);
+            touch.send(MotionEvent.ACTION_DOWN, grip);
+            touch.send(MotionEvent.ACTION_UP, grip);
+            check(view.hasSelection() && view.selectedSize() == 1 && probe.isNeutral(),
+                    "editor did not select the tapped control");
+            view.setSelectedSize(1.5f);
+            RectF larger = view.controlBounds(TouchInputState.R1);
+            check(Math.abs(larger.width() - before.width() * 1.5f) < 2, "button size did not change");
+            check(preferences.getFloat("grip-size", 0) == 1.5f, "button size was not saved");
+            view.setEditing(false);
+            check(!view.hasSelection(), "leaving the editor kept the selection");
+            view.resetLayout();
+            check(near(view.controlBounds(TouchInputState.R1).width(), before.width()),
+                    "layout reset did not restore the button size");
         });
     }
 

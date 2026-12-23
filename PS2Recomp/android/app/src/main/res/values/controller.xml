@@ -59,4 +59,14 @@
         <item>o analógico direito para a direita</item>
         <item>o analógico direito para baixo</item>
     </string-array>
+    <string name="controller_touch_status">Nenhum controle físico conectado. Ajuste os botões na tela ou conecte um controle por USB ou Bluetooth.</string>
+    <string name="controller_touch_selected">Ajustando os botões na tela. Use Escolher controle para voltar ao controle físico.</string>
+    <string name="touch_edit_layout">Mover e redimensionar botões</string>
+    <string name="touch_reset_help">Restaurar posição, tamanho, opacidade e câmera dos controles touch para o padrão?</string>
+    <string name="touch_editor_pick">Toque em um botão para ajustar o tamanho</string>
+    <string name="touch_editor_smaller">Diminuir botão</string>
+    <string name="touch_editor_larger">Aumentar botão</string>
+    <string name="touch_editor_reset">Restaurar layout</string>
+    <string name="touch_editor_done">Concluir</string>
+    <string name="launcher_touch_help_button">Como jogar no touch</string>
 </resources>

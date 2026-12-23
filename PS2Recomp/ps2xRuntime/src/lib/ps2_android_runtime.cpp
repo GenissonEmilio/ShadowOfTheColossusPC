@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdlib>
@@ -778,4 +779,15 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_genisson_sotc_NativeGameActivity_nativeCoopLeave(JNIEnv *, jclass)
 {
     coop::leave();
+}
+
+// True while the game's title menu is on screen (updated within the last
+// half second), so the touch HUD can show only the buttons that menu uses.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_genisson_sotc_NativeGameActivity_nativeTitleMenuVisible(JNIEnv *, jclass)
+{
+    const long long seen = hostmenu::settings().titleMenuSeenMs.load(std::memory_order_relaxed);
+    const long long now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    return seen != 0 && now - seen < 500 ? JNI_TRUE : JNI_FALSE;
 }
