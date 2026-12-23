@@ -473,6 +473,38 @@ void register_ps2_memory_tests()
                          [&](uint32_t address, uint32_t value) { WRITE32(address, value); });
             checkWrapped(ramLo, [&](uint32_t address) { return READ64(address); },
                          [&](uint32_t address, uint64_t value) { WRITE64(address, value); });
+
+            // Byte and quadword stores reach RDRAM, the scratchpad and a TLB
+            // page through every segment, and leave their neighbours alone.
+            const auto checkStores = [&](uint32_t address, uint8_t *memory)
+            {
+                std::memset(memory - 16, 0xA5, 48);
+                unsigned evaluations = 0;
+                const auto nextAddress = [&]()
+                {
+                    ++evaluations;
+                    return address;
+                };
+                WRITE8(nextAddress() + 3u, 0x17Bu);
+                t.Equals(evaluations, 1u, "WRITE8 evaluates the address once");
+                uint8_t expected[48];
+                std::memset(expected, 0xA5, sizeof(expected));
+                expected[19] = 0x7Bu;
+                t.IsTrue(std::memcmp(memory - 16, expected, sizeof(expected)) == 0, "WRITE8 stores one byte");
+                WRITE128(nextAddress() + 9u, _mm_set_epi64x(static_cast<int64_t>(ramHi), static_cast<int64_t>(ramLo)));
+                t.Equals(evaluations, 2u, "WRITE128 evaluates the address once");
+                std::memcpy(expected + 16, &ramLo, 8);
+                std::memcpy(expected + 24, &ramHi, 8);
+                t.IsTrue(std::memcmp(memory - 16, expected, sizeof(expected)) == 0, "WRITE128 stores one aligned quadword");
+            };
+            constexpr uint32_t storeOffset = 0x4560u;
+            for (uint32_t base : {0u, PS2_EE_UNCACHED_RAM_MIRROR_BASE, PS2_KSEG0_BASE, 0xA0000000u})
+                checkStores(base + storeOffset, rdram + storeOffset);
+            checkStores(0x30100000u + storeOffset, rdram + 0x00100000u + storeOffset);
+            checkStores(PS2_SCRATCHPAD_BASE + 0x560u, mem.getScratchpad() + 0x560u);
+            checkStores(PS2_KSEG2_BASE + 0x560u, rdram + (tlbPage << 12u) + 0x560u);
+            WRITE128(PS2_RAM_SIZE - 16u, _mm_set_epi64x(static_cast<int64_t>(scratchHi), static_cast<int64_t>(scratchLo)));
+            t.Equals(static_cast<uint64_t>(PS2_EXTRACT_EPI64_1(READ128(PS2_RAM_SIZE - 1u))), scratchHi, "the last RDRAM quadword");
         });
 
         tc.Run("fast memory helpers wrap safely at RAM boundary", [](TestCase &t)
