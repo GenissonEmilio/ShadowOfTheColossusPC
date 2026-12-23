@@ -46,7 +46,7 @@
     {
       "id": "pal_renderer",
       "label": "PAL renderer",
-      "help": "Automatic selects the native renderer on Linux and GS compatibility on Windows. Choose GS compatibility if a scene has display issues.",
+      "help": "Automatic selects the native renderer. GS compatibility is much slower. Choose GS compatibility if a scene has display issues.",
       "in": "launcher",
       "defaults": { "pal_renderer": "\"auto\"" },
       "choices": [

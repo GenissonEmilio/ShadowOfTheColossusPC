@@ -73,7 +73,9 @@ class RecompLauncherTests(unittest.TestCase):
                   patch("model.subprocess.Popen", return_value=Mock(wait=Mock(return_value=0))) as play):
                 cases = (
                     ("linux", {}, "native"),
-                    ("win32", {}, "gs"),
+                    ("win32", {}, "native"),
+                    ("win32", {"pal_renderer": "auto"}, "native"),
+                    ("win32", {"pal_renderer": "gs"}, "gs"),
                     ("linux", {"pal_renderer": "native", "graphics_api": "vulkan"}, "native"),
                     ("win32", {"pal_renderer": "native"}, "native"),
                     ("linux", {"pal_renderer": "gs", "graphics_api": "opengl"}, "gs"),
