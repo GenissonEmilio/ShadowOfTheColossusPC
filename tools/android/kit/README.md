@@ -56,6 +56,9 @@ A batch can always run alone, and unusually large batches run in isolation.
 Retrying can reuse completed objects. When a relink is needed, a saved object
 plan skips source planning if the compiler, headers, recipe and generated
 files still match. Each object still passes its SHA-256 check before linking.
+The kit carries only the headers that game code reaches, so an update that
+changes the renderer, the menus or another part of the prebuilt runtime links
+again without compiling the game.
 An older preparation can reuse its objects while creating the plan on its
 first relink. Subsequent launches reuse the verified runner for the installed
 kit. Keep the launcher on screen
