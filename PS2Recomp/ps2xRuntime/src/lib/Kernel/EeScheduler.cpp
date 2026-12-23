@@ -7,6 +7,7 @@
 #include "runtime/ps2_thread_load.h"
 #if defined(__ANDROID__)
 #include "runtime/ps2_android_runtime.h"
+#include "../android_performance_hint.h"
 #endif
 
 #include <algorithm>
@@ -2074,6 +2075,9 @@ void EeScheduler::processDueDeadlines()
             if (now < pacingDeadline)
             {
                 ps2_load::Wait pacing;
+#if defined(__ANDROID__)
+                ps2x::android::hint::IdleScope hintIdle;
+#endif
                 m_eventCv.wait_until(lock, pacingDeadline, [this]()
                                      { return m_stateRequestPending.load(std::memory_order_acquire) || !m_events.empty() ||
                                               m_stopRequested.load(std::memory_order_acquire); });
@@ -2326,6 +2330,9 @@ void EeScheduler::waitForEvent()
     const bool signaled = [&]
     {
         ps2_load::Wait idle;
+#if defined(__ANDROID__)
+        ps2x::android::hint::IdleScope hintIdle;
+#endif
         return m_eventCv.wait_until(lock, hostDeadline, [this]()
                                     { return m_stateRequestPending.load(std::memory_order_acquire) || !m_events.empty() ||
                                              m_stopRequested.load(std::memory_order_acquire); });
@@ -2492,6 +2499,9 @@ void EeScheduler::idleWait()
                 until = std::min(until, item.hostDeadline);
         }
         ps2_load::Wait idle;
+#if defined(__ANDROID__)
+        ps2x::android::hint::IdleScope hintIdle;
+#endif
         const R5900Context *running = m_profileContext.exchange(nullptr, std::memory_order_relaxed);
         m_eventCv.wait_until(lock, until, [this]()
                              { return m_stateRequestPending.load(std::memory_order_acquire) || !m_events.empty() || m_stopRequested.load(std::memory_order_acquire); });

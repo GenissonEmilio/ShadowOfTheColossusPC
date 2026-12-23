@@ -50,6 +50,8 @@ final class OnDevicePreparation {
     private static final int BATCH_BYTES = 512 * 1024;
     static final String WORK_DIRECTORY = "work/o1";
     private static final String STATIC_WORK_DIRECTORY = "work/static-o1";
+    // -O1 keeps the one-time preparation short; -O2 made it longer for a
+    // small gain and preparation time must not regress.
     private static final String COMPILER_OPTIMIZATION = "-O1";
     private static final String SHARED_PREFIX = """
             #include "android_guest_memory.h"
@@ -77,6 +79,9 @@ final class OnDevicePreparation {
     private final IntConsumer progress;
     private String compilerKey;
     private String keyedCompilerRevision;
+    // Shared objects named by this build, and whether every stage was planned.
+    private final java.util.Set<Path> sharedObjects = new java.util.HashSet<>();
+    private boolean everyStagePlanned = true;
 
     private record PublishedRunner(Path path, String hash, Object identity, long size, FileTime modified) { }
 
@@ -123,6 +128,7 @@ final class OnDevicePreparation {
                 Files.deleteIfExists(directory.resolve(MANIFEST));
                 new OnDevicePreparation(context, directory, disc, progress).build(directory, runner);
             }
+            pruneEarlierPreparations(context, directory);
             progress.accept(100);
             return runner.toFile();
         } catch (OverlappingFileLockException error) {
@@ -131,6 +137,55 @@ final class OnDevicePreparation {
             Thread.currentThread().interrupt();
             throw new IOException("Preparation cancelled", error);
         }
+    }
+
+    /**
+     * Removes runners and work files of earlier preparation kits and compiler
+     * recipes once the current runner is ready. Each update otherwise kept a
+     * complete old build in the app's storage.
+     */
+    private static void pruneEarlierPreparations(Context context, Path current) {
+        Path root = context.getFilesDir().toPath().resolve("on-device");
+        if (!root.equals(current.getParent())) return;
+        List<Path> stale = new ArrayList<>();
+        try (var entries = Files.list(root)) {
+            entries.filter(entry -> !entry.equals(current)
+                            && entry.getFileName().toString().matches("[0-9a-f]{64}")
+                            && Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS))
+                    .forEach(stale::add);
+        } catch (IOException error) {
+            Log.w("SOTC", "Could not list earlier preparations", error);
+        }
+        // Test builds prepared at -O2 left these behind.
+        for (String name : new String[] {"work/o2", "work/static-o2"}) {
+            Path work = current.resolve(name);
+            if (Files.isDirectory(work, LinkOption.NOFOLLOW_LINKS)) stale.add(work);
+        }
+        for (Path directory : stale) {
+            try {
+                deleteTree(directory);
+            } catch (IOException error) {
+                Log.w("SOTC", "Could not remove " + directory.getFileName(), error);
+            }
+        }
+    }
+
+    private static void deleteTree(Path directory) throws IOException {
+        // Without FOLLOW_LINKS a link is removed and its target is never visited.
+        Files.walkFileTree(directory, new java.nio.file.SimpleFileVisitor<Path>() {
+            @Override public java.nio.file.FileVisitResult visitFile(Path file, BasicFileAttributes attrs)
+                    throws IOException {
+                Files.delete(file);
+                return java.nio.file.FileVisitResult.CONTINUE;
+            }
+
+            @Override public java.nio.file.FileVisitResult postVisitDirectory(Path dir, IOException error)
+                    throws IOException {
+                if (error != null) throw error;
+                Files.delete(dir);
+                return java.nio.file.FileVisitResult.CONTINUE;
+            }
+        });
     }
 
     private static Path versionDirectory(Context context) throws IOException {
@@ -230,6 +285,7 @@ final class OnDevicePreparation {
             }
         }
         publishRunner(directory, runner, ready);
+        if (everyStagePlanned) pruneSharedObjects();
         Log.i("SOTC", "Preparation published: total_ms=" + millisBetween(started, System.nanoTime()));
     }
 
@@ -243,6 +299,7 @@ final class OnDevicePreparation {
         long compiledAt = stageStarted;
         long linkedAt = stageStarted;
         boolean reused = isLibrary(runner);
+        everyStagePlanned &= !reused;
         if (!reused) {
             Path generated = generate(index, stage, staticModules);
             if (generated == null) return null;
@@ -526,7 +583,32 @@ final class OnDevicePreparation {
 
     private Path objectPath(Path directory, String key, boolean reusable) {
         Path bucket = reusable ? objectCache.resolve(key.substring(0, 2)) : directory;
-        return bucket.resolve(key + ".o");
+        Path object = bucket.resolve(key + ".o");
+        if (reusable) sharedObjects.add(object);
+        return object;
+    }
+
+    /** Drops shared objects of earlier kits and compiler recipes that this build no longer names. */
+    private void pruneSharedObjects() {
+        if (sharedObjects.isEmpty() || !Files.isDirectory(objectCache, LinkOption.NOFOLLOW_LINKS)) return;
+        long removed = 0;
+        try (var buckets = Files.list(objectCache)) {
+            for (Path bucket : (Iterable<Path>) buckets::iterator) {
+                if (!Files.isDirectory(bucket, LinkOption.NOFOLLOW_LINKS)) continue;
+                try (var entries = Files.list(bucket)) {
+                    for (Path object : (Iterable<Path>) entries::iterator) {
+                        if (object.getFileName().toString().endsWith(".o") && !sharedObjects.contains(object)
+                                && Files.isRegularFile(object, LinkOption.NOFOLLOW_LINKS)) {
+                            removed += Files.size(object);
+                            Files.delete(object);
+                        }
+                    }
+                }
+            }
+        } catch (IOException error) {
+            Log.w("SOTC", "Could not prune shared objects", error);
+        }
+        Log.i("SOTC", "Preparation removed unused shared objects: bytes=" + removed);
     }
 
     private List<Path> verifiedObjects(List<StageObjectCache.ObjectBatch> cached, Path directory)

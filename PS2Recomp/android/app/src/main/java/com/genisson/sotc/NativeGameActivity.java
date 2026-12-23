@@ -387,6 +387,9 @@ public final class NativeGameActivity extends NativeActivity {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         WindowManager.LayoutParams params = window.getAttributes();
         params.layoutInDisplayCutoutMode = cutoutMode();
+        // A 90-144 Hz panel would show each game picture several times and
+        // keep the GPU and display at full rate. 60 Hz is enough.
+        params.preferredDisplayModeId = preferredDisplayMode();
         window.setAttributes(params);
         if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false);
         if (Build.VERSION.SDK_INT < 35) {
@@ -394,6 +397,23 @@ public final class NativeGameActivity extends NativeActivity {
             window.setNavigationBarColor(Color.TRANSPARENT);
         }
         updateSystemBars();
+    }
+
+    private int preferredDisplayMode() {
+        Display display = Build.VERSION.SDK_INT >= 30 ? getDisplay() : getWindowManager().getDefaultDisplay();
+        if (display == null) return 0;
+        Display.Mode current = display.getMode();
+        Display.Mode[] modes = display.getSupportedModes();
+        int[] widths = new int[modes.length], heights = new int[modes.length];
+        float[] rates = new float[modes.length];
+        for (int i = 0; i < modes.length; ++i) {
+            widths[i] = modes[i].getPhysicalWidth();
+            heights[i] = modes[i].getPhysicalHeight();
+            rates[i] = modes[i].getRefreshRate();
+        }
+        int index = DisplayPacing.preferredMode(widths, heights, rates,
+                current.getPhysicalWidth(), current.getPhysicalHeight());
+        return index < 0 ? 0 : modes[index].getModeId();
     }
 
     @Override public void onWindowAttributesChanged(WindowManager.LayoutParams params) {
@@ -445,6 +465,14 @@ public final class NativeGameActivity extends NativeActivity {
     @Override public void surfaceCreated(SurfaceHolder holder) {
         Rect frame = holder.getSurfaceFrame();
         updateSurfaceAspect(frame.width(), frame.height());
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                holder.getSurface().setFrameRate(DisplayPacing.GAME_HZ,
+                        android.view.Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+            } catch (RuntimeException ignored) {
+                // The display mode request above still applies.
+            }
+        }
         super.surfaceCreated(holder);
     }
 

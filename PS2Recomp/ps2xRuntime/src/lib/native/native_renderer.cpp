@@ -1078,7 +1078,11 @@ namespace native_renderer
                 {
                     std::unique_lock<std::mutex> lock(mutex);
                     while (todo.empty())
+#if defined(__vita__)
                         wake.wait_for(lock, std::chrono::milliseconds(2));
+#else
+                        wake.wait(lock); // an idle worker no longer wakes 500 times a second
+#endif
                     job = std::move(todo.front());
                     todo.pop_front();
                 }

@@ -11,6 +11,8 @@
     <application android:label="@string/app_name" android:icon="@drawable/ic_colossus"
         android:theme="@android:style/Theme.Material.NoActionBar" android:isGame="true"
         android:appCategory="game" android:allowBackup="false" android:supportsRtl="true">
+        <!-- Lets simpleperf and Perfetto profile release builds over adb (API 29+). -->
+        <profileable android:shell="true" />
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|screenLayout|uiMode">
             <intent-filter>

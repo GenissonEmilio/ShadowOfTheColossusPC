@@ -252,7 +252,7 @@ namespace
                     continue;
                 if (name == "SOTC_RENDER_THREAD" || name == "SOTC_REUSE_NATIVE_FRAME" ||
                     name == "SOTC_ANDROID_FRAME_STATS" || name == "SOTC_ANDROID_SHARED_WAIT" ||
-                    name == "SOTC_GL_ALPHA_PHASE_PAIR" ||
+                    name == "SOTC_GL_ALPHA_PHASE_PAIR" || name == "SOTC_GL_ALPHA_FAST" ||
                     name == "SOTC_ANDROID_VULKAN_READBACK" || name == "SOTC_ANDROID_VULKAN_COMPARE" ||
                     name == "SOTC_ANDROID_VULKAN_DIRECT" ||
                     (name == "SOTC_GL_MEM_LOG" && value == "1"))

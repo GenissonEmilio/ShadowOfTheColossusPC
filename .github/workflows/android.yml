@@ -87,15 +87,17 @@ jobs:
             PS2Recomp/android/app/src/main/java/com/genisson/sotc/DiscRepository.java \
             PS2Recomp/android/app/src/main/java/com/genisson/sotc/StageObjectCache.java \
             PS2Recomp/android/app/src/main/java/com/genisson/sotc/PreparationWorkers.java \
+            PS2Recomp/android/app/src/main/java/com/genisson/sotc/DisplayPacing.java \
             tests/android/TouchInputStateTest.java tests/android/ControllerMappingTest.java tests/android/DiscImageImporterTest.java \
             tests/android/DiscRepositoryTest.java tests/android/StageObjectCacheTest.java \
-            tests/android/PreparationWorkersTest.java
+            tests/android/PreparationWorkersTest.java tests/android/DisplayPacingTest.java
           java -cp /tmp/sotc-java-tests com.genisson.sotc.TouchInputStateTest
           java -cp /tmp/sotc-java-tests com.genisson.sotc.ControllerMappingTest
           java -cp /tmp/sotc-java-tests com.genisson.sotc.DiscImageImporterTest
           java -cp /tmp/sotc-java-tests com.genisson.sotc.DiscRepositoryTest
           java -cp /tmp/sotc-java-tests com.genisson.sotc.StageObjectCacheTest
           java -cp /tmp/sotc-java-tests com.genisson.sotc.PreparationWorkersTest
+          java -cp /tmp/sotc-java-tests com.genisson.sotc.DisplayPacingTest
       - name: Compile ARM64 runtime and Android instrumentation without game data
         working-directory: PS2Recomp/android
         run: bash gradlew assembleDebug assembleDebugAndroidTest lintDebug --no-daemon --max-workers=2

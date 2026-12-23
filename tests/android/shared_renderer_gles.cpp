@@ -42,6 +42,8 @@ constexpr GLsizei kDisjointVertices = 18;
 std::atomic<bool> countAlphaDraws{false};
 std::atomic<unsigned> alphaDraws{0};
 std::atomic<unsigned> groupedAlphaDraws{0};
+std::atomic<unsigned> wholeMeshAlphaDraws{0};
+constexpr GLsizei kWholeMeshVertices = 21; // checkAlphaDepth's seven triangles
 
 void require(bool ok, const char *label)
 {
@@ -423,6 +425,7 @@ void checkAlphaDepth(bool probe)
     }
     alphaDraws = 0;
     groupedAlphaDraws = 0;
+    wholeMeshAlphaDraws = 0;
     countAlphaDraws = true;
     finish(kSide);
     countAlphaDraws = false;
@@ -436,9 +439,12 @@ void checkAlphaDepth(bool probe)
     for (const uint8_t byte : pixels) hash = (hash ^ byte) * 1099511628211ull;
     std::printf("alpha/depth probe=%u: %u GL draws, %u six-triangle draws, RGBA hash %016llx\n",
                 static_cast<unsigned>(probe), alphaDraws.load(), groupedAlphaDraws.load(), static_cast<unsigned long long>(hash));
-    const unsigned expectedGroups = alphaPhasesPaired() ? 1u : alphaBatchingEnabled() ? 2u : 0u;
-    require(groupedAlphaDraws == expectedGroups,
-            "six disjoint triangles share both phases, or share the depth phase with the next triangle");
+    // An opaque mesh's depth writes overwrite earlier colour, so with batching
+    // its seven triangles are one depth draw and one colour draw (as on
+    // desktop) and no six-triangle range is left to group.
+    const unsigned expectedWholeMesh = alphaBatchingEnabled() ? 2u : 0u;
+    require(groupedAlphaDraws == 0u && wholeMeshAlphaDraws == expectedWholeMesh,
+            "an opaque alpha-tested mesh takes one depth draw and one colour draw when batched");
 }
 
 void checkPairedAlphaDepth()
@@ -491,8 +497,14 @@ void checkPairedAlphaDepth()
             const auto grouped = render(true, probeDepth, pairedDraws);
             const auto ordered = render(false, probeDepth, orderedDraws);
             require(grouped == ordered, "pairing preserves every RGBA byte across overlapping triangles and the depth probe");
+            // Opaque depth writers overwrite earlier colour: batched, the
+            // grouped mesh is one depth draw and one colour draw (as on desktop),
+            // fewer than the separate triangles take.
+            const bool overwrites = blend == Blend::Opaque && alphaBatchingEnabled();
             const unsigned expectedSavings = alphaPhasesPaired() ? triangles.size() / 3u - 1u : 0u;
-            require(pairedDraws + expectedSavings == orderedDraws, "phase pairing combines GL ranges only when enabled");
+            require(overwrites ? orderedDraws > pairedDraws
+                               : pairedDraws + expectedSavings == orderedDraws,
+                    "phase pairing combines GL ranges only when enabled");
             std::printf("phase pairing blend=%u probe=%u: %u versus %u GL draws, identical RGBA\n",
                         static_cast<unsigned>(blend), static_cast<unsigned>(probeDepth), pairedDraws, orderedDraws);
         }
@@ -535,6 +547,54 @@ void checkMixedVertexAlphaDepth()
     pixelIs(grouped, kSide, 6, 40, {200, 0, 0, 255}, "the first uniform triangle writes depth");
     pixelIs(grouped, kSide, 28, 40, {200, 0, 0, 255}, "the second uniform triangle writes depth");
     pixelIs(grouped, kSide, 48, 40, {0, 0, 220, 255}, "the final low-alpha triangle leaves depth available");
+}
+
+void checkKeptMeshes()
+{
+    // Kept meshes (on Android: ranges of shared vertex pages) draw their own
+    // vertices; a replaced mesh's old range is reused only after the frames
+    // that may still read it, and reusing it leaves the other meshes intact.
+    DrawState state;
+    state.blend = native_renderer::Blend::Opaque;
+    state.order = 2;
+    const Pixel green{0, 180, 0, 64}, blue{0, 0, 220, 64};
+    const auto band = [](float bottom, float top, Pixel colour) {
+        return std::array<Vertex, 6>{vertex(-1, bottom, 2, colour), vertex(1, bottom, 2, colour), vertex(1, top, 2, colour),
+                                     vertex(-1, bottom, 2, colour), vertex(1, top, 2, colour), vertex(-1, top, 2, colour)};
+    };
+    constexpr uint64_t lowerId = 1u << 20, upperId = lowerId + 1, spareId = lowerId + 2, lateId = lowerId + 3;
+    for (int frame = 0; frame < 8; ++frame)
+    {
+        native_renderer::beginFrame();
+        if (frame == 0)
+        {
+            const auto l = band(-1, 0, lower), u = band(0, 1, upper);
+            native_renderer::uploadMesh(lowerId, l.data(), 6);
+            native_renderer::uploadMesh(upperId, u.data(), 6);
+        }
+        if (frame == 2)
+        {
+            const auto l = band(-1, 0, green), spare = band(-1, 1, blue);
+            native_renderer::uploadMesh(lowerId, l.data(), 6);
+            native_renderer::uploadMesh(spareId, spare.data(), 6);
+        }
+        if (frame == 6)
+        {
+            const auto late = band(-1, -0.5f, blue); // may take the lower band's first range now
+            native_renderer::uploadMesh(lateId, late.data(), 6);
+        }
+        native_renderer::draw(lowerId, projection, state);
+        native_renderer::draw(upperId, projection, state);
+        if (frame >= 6)
+            native_renderer::draw(lateId, projection, state);
+        finish(kSide);
+        const auto pixels = diagnosticFrame(kSide);
+        pixelIs(pixels, kSide, 32, 0, {216, 48, 72, 126}, "a kept mesh keeps its vertices while others change");
+        pixelIs(pixels, kSide, 32, 40, frame < 2 ? Pixel{32, 104, 192, 193} : Pixel{0, 180, 0, 128},
+                "a replaced kept mesh draws its new vertices");
+        if (frame >= 6)
+            pixelIs(pixels, kSide, 32, kSide - 1, {0, 0, 220, 128}, "a reused range draws the new mesh");
+    }
 }
 
 void checkEffectTargets()
@@ -604,6 +664,7 @@ extern "C" void __wrap_glDrawArrays(GLenum mode, GLint first, GLsizei count)
         require(attachments == 0, "the linked draw program has released its shader objects");
         ++alphaDraws;
         if (count == kDisjointVertices) ++groupedAlphaDraws;
+        if (count == kWholeMeshVertices) ++wholeMeshAlphaDraws;
     }
     __real_glDrawArrays(mode, first, count);
 }
@@ -613,6 +674,9 @@ int main(int argc, char **argv)
     const bool shared = argc == 1;
     require(shared || (argc == 2 && std::string_view(argv[1]) == "cpu"), "usage: shared_renderer_gles [cpu]");
     setenv("SOTC_ANDROID_FRAME_STATS", "1", 1);
+    // These checks compare exact submission order; the phones' faster
+    // normal-blend alpha path is an approximation measured on the device.
+    setenv("SOTC_GL_ALPHA_FAST", "0", 0);
     EGLFixture egl(shared);
     native_renderer::updateTuning([](native_renderer::Tuning &tuning) {
         tuning.renderThread = true;
@@ -627,6 +691,7 @@ int main(int argc, char **argv)
     checkAlphaDepth(true);
     checkPairedAlphaDepth();
     checkMixedVertexAlphaDepth();
+    checkKeptMeshes();
     checkEffectTargets();
     std::printf("PASS: native Android GLES renderer, %s presentation and alpha/depth ordering\n", shared ? "shared" : "CPU");
 }

@@ -343,6 +343,21 @@ replace_android_source([=[    InitPlatform();
     //--------------------------------------------------------------]=] [=[    if (InitPlatform() != 0) return;
     //--------------------------------------------------------------]=])
 
+# The frame limiter spun on a CPU core for the last 5% of every wait, which
+# kept a fast core awake on phones. Sleep the whole wait instead.
+replace_android_source([=[    #if defined(SUPPORT_PARTIALBUSY_WAIT_LOOP)
+        double sleepSeconds = seconds - seconds*0.05;  // NOTE: We reserve a percentage of the time for busy waiting
+    #else]=] [=[    #if defined(SUPPORT_PARTIALBUSY_WAIT_LOOP) && !defined(PLATFORM_ANDROID)
+        double sleepSeconds = seconds - seconds*0.05;  // NOTE: We reserve a percentage of the time for busy waiting
+    #else]=])
+replace_android_source([=[    #if defined(SUPPORT_PARTIALBUSY_WAIT_LOOP)
+        while (GetTime() < destinationTime) { }
+    #endif
+#endif]=] [=[    #if defined(SUPPORT_PARTIALBUSY_WAIT_LOOP) && !defined(PLATFORM_ANDROID)
+        while (GetTime() < destinationTime) { }
+    #endif
+#endif]=])
+
 if(NOT source STREQUAL original)
     file(WRITE "${path}" "${source}")
 endif()

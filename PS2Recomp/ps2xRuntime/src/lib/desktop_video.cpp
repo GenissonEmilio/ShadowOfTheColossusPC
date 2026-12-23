@@ -501,7 +501,11 @@ void updatePresentation(bool vsync, bool cap30, bool frameGeneration, bool visib
 #if defined(__ANDROID__)
     const EGLSurface surface = eglGetCurrentSurface(EGL_DRAW);
     const unsigned int generation = sotcAndroidSurfaceGeneration();
-    const int wantedInterval = vsync ? 1 : 0;
+    // Phones often refresh at 90 to 144 Hz. The game makes at most 60
+    // pictures a second, so each swap spans whole refreshes instead of
+    // drawing and composing the same picture two or more times.
+    const int displayHz = std::max(30, static_cast<int>(std::lround(ps2x::android::displayRefreshRate())));
+    const int wantedInterval = vsync ? androidSwapInterval(displayHz, cap30, frameGeneration) : 0;
     if (surface == EGL_NO_SURFACE)
     {
         swapSurface = EGL_NO_SURFACE;
@@ -550,7 +554,8 @@ void updatePresentation(bool vsync, bool cap30, bool frameGeneration, bool visib
     if ((vsync || softwareVsync || frameGeneration) && now >= nextRefreshCheck)
     {
 #if defined(__ANDROID__)
-        refreshRate = static_cast<int>(std::lround(ps2x::android::displayRefreshRate()));
+        // The rate one swap interval presents at.
+        refreshRate = displayHz / std::max(1, wantedInterval);
 #else
         refreshRate = GetMonitorRefreshRate(GetCurrentMonitor());
 #endif
@@ -560,7 +565,13 @@ void updatePresentation(bool vsync, bool cap30, bool frameGeneration, bool visib
     // Leave headroom above the monitor clock to avoid a second limiter
     // making synchronized swaps miss refreshes. Bound the frame rate even
     // when a driver or virtual display ignores the requested swap interval.
+#if defined(__ANDROID__)
+    // With a matching swap interval the display paces the 30 fps cap. A
+    // second limiter at exactly 30 would make swaps miss refreshes.
+    int limit = presentationLimit(refreshRate, vsync, cap30 && !vsync, frameGeneration);
+#else
     int limit = presentationLimit(refreshRate, vsync, cap30, frameGeneration);
+#endif
 #if defined(_WIN32) && !defined(__linux__)
     if (softwareVsync)
         limit = softwareVsyncLimit(refreshRate, cap30, frameGeneration);
