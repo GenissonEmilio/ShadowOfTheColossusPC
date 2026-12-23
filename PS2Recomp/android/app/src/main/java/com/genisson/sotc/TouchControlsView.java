@@ -102,6 +102,7 @@ public final class TouchControlsView extends View {
     private boolean showMenuButton;
     private boolean menuMode;
     private boolean editing;
+    private boolean editorFinishHint = true;
     private boolean cameraIdlePosted;
     private boolean touchSequence;
     private int menuPointer = -1;
@@ -203,14 +204,14 @@ public final class TouchControlsView extends View {
 
     private float labelSize(Control control, String text) {
         float radius = control.radius;
-        float preferred = Math.max(radius * .365f, textPixels(10));
-        return fitText(text, Math.min(preferred, radius * .49f), radius * 1.54f, radius * .42f);
+        float preferred = Math.max(radius * .40f, textPixels(12.5f));
+        return fitText(text, Math.min(preferred, radius * .52f), radius * 1.50f, radius * .46f);
     }
 
     private float labelBaseline(Control control, String text, float size) {
         paint.setTextSize(size);
         paint.getTextBounds(text, 0, text.length(), textBounds);
-        return control.radius * .50f - textBounds.exactCenterY();
+        return control.radius * .47f - textBounds.exactCenterY();
     }
 
     private float textPixels(float sp) {
@@ -254,6 +255,12 @@ public final class TouchControlsView extends View {
             notifySelection();
             layoutControls();
         }
+    }
+
+    /** Off when the screen around the editor already offers a way to finish. */
+    void setEditorFinishHint(boolean visible) {
+        editorFinishHint = visible;
+        redraw();
     }
 
     void setEditorListener(EditorListener listener) {
@@ -942,10 +949,11 @@ public final class TouchControlsView extends View {
         paint.setTextSize(editorDragSize);
         fill(GLYPH, .95f);
         float x = (safeLeft + safeRight) / 2;
-        float y = safeTop + (safeBottom - safeTop) * .42f;
+        float y = safeTop + (safeBottom - safeTop) * .30f;
         canvas.drawText(editorDrag, x, y, paint);
+        if (!editorFinishHint) return;
         paint.setTextSize(editorFinishSize);
-        fill(GLYPH, .68f);
+        fill(GLYPH, .8f);
         canvas.drawText(editorFinish, x, y + Math.max(shortSide * .045f, editorFinishSize * 1.25f), paint);
     }
 
@@ -1022,12 +1030,12 @@ public final class TouchControlsView extends View {
         float visibility = visibility();
         drawRim(canvas, visibility, pressed || dragControl == control, control);
         if (control == menu) {
-            canvas.translate(0, -.18f);
-            canvas.scale(.72f, .72f);
+            canvas.translate(0, -.26f);
+            canvas.scale(.66f, .66f);
             stroke(GLYPH, visibility, .052f);
             drawSigil(canvas);
         } else if (menuLabels(control)) {
-            canvas.translate(0, -.20f);
+            canvas.translate(0, -.26f);
             stroke(GLYPH, visibility, .07f);
             path.rewind();
             if (control.button == TouchInputState.CROSS) {
@@ -1045,7 +1053,8 @@ public final class TouchControlsView extends View {
             }
             canvas.drawPath(path, paint);
         } else {
-            canvas.translate(0, -.20f);
+            canvas.translate(0, -.26f);
+            canvas.scale(.94f, .94f);
             drawButtonSymbol(canvas, control.button, pressed ? GLYPH_PRESSED : GLYPH, visibility);
         }
         canvas.restore();
@@ -1059,7 +1068,7 @@ public final class TouchControlsView extends View {
                     LABEL_SHADOW);
             if (control.button == TouchInputState.L1) {
                 paint.setTextSize(control.radius * .54f);
-                canvas.drawText("L1", control.x, control.y - control.radius * .03f, paint);
+                canvas.drawText("L1", control.x, control.y - control.radius * .08f, paint);
             }
             boolean menuText = menuLabels(control);
             paint.setTextSize(menuText ? control.menuLabelSize : control.labelSize);

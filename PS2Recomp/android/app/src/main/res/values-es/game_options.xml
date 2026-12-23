@@ -75,6 +75,7 @@
     <string name="game_renderer_vulkan_fallback">Vulkan no está disponible. El juego está usando OpenGL ES.</string>
     <string name="game_cap30">Limitar a 30 FPS</string>
     <string name="game_show_fps">Mostrar FPS</string>
+    <string name="game_fps_position">Posición de los FPS</string>
     <string name="game_volume">Volumen</string>
     <string name="game_menu_language">Idioma del menú</string>
     <string name="game_follow_launcher">Igual que la aplicación</string>
@@ -124,6 +125,13 @@
         <item>PS2</item>
         <item>Alta</item>
         <item>Muy alta</item>
+    </string-array>
+    <string-array name="game_fps_positions">
+        <item>Arriba a la izquierda</item>
+        <item>Arriba a la derecha</item>
+        <item>Abajo a la izquierda</item>
+        <item>Abajo en el centro</item>
+        <item>Abajo a la derecha</item>
     </string-array>
     <string-array name="game_screen_modes">
         <item>Pantalla ancha adaptativa</item>

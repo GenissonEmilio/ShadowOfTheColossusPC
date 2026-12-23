@@ -8,7 +8,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
-import android.content.res.ColorStateList;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -94,7 +93,7 @@ final class LauncherControls {
     }
 
     void show(Runnable onDismissed) {
-        dialog = new Dialog(activity, android.R.style.Theme_Material_NoActionBar) {
+        dialog = new Dialog(activity, R.style.SotcTheme) {
             @Override public boolean dispatchKeyEvent(KeyEvent event) {
                 int key = event.getKeyCode();
                 if (key == KeyEvent.KEYCODE_BACK || key == KeyEvent.KEYCODE_ESCAPE) {
@@ -166,7 +165,8 @@ final class LauncherControls {
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(20), dp(12), dp(20), dp(12));
         add(root, header, 0);
-        back = LauncherScreen.action(activity, text(R.string.launcher_settings_back_button, "").trim(), 0);
+        back = LauncherScreen.action(activity, "", R.drawable.ic_launcher_back);
+        back.setCompoundDrawablePadding(0);
         LauncherScreen.styleAction(back, false);
         back.setMinimumWidth(dp(48));
         back.setContentDescription(text(R.string.game_menu_back));
@@ -223,14 +223,14 @@ final class LauncherControls {
         deviceName.setAccessibilityHeading(true);
         add(panel, deviceName, 0);
         chooseDevice = button(panel, R.string.controller_choose, false, this::chooseDevice);
-        status = label("", 14, LauncherScreen.GOLD);
+        status = label("", 15, LauncherScreen.GOLD);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         add(panel, status, 6);
         preview = new ControllerPreviewView(activity);
         preview.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         add(panel, preview, 8);
         add(panel, buildTouchPreview(), 8);
-        activityLabel = label("", 14, LauncherScreen.MUTED);
+        activityLabel = label("", 15, LauncherScreen.MUTED);
         activityLabel.setMinLines(2);
         add(panel, activityLabel, 2);
         testInput = button(panel, R.string.controller_test, false, () -> setTesting(!testing));
@@ -247,18 +247,13 @@ final class LauncherControls {
             scroll.scrollTo(0, 0);
         });
         automatic = button(settings, R.string.controller_restore, false, this::confirmReset);
-        deadzoneValue = label("", 15, LauncherScreen.CREAM);
+        deadzoneValue = label("", 16, LauncherScreen.CREAM);
         deadzoneValue.setLabelFor(View.generateViewId());
         add(settings, deadzoneValue, 16);
-        deadzone = new SeekBar(activity);
+        deadzone = LauncherScreen.slider(activity);
         deadzone.setId(deadzoneValue.getLabelFor());
         deadzone.setContentDescription(text(R.string.controller_deadzone_label));
         deadzone.setMax(MAX_DEADZONE_PERCENT);
-        deadzone.setMinimumHeight(dp(48));
-        ColorStateList accent = ColorStateList.valueOf(LauncherScreen.GOLD);
-        deadzone.setProgressTintList(accent);
-        deadzone.setThumbTintList(accent);
-        deadzone.setProgressBackgroundTintList(ColorStateList.valueOf(BORDER));
         deadzone.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                 setText(deadzoneValue, text(R.string.controller_deadzone_value, progress));
@@ -297,7 +292,7 @@ final class LauncherControls {
             } else showError(R.string.controller_save_failed);
         });
         button(wizard, R.string.controller_cancel_mapping, false, this::goBack);
-        error = label("", 14, 0xfff1af9d);
+        error = label("", 15, 0xfff1af9d);
         error.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         error.setVisibility(View.GONE);
         add(actions, error, 8);
@@ -379,23 +374,19 @@ final class LauncherControls {
 
     private void touchSlider(LinearLayout parent, int name, int unit, float value, float min, float max,
             float step, Consumer<Float> change) {
-        TextView label = label(sliderText(name, unit, value), 15, LauncherScreen.CREAM);
+        TextView label = label("", 16, LauncherScreen.CREAM);
+        label.setText(sliderText(name, unit, value));
         label.setLabelFor(View.generateViewId());
         add(parent, label, 14);
-        SeekBar seek = new SeekBar(activity);
+        SeekBar seek = LauncherScreen.slider(activity);
         seek.setId(label.getLabelFor());
         seek.setContentDescription(text(name));
         seek.setMax(Math.round((max - min) / step));
         seek.setProgress(Math.round((value - min) / step));
-        seek.setMinimumHeight(dp(48));
-        ColorStateList accent = ColorStateList.valueOf(LauncherScreen.GOLD);
-        seek.setProgressTintList(accent);
-        seek.setThumbTintList(accent);
-        seek.setProgressBackgroundTintList(ColorStateList.valueOf(BORDER));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                 float next = min + step * progress;
-                setText(label, sliderText(name, unit, next));
+                label.setText(sliderText(name, unit, next));
                 if (fromUser) {
                     change.accept(next);
                     touchChanged.run();
@@ -407,17 +398,13 @@ final class LauncherControls {
         add(parent, seek, 0);
     }
 
-    private String sliderText(int name, int unit, float value) {
+    private CharSequence sliderText(int name, int unit, float value) {
         String amount = unit == R.string.game_percent ? text(unit, Math.round(value * 100)) : text(unit, value);
-        return text(R.string.game_option_value, text(name), amount);
+        return LauncherScreen.optionValue(labels, text(name), amount);
     }
 
     private void touchToggle(LinearLayout parent, int name, boolean checked, Consumer<Boolean> change) {
-        CheckBox check = new CheckBox(activity);
-        check.setText(text(name));
-        check.setTextColor(LauncherScreen.CREAM);
-        check.setButtonTintList(ColorStateList.valueOf(LauncherScreen.GOLD));
-        check.setMinHeight(dp(48));
+        CheckBox check = LauncherScreen.toggle(activity, text(name));
         check.setChecked(checked);
         check.setOnCheckedChangeListener((view, value) -> {
             change.accept(value);
@@ -672,11 +659,7 @@ final class LauncherControls {
     }
 
     private TextView label(String value, int size, int color) {
-        TextView view = new TextView(activity);
-        view.setText(value);
-        view.setTextSize(size);
-        view.setTextColor(color);
-        return view;
+        return LauncherScreen.label(activity, value, size, color);
     }
 
     private static void setText(TextView view, String value) {

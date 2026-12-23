@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="SotcTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#DDBF83</item>
+        <item name="android:colorPrimary">#161411</item>
+        <item name="android:colorPrimaryDark">#161411</item>
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:textColorPrimary">#F5EADA</item>
+        <item name="android:textColorSecondary">#C1B4A0</item>
+        <item name="android:alertDialogTheme">@style/SotcDialog</item>
+    </style>
+    <style name="SotcDialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#DDBF83</item>
+        <item name="android:windowBackground">@drawable/launcher_dialog</item>
+        <item name="android:textColorPrimary">#F5EADA</item>
+        <item name="android:textColorSecondary">#C1B4A0</item>
+        <item name="android:textColorAlertDialogListItem">#F5EADA</item>
+        <item name="android:buttonBarButtonStyle">@style/SotcDialogButton</item>
+    </style>
+    <style name="SotcDialogButton" parent="@android:style/Widget.Material.Button.Borderless.Colored">
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:minWidth">72dp</item>
+    </style>
+</resources>
