@@ -75,7 +75,7 @@ int main() {
                        {-1,-1,0,0,0,1,0,0,0,255,0,128}, {1,1,0,0,0,1,1,1,0,255,0,128}, {-1,1,0,0,0,1,0,1,0,255,0,128}};
     native_renderer::uploadMesh(7, world, 6);
     float clip[16] = {worldW,0,0,0,0,worldW,0,0,0,0,1,0,0,0,0,worldW};
-    enum class Overlay { None, ScreenCopy, WorldEffect, OtherContext, NoTest };
+    enum class Overlay { None, ScreenCopy, ParticleDistortion, WorldEffect, OtherContext, NoTest };
     auto frame = [&](Overlay overlay) {
         native_renderer::beginFrame();
         native_renderer::DrawState state; state.order = 2; state.blend = native_renderer::Blend::Opaque;
@@ -93,6 +93,35 @@ int main() {
             };
             vertex(1792, 1824, 0, 0); vertex(2304, 1824, 1, 0);
             vertex(1792, 2272, 0, 1); vertex(2304, 2272, 1, 1);
+            flush2D();
+        } else if (overlay == Overlay::ParticleDistortion) {
+            // 0x113e218's strip through the real glEnd hook. No texture request
+            // precedes it: sampling anything but the screen leaves red.
+            g_2d = {}; g_layers = {19}; g_requested = 0;
+            constexpr uint32_t packet = 0x20000;
+            uint32_t offset = packet + 0x20u;
+            auto writeReg = [&](uint32_t reg, uint64_t value) {
+                std::memcpy(ram.data() + offset, &value, 8);
+                std::memcpy(ram.data() + offset + 8u, &reg, 4);
+                offset += 16u;
+            };
+            writeReg(0x47u, 0x5164Au); writeReg(0x42u, 0x44u); writeReg(0, 0x5Cu);
+            auto vertex = [&](uint32_t x, uint32_t y, float u, float v) {
+                uint64_t st; float uv[2] = {u,v}; std::memcpy(&st, uv, 8);
+                writeReg(2, st);
+                writeReg(1, (uint64_t{0x3F800000u} << 32) | 0x80000080u);
+                writeReg(4, uint64_t{x * 16u} | (uint64_t{y * 16u} << 16) | (uint64_t{0xFFFFFFu} << 32));
+            };
+            vertex(1792, 1824, 0, 0); vertex(2304, 1824, 1, 0);
+            vertex(1792, 2272, 0, 1); vertex(2304, 2272, 1, 1);
+            std::memcpy(ram.data() + 0x01186398u, &packet, 4);
+            std::memcpy(ram.data() + 0x01186394u, &offset, 4);
+            g_glEnd = [](uint8_t *, R5900Context *, PS2Runtime *) {};
+            R5900Context context{};
+            SET_GPR_U32(&context, 31, 0x0113E66Cu);
+            glEndHook(ram.data(), &context, nullptr);
+            check(g_2d.batchHeader == kScreenCopy && g_requested == 0u,
+                  "particle distortion samples the screen and leaves the requested texture alone");
             flush2D();
         } else if (overlay != Overlay::None) {
             g_2d = {};
@@ -131,6 +160,8 @@ int main() {
     std::printf("screen-copy pixel: RGB %d %d %d\n", corrected[0], corrected[1], corrected[2]);
     check(corrected[0] <= 1 && corrected[0] >= 0 && corrected[1] <= 1 && corrected[2] <= 1,
           "GPU: maximum-Z screen copy passes in front of near world geometry");
+    const auto distortion = frame(Overlay::ParticleDistortion);
+    check(distortion == corrected, "GPU: particle distortion shows the copied screen, not a flat or stale texture");
     const auto depthTested = frame(Overlay::WorldEffect);
     const auto otherContext = frame(Overlay::OtherContext);
     const auto noTest = frame(Overlay::NoTest);

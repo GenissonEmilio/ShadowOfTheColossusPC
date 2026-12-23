@@ -3528,7 +3528,11 @@ namespace sotc_native
             captureBossFan(start, end);
         // 0x10f3fb0's strips (the heat haze behind the bird) sample the copy
         // of the screen 0x10f37c8 made in their layer (UV in its 256 x 256 texels).
-        const bool haze = ra >= 0x010F3FB0u && ra < 0x010F4890u;
+        // 0x113e218's fans and strips (the particle emitters' air distortion, layer
+        // 19) sample a copy of the screen too: their ST is the vertex's own place
+        // on it, and 0x1142230 binds it without a texture request, so g_requested
+        // still names another draw's texture.
+        const bool haze = (ra >= 0x010F3FB0u && ra < 0x010F4890u) || (ra >= 0x0113E218u && ra < 0x0113E6C8u);
         const uint32_t requested = g_requested;
         if (haze)
             g_requested = kScreenCopy;
