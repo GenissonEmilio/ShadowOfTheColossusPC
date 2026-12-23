@@ -509,6 +509,38 @@ namespace sotc_native
         return h;
     }
 
+    // Whether bytes are still the same: contentHash's mix over four lanes at
+    // once (its multiplications wait for each other), about four times as
+    // fast. Another value than contentHash's: for keys that stay in memory.
+    // A texture's key is also its replacement file's name, so it is not one.
+    uint64_t checkHash(uint32_t addr, uint32_t bytes, uint64_t h)
+    {
+        addr &= 0x1FFFFFCu;
+        if (bytes < 64u || addr + bytes > 0x2000000u)
+            return contentHash(addr, bytes, h);
+        const auto mix = [](uint64_t &lane, uint64_t v)
+        {
+            lane = (lane ^ v) * 0x100000001b3ull;
+            lane ^= lane >> 29;
+        };
+        uint64_t a = h, b = h ^ 0x9E3779B97F4A7C15ull, c = h ^ 0xC2B2AE3D27D4EB4Full, d = h ^ 0x165667B19E3779F9ull;
+        const uint8_t *p = g_ram + addr;
+        const uint32_t whole = bytes & ~31u;
+        for (uint32_t i = 0; i < whole; i += 32u)
+        {
+            uint64_t v[4];
+            std::memcpy(v, p + i, sizeof(v));
+            mix(a, v[0]);
+            mix(b, v[1]);
+            mix(c, v[2]);
+            mix(d, v[3]);
+        }
+        mix(a, b);
+        mix(a, c);
+        mix(a, d);
+        return contentHash(addr + whole, bytes - whole, a);
+    }
+
     // Memos by address, four ways a set (a scene draws a few thousand
     // packets: one way a slot made neighbours evict each other every frame,
     // and each time the full hash ran again); the way used longest ago goes.
@@ -922,16 +954,16 @@ namespace sotc_native
         const uint32_t clut = paletteBytes ? textureClut(header, paletteBytes) : 0u;
         if (paletteBytes && !clut)
             return 0;
-        const uint64_t paletteKey = contentHash(clut, paletteBytes, 0xcbf29ce484222325ull);
+        const uint64_t paletteKey = checkHash(clut, paletteBytes, 0xcbf29ce484222325ull);
         const uint64_t sampled = sample(header + word(header + 0x14u), pixelBytes, 64u) ^
                                  paletteKey * 31u ^ format ^ g_ram[(header + 0x1Fu) & 0x1FFFFFFu];
         uint64_t key = sampled;
+        uint32_t bytes = 0; // every level
+        for (uint32_t level = 0, w = width, h = height, levels = std::clamp((format >> 12) & 0xFu, 1u, 7u); level < levels && w >= 1u && h >= 1u;
+             ++level, w /= 2u, h /= 2u)
+            bytes += psm == 0x00u ? w * h * 4u : (psm == 0x13u ? w * h : w * h / 2u);
         const auto fullKey = [&]
         {
-            uint32_t bytes = 0;
-            for (uint32_t level = 0, w = width, h = height, levels = std::clamp((format >> 12) & 0xFu, 1u, 7u); level < levels && w >= 1u && h >= 1u;
-                 ++level, w /= 2u, h /= 2u)
-                bytes += psm == 0x00u ? w * h * 4u : (psm == 0x13u ? w * h : w * h / 2u);
             uint64_t h = contentHash(header + word(header + 0x14u), bytes, 0x84222325cbf29ce4ull ^ format);
             h = contentHash(clut, paletteBytes, h ^ g_ram[(header + 0x1Fu) & 0x1FFFFFFu]);
             return (h & 0x03FFFFFFFFFFFFFFull) | (1ull << 58);
@@ -957,6 +989,7 @@ namespace sotc_native
             {
                 uint32_t address = 0;
                 uint64_t frame = ~0ull, sampled = 0, key = 0, verifiedAt = 0;
+                uint64_t check = 0; // checkHash of the bytes `key` is made of
                 bool rewritten = false;
                 bool buttonAtlas = false;
             };
@@ -975,14 +1008,19 @@ namespace sotc_native
             }
             else
             {
-                key = fullKey();
-                buttonAtlas = isButtonAtlas();
+                // The key only again when the bytes are others: most periodic
+                // checks find the ones it had.
+                uint64_t check = checkHash(header + word(header + 0x14u), bytes, 0x84222325cbf29ce4ull ^ format);
+                check = checkHash(clut, paletteBytes, check ^ g_ram[(header + 0x1Fu) & 0x1FFFFFFu]);
+                const bool same = found && memo.check == check;
+                key = same ? memo.key : fullKey();
+                buttonAtlas = same ? memo.buttonAtlas : isButtonAtlas();
                 // Sparse samples cannot prove that streamed or animated bytes
                 // are unchanged. Check every byte periodically and on return
                 // after a gap; once animated, check fully on every frame.
                 changedInPlace = found && key != memo.key && memo.frame + 2u >= g_frame;
                 const bool rewritten = found && (memo.rewritten || changedInPlace);
-                memo = {header, g_frame, sampled, key, g_frame, rewritten, buttonAtlas};
+                memo = {header, g_frame, sampled, key, g_frame, check, rewritten, buttonAtlas};
             }
         }
         else {
@@ -1270,7 +1308,7 @@ namespace sotc_native
         }
         // Bit 59 set, 60-63 clear: apart from the per-frame meshes' ids
         // (bits 60, 62, 63 and a count) and the second pass's (bit 61 flipped).
-        const uint64_t id = (contentHash(data, size, 0x9E3779B97F4A7C15ull ^ size) & 0x07FFFFFFFFFFFFFFull) | (1ull << 59);
+        const uint64_t id = (checkHash(data, size, 0x9E3779B97F4A7C15ull ^ size) & 0x07FFFFFFFFFFFFFFull) | (1ull << 59);
         g_packetChangedInPlace = found && id != memo.id && memo.frame + 2u >= g_frame;
         const bool rewritten = found && (memo.rewritten || g_packetChangedInPlace);
         memo = {data, size, g_frame, id, quickSample(data, size), g_frame, rewritten};
@@ -1695,8 +1733,22 @@ namespace sotc_native
     // either way: the same picture.
     struct Posed
     {
-        float p[3], n[3];
+        float p[4], n[4]; // x, y, z; the last of each not used
     };
+    // A bone's matrix (columns) on a point, or without its translation on a
+    // normal; the sums in the order of the formula, so every caller gets the
+    // same position to the bit.
+    inline __m128 bonePoint(const float *m, __m128 x, __m128 y, __m128 z)
+    {
+        return _mm_add_ps(_mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(m), x), _mm_mul_ps(_mm_loadu_ps(m + 4), y)),
+                                     _mm_mul_ps(_mm_loadu_ps(m + 8), z)),
+                          _mm_loadu_ps(m + 12));
+    }
+    inline __m128 boneNormal(const float *m, __m128 x, __m128 y, __m128 z)
+    {
+        return _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(m), x), _mm_mul_ps(_mm_loadu_ps(m + 4), y)),
+                          _mm_mul_ps(_mm_loadu_ps(m + 8), z));
+    }
     struct PosedMesh
     {
         uint32_t vertices = 0, indices = 0;
@@ -1735,51 +1787,46 @@ namespace sotc_native
     }
 
     PosedMesh poseSkinned(const SkinnedPacket &packet, const float *palette, native_renderer::Vertex *out,
-                        bool secondTexture = false, const SpecularPass &specular = {})
+                        bool secondTexture = false, const SpecularPass &specular = {}, bool samePose = false)
     {
+        // samePose: the last call posed this packet with this palette (the
+        // other pass of a surface); only the vertices are written again.
         static std::vector<Posed> posed;
+        static uint32_t zeroNormals = 0;
         const size_t count = packet.bind.size();
         if (posed.size() < count)
             posed.resize(count);
         const bool lit = packet.lit;
-        uint32_t zeroNormals = 0;
-        for (size_t i = 0; i < count; ++i)
+        if (!samePose)
+            zeroNormals = 0;
+        for (size_t i = samePose ? count : 0u; i < count; ++i)
         {
             const SkinBind &v = packet.bind[i];
-            float x = 0.0f, y = 0.0f, z = 0.0f, nx = 0.0f, ny = 0.0f, nz = 0.0f;
+            const __m128 x = _mm_set1_ps(v.x), y = _mm_set1_ps(v.y), z = _mm_set1_ps(v.z);
+            const __m128 nx = _mm_set1_ps(v.nx), ny = _mm_set1_ps(v.ny), nz = _mm_set1_ps(v.nz);
+            __m128 point = _mm_setzero_ps(), normal = _mm_setzero_ps();
             if (v.bones == 1u)
             {
                 // One bone, weight 1: 0 + 1 x t is t (the sign of a zero aside).
                 const float *m = palette + v.at[0];
-                x = m[0] * v.x + m[4] * v.y + m[8] * v.z + m[12];
-                y = m[1] * v.x + m[5] * v.y + m[9] * v.z + m[13];
-                z = m[2] * v.x + m[6] * v.y + m[10] * v.z + m[14];
+                point = bonePoint(m, x, y, z);
                 if (lit)
-                {
-                    nx = m[0] * v.nx + m[4] * v.ny + m[8] * v.nz;
-                    ny = m[1] * v.nx + m[5] * v.ny + m[9] * v.nz;
-                    nz = m[2] * v.nx + m[6] * v.ny + m[10] * v.nz;
-                }
+                    normal = boneNormal(m, nx, ny, nz);
             }
             else
             for (uint32_t b = 0; b < v.bones; ++b)
             {
                 const float *m = palette + v.at[b];
-                const float w = v.weight[b];
-                x += w * (m[0] * v.x + m[4] * v.y + m[8] * v.z + m[12]);
-                y += w * (m[1] * v.x + m[5] * v.y + m[9] * v.z + m[13]);
-                z += w * (m[2] * v.x + m[6] * v.y + m[10] * v.z + m[14]);
-                if (!lit)
-                    continue;
-                nx += w * (m[0] * v.nx + m[4] * v.ny + m[8] * v.nz);
-                ny += w * (m[1] * v.nx + m[5] * v.ny + m[9] * v.nz);
-                nz += w * (m[2] * v.nx + m[6] * v.ny + m[10] * v.nz);
+                const __m128 w = _mm_set1_ps(v.weight[b]);
+                point = _mm_add_ps(point, _mm_mul_ps(w, bonePoint(m, x, y, z)));
+                if (lit)
+                    normal = _mm_add_ps(normal, _mm_mul_ps(w, boneNormal(m, nx, ny, nz)));
             }
             Posed &o = posed[i];
-            o.p[0] = x, o.p[1] = y, o.p[2] = z;
-            o.n[0] = nx, o.n[1] = ny, o.n[2] = nz;
+            _mm_storeu_ps(o.p, point);
+            _mm_storeu_ps(o.n, normal);
             if (lit)
-                zeroNormals |= static_cast<uint32_t>(nx == 0.0f && ny == 0.0f && nz == 0.0f);
+                zeroNormals |= static_cast<uint32_t>(o.n[0] == 0.0f && o.n[1] == 0.0f && o.n[2] == 0.0f);
         }
         // A triangle's (doubled) area: degenerate ones (strip joins) are left
         // out, as triangulate() does (its sqrt of this is not > 0 either).
@@ -1891,17 +1938,18 @@ namespace sotc_native
         g_skinPaletteSamples.clear();
     }
 
-    void poseCpuMesh(uint64_t mesh, const SkinnedPacket &packet, const float *palette,
-                     bool secondTexture, bool fast, const SpecularPass &specular = {})
+    // Whether `packet` is posed (see poseSkinned's samePose).
+    bool poseCpuMesh(uint64_t mesh, const SkinnedPacket &packet, const float *palette,
+                     bool secondTexture, bool fast, const SpecularPass &specular = {}, bool samePose = false)
     {
         if (fast)
         {
-            if (auto *out = native_renderer::frameMesh(std::max<uint32_t>(packet.maxVertices, static_cast<uint32_t>(packet.bind.size()))))
-            {
-                const PosedMesh written = poseSkinned(packet, palette, out, secondTexture, specular);
-                native_renderer::commitFrameMesh(mesh, written.vertices, written.indices);
-            }
-            return;
+            auto *out = native_renderer::frameMesh(std::max<uint32_t>(packet.maxVertices, static_cast<uint32_t>(packet.bind.size())));
+            if (!out)
+                return samePose;
+            const PosedMesh written = poseSkinned(packet, palette, out, secondTexture, specular, samePose);
+            native_renderer::commitFrameMesh(mesh, written.vertices, written.indices);
+            return true;
         }
         const auto place = [palette](const BatchVertex &v, native_renderer::Vertex &o)
         {
@@ -1928,6 +1976,7 @@ namespace sotc_native
                 shadeSpecular(v, specular, v.x, v.y, v.z, normal);
             }
         native_renderer::uploadMesh(mesh, vertices.data(), static_cast<uint32_t>(vertices.size()), true);
+        return false;
     }
 
     void refreshSkinnedDrawsAtKick()
@@ -1946,6 +1995,7 @@ namespace sotc_native
                 continue;
             const size_t end = i + 1 < g_pendingSkinPalettes.size()
                 ? g_pendingSkinPalettes[i + 1].firstDraw : g_pendingSkinDraws.size();
+            const SkinnedPacket *lastPosed = nullptr; // by the CPU, with this palette
             for (size_t d = sample.firstDraw; d < end; ++d)
             {
                 const SkinDraw &draw = g_pendingSkinDraws[d];
@@ -1956,7 +2006,11 @@ namespace sotc_native
                     native_renderer::rewriteFramePalette(draw.handle, finalPalette.data() + packet.lo * 4u,
                                                         packet.hi - packet.lo);
                 else
-                    poseCpuMesh(draw.mesh, packet, finalPalette.data(), draw.secondTexture, draw.fast, draw.specular);
+                {
+                    const bool done = poseCpuMesh(draw.mesh, packet, finalPalette.data(), draw.secondTexture, draw.fast, draw.specular,
+                                                  lastPosed == &packet);
+                    lastPosed = done ? &packet : nullptr;
+                }
             }
             if (log && logged < 30)
             {
@@ -3983,7 +4037,6 @@ namespace sotc_native
     // microcode 9 draws) carry a second qword per vertex: x/y/z = bone index
     // + weight (the fraction), w = n; the vertex is the sum over the first
     // n + 1 components of weight x (palette matrix index, camera space).
-    std::vector<native_renderer::Vertex> g_volume;
     constexpr float kShadowNear = 0.1f;
 
     void shadowDispHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -4040,15 +4093,12 @@ namespace sotc_native
         static std::vector<Strip> strips;
         strips.clear();
         readBatches(batch, bytes, strips);
-        auto toCamera = [&](const BatchVertex &v, float out[3])
+        const auto toCamera = [&](const BatchVertex &v)
         {
+            const __m128 x = _mm_set1_ps(v.x), y = _mm_set1_ps(v.y), z = _mm_set1_ps(v.z);
             if (!skinnedShadow)
-            {
-                for (int r = 0; r < 3; ++r)
-                    out[r] = m[r] * v.x + m[4 + r] * v.y + m[8 + r] * v.z + m[12 + r];
-                return;
-            }
-            out[0] = out[1] = out[2] = 0.0f;
+                return bonePoint(m, x, y, z);
+            __m128 out = _mm_setzero_ps();
             const uint32_t n = std::min(v.skin[3] & 0xFFFFu, 3u);
             for (uint32_t k = 0; k <= n; ++k)
             {
@@ -4056,76 +4106,114 @@ namespace sotc_native
                 std::memcpy(&packed, &v.skin[k], 4);
                 const float index = std::trunc(packed);
                 const float *b = &palette[(static_cast<uint32_t>(static_cast<int32_t>(index)) * 4u % 1024u) * 4u];
-                const float w = packed - index;
-                for (int r = 0; r < 3; ++r)
-                    out[r] += w * (b[r] * v.x + b[4 + r] * v.y + b[8 + r] * v.z + b[12 + r]);
+                out = _mm_add_ps(out, _mm_mul_ps(_mm_set1_ps(packed - index), bonePoint(b, x, y, z)));
             }
+            return out;
         };
-        auto put = [&](const float *p)
+        // Every strip vertex once: where it is, and the two ends of its
+        // extrusion edge, cut at z = 0.1 as microcode 8 does, so the far cap
+        // stays in front of the camera; a triangle with an edge wholly behind
+        // it is dropped. The volume's triangles are indices over those ends:
+        // 2 vertices for a strip vertex instead of 24 for a triangle.
+        struct Edge
         {
-            native_renderer::Vertex v{};
-            v.x = p[0];
-            v.y = p[1];
-            v.z = p[2];
-            v.r = v.g = v.b = v.a = 0x80; // the shared fragment stage drops alpha 0
-            g_volume.push_back(v);
+            float at[4];
+            bool behind;
         };
-        g_volume.clear();
+        static std::vector<Edge> edges;
+        size_t stripVertices = 0, triangles = 0;
         for (const Strip &strip : strips)
-            for (size_t i = 2; i < strip.size(); ++i)
+            if (strip.size() > 2u)
             {
-                float a[3], b[3], c[3];
-                toCamera(strip[i - 2], a);
-                toCamera(strip[i - 1], b);
-                toCamera(strip[i], c);
+                stripVertices += strip.size();
+                triangles += strip.size() - 2u;
+            }
+        if (!triangles)
+            return;
+        native_renderer::Vertex *const out = native_renderer::frameMesh(static_cast<uint32_t>(stripVertices * 2u));
+        uint32_t base = 0;
+        uint32_t *const indices = out ? native_renderer::frameMeshIndices(static_cast<uint32_t>(triangles * 24u), base) : nullptr;
+        if (!indices)
+        {
+            native_renderer::cancelFrameMesh();
+            return; // no room: this frame goes without it
+        }
+        uint32_t written = 0, indexCount = 0;
+        for (const Strip &strip : strips)
+        {
+            if (strip.size() < 3u)
+                continue;
+            if (edges.size() < strip.size())
+                edges.resize(strip.size());
+            const uint32_t first = base + written;
+            for (size_t i = 0; i < strip.size(); ++i)
+            {
+                Edge &e = edges[i];
+                _mm_storeu_ps(e.at, toCamera(strip[i]));
+                float ends[2][3]; // near, far
+                for (int r = 0; r < 3; ++r)
+                {
+                    ends[0][r] = e.at[r];
+                    ends[1][r] = e.at[r] + d[r];
+                }
+                const float zn = ends[0][2], zf = ends[1][2];
+                e.behind = zn <= kShadowNear && zf <= kShadowNear;
+                if (!e.behind && (zf < kShadowNear || zn < kShadowNear))
+                {
+                    float *cut = zf < kShadowNear ? ends[1] : ends[0];
+                    const float *in = zf < kShadowNear ? ends[0] : ends[1];
+                    const float t = (in[2] - kShadowNear) / (in[2] - cut[2]);
+                    for (int r = 0; r < 3; ++r)
+                        cut[r] = in[r] + (cut[r] - in[r]) * t;
+                }
+                for (const auto &end : ends)
+                {
+                    native_renderer::Vertex v{};
+                    v.x = end[0];
+                    v.y = end[1];
+                    v.z = end[2];
+                    v.r = v.g = v.b = v.a = 0x80; // the shared fragment stage drops alpha 0
+                    out[written++] = v;
+                }
+            }
+            for (uint32_t i = 2; i < strip.size(); ++i)
+            {
+                const float *a = edges[i - 2u].at, *b = edges[i - 1u].at, *c = edges[i].at;
                 const float u[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, w[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
                 const float n[3] = {u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]};
                 const float facing = n[0] * d[0] + n[1] * d[1] + n[2] * d[2];
-                if (facing == 0.0f)
-                    continue; // degenerate (strip joins) or edge-on
+                if (facing == 0.0f || edges[i - 2u].behind || edges[i - 1u].behind || edges[i].behind)
+                    continue; // degenerate (strip joins), edge-on or behind
+                uint32_t near[3] = {first + (i - 2u) * 2u, first + (i - 1u) * 2u, first + i * 2u};
                 if (facing > 0.0f)
-                    std::swap(b, c); // the near face looks away from the extrusion
-                // Each extrusion edge cut at z = 0.1 as microcode 8 does, so
-                // the far cap stays in front of the camera; a triangle with
-                // an edge wholly behind it is dropped.
-                float *near[3] = {a, b, c};
-                float far[3][3];
-                bool behind = false;
+                    std::swap(near[1], near[2]); // the near face looks away from the extrusion
+                const auto put = [&](uint32_t p, uint32_t q, uint32_t r)
+                {
+                    indices[indexCount++] = p;
+                    indices[indexCount++] = q;
+                    indices[indexCount++] = r;
+                };
+                // Closed prism, faces outwards: near, far (its vertex + 1) reversed, sides.
+                put(near[0], near[1], near[2]);
+                put(near[0] + 1u, near[2] + 1u, near[1] + 1u);
                 for (int k = 0; k < 3; ++k)
                 {
-                    for (int r = 0; r < 3; ++r)
-                        far[k][r] = near[k][r] + d[r];
-                    const float zn = near[k][2], zf = far[k][2];
-                    if (zn <= kShadowNear && zf <= kShadowNear)
-                        behind = true;
-                    else if (zf < kShadowNear || zn < kShadowNear)
-                    {
-                        float *out = zf < kShadowNear ? far[k] : near[k];
-                        const float *in = zf < kShadowNear ? near[k] : far[k];
-                        const float t = (in[2] - kShadowNear) / (in[2] - out[2]);
-                        for (int r = 0; r < 3; ++r)
-                            out[r] = in[r] + (out[r] - in[r]) * t;
-                    }
-                }
-                if (behind)
-                    continue;
-                // Closed prism, faces outwards: near (a, b, c), far reversed, sides.
-                put(a), put(b), put(c);
-                put(far[0]), put(far[2]), put(far[1]);
-                for (int k = 0; k < 3; ++k)
-                {
-                    const int l = (k + 1) % 3;
-                    put(near[k]), put(far[k]), put(far[l]);
-                    put(near[k]), put(far[l]), put(near[l]);
+                    const uint32_t l = near[(k + 1) % 3];
+                    put(near[k], near[k] + 1u, l + 1u);
+                    put(near[k], l + 1u, l);
                 }
             }
-        if (g_volume.empty())
+        }
+        if (!indexCount)
+        {
+            native_renderer::cancelFrameMesh();
             return;
+        }
         float projection[16];
         for (int i = 0; i < 16; ++i)
             projection[i] = real(g_cameraContext + 0x40u + i * 4u);
         const uint64_t mesh = (1ull << 59) | g_skinnedDraws++;
-        native_renderer::uploadMesh(mesh, g_volume.data(), static_cast<uint32_t>(g_volume.size()), true);
+        native_renderer::commitFrameMesh(mesh, written, indexCount);
         native_renderer::DrawState state;
         static const bool showVolumes = std::getenv("SOTC_SHADOW_SHOW") != nullptr; // debugging: the volumes in red
         if (showVolumes)
@@ -5385,12 +5473,12 @@ namespace sotc_native
                     // Posed on the CPU in camera space. Keep both passes tied
                     // to the same pose when the palette is refreshed.
                     mesh = (1ull << 63) | g_skinnedDraws++;
-                    poseCpuMesh(mesh, packet, palette.data(), false, fast);
+                    const bool samePose = poseCpuMesh(mesh, packet, palette.data(), false, fast);
                     rememberSkinDraw({&packet, mesh, 0, false, fast});
                     if (twoPasses || specularTexture)
                     {
                         secondMesh = (1ull << 63) | g_skinnedDraws++;
-                        poseCpuMesh(secondMesh, packet, palette.data(), twoPasses, fast, specular);
+                        poseCpuMesh(secondMesh, packet, palette.data(), twoPasses, fast, specular, samePose);
                         rememberSkinDraw({&packet, secondMesh, 0, twoPasses, fast, specular});
                     }
                     transform = projection;
@@ -5741,7 +5829,7 @@ namespace sotc_native {
         bool bloom = false; uint32_t requested = 0; bool haveLights = false; float lights[32]{};
         ParticleEnv particles{}; uint32_t blend = 0; uint8_t clamp = 0;
         native_renderer::Fog fog; std::vector<uint32_t> layers;
-        Assembler assembler; std::vector<native_renderer::Vertex> volume;
+        Assembler assembler; std::vector<native_renderer::Vertex> volume; // no longer used: kept in the format, empty
         std::vector<uint8_t> system, gpu;
     };
     template<class A> void nativeCodec(A &a, NativeState &s) {
@@ -5780,7 +5868,7 @@ namespace sotc_native {
         NativeState s; s.counter=ps2_stats::vif1Chains.load(); s.camera=g_cameraContext; s.frame=g_frame; s.frameDraws=g_frameDraws; s.modelDraws=g_modelDraws;
         s.skinnedDraws=g_skinnedDraws; s.bloom=g_bloomRan; s.requested=g_requested; s.haveLights=g_haveViewLights;
         std::memcpy(s.lights,g_viewLights,sizeof(s.lights)); s.particles=g_ptclEnvState; s.blend=g_ptclBlend; s.clamp=g_ptclClamp;
-        s.fog=g_fog; s.layers=g_layers; s.assembler=g_2d; s.volume=g_volume;
+        s.fog=g_fog; s.layers=g_layers; s.assembler=g_2d;
         if (!captureSotcSystemState(s.system,error) || !native_renderer::captureState(s.gpu,error)) return false;
         ps2state::Writer w(out,error); w.pod(uint32_t{0x31544f53}); nativeCodec(w,s); return w.finish();
     }
@@ -5801,7 +5889,7 @@ namespace sotc_native {
             g_skinnedDraws=s.skinnedDraws; g_bloomRan=s.bloom; g_requested=s.requested; g_haveViewLights=s.haveLights;
             g_meshMaterial = {};
             std::memcpy(g_viewLights,s.lights,sizeof(g_viewLights)); g_ptclEnvState=s.particles; g_ptclBlend=s.blend; g_ptclClamp=s.clamp;
-            g_fog=s.fog; g_layers.swap(s.layers); g_2d=std::move(s.assembler); g_volume.swap(s.volume);
+            g_fog=s.fog; g_layers.swap(s.layers); g_2d=std::move(s.assembler);
             native_renderer::noteFrontendMemory(0);
         }
         return true;

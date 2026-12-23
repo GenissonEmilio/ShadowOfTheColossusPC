@@ -114,7 +114,7 @@ namespace
     constexpr int kHandoffs = 100;
     int pingSemaphore = 0, pongSemaphore = 0;
     std::vector<int> handoffs;
-    int hostExceptions = 0, wrongResults = 0;
+    int hostExceptions = 0, wrongResults = 0, codeAfterSyscall = 0;
 
     template <uint32_t Address, uint32_t Syscall>
     void libkernelWrapper(uint8_t *ram, R5900Context *context, PS2Runtime *runtime)
@@ -131,7 +131,11 @@ namespace
                 ++hostExceptions;
                 throw;
             }
+            if (runtime->m_eeClock.unwinding)
+                return;
         }
+        if (Address == kSignalMidway)
+            ++codeAfterSyscall;
         context->pc = GPR_U32(context, 31);
     }
 
@@ -144,7 +148,8 @@ namespace
     }
 
     // Signal the other side, then wait for this one. `Midway` signals through
-    // a syscall with guest code still after it, which must keep the exception.
+    // a syscall with guest code still after it, which must run once, when the
+    // thread goes on.
     template <uint32_t Entry, uint32_t Back, bool Midway>
     void player(uint8_t *ram, R5900Context *context, PS2Runtime *runtime)
     {
@@ -245,7 +250,7 @@ void register_pal_video_timing_tests()
                         "time keeps up: " + std::to_string(deliveredVBlanks) + " VBlanks in " + std::to_string(kLateFrames) + " late frames");
         });
 
-        suite.Run("Guest threads switch at a libkernel wrapper without a host exception", [](TestCase &test)
+        suite.Run("Guest threads switch at a syscall without a host exception", [](TestCase &test)
         {
             for (const bool midway : {false, true})
             {
@@ -278,7 +283,7 @@ void register_pal_video_timing_tests()
                 other.stackSize = 0x1000u;
                 other.priority = 10; // above the main thread: preempts it in SignalSema
                 handoffs.clear();
-                hostExceptions = wrongResults = 0;
+                hostExceptions = wrongResults = codeAfterSyscall = 0;
                 int previous = 0;
                 scheduler.changePriority(1, 40, false, previous);
                 const int id = scheduler.createThread(other);
@@ -289,10 +294,10 @@ void register_pal_video_timing_tests()
                     alternates = alternates && handoffs[i] != handoffs[i - 1];
                 test.IsTrue(alternates, "the two threads should take turns");
                 test.Equals(wrongResults, 0, "each syscall should return its own result after the switch");
-                if (midway)
-                    test.IsTrue(hostExceptions > 0, "a syscall with code after it should keep the exception");
-                else
-                    test.Equals(hostExceptions, 0, "no switch at a wrapper should throw");
+                test.Equals(hostExceptions, 0, "no switch at a syscall should throw");
+                if (midway) // each signal but one still on its way at the stop
+                    test.IsTrue(codeAfterSyscall >= kHandoffs - 2 && codeAfterSyscall <= kHandoffs,
+                                "the code after a syscall should run once: " + std::to_string(codeAfterSyscall));
             }
         });
     });

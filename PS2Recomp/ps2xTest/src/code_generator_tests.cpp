@@ -542,6 +542,9 @@ void register_code_generator_tests()
                  "generated syscall must still dispatch the encoded syscall");
         t.IsTrue(continuation < dispatch,
                  "the continuation PC must be visible before a syscall can transfer to the scheduler");
+        const size_t leave = generated.find("if (runtime->m_eeClock.unwinding) return;");
+        t.IsTrue(leave != std::string::npos && dispatch < leave,
+                 "the function must return when the syscall switched guest threads");
     });
 
     tc.Run("SYSCALL fallthrough is a resumable entry", [](TestCase &t) {
