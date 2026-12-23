@@ -58,7 +58,6 @@
     <string name="game_frame_generation">Geração de quadros</string>
     <string name="game_frame_generation_help">O jogo usa quadros intermediários quando a tela tem margem, mantendo a taxa de quadros do jogo.</string>
     <string name="launcher_settings">Configurações</string>
-    <string name="launcher_settings_back_button" translatable="false">‹  %1$s</string>
     <string name="launcher_graphics">Gráficos</string>
     <string name="launcher_graphics_resolution">Resolução interna</string>
     <string name="launcher_graphics_resolution_value" translatable="false">%1$d × %2$d (%3$s)</string>

@@ -22,17 +22,20 @@ import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
 import android.text.SpannableString;
 import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
 final class LauncherScreen extends ScrollView {
@@ -63,13 +66,14 @@ final class LauncherScreen extends ScrollView {
     private final LinearLayout menuColumn;
     private final LinearLayout menu;
     private final LinearLayout card;
-    private final LinearLayout quickActions;
+    private final LinearLayout[] quickActions;
     private final TextView heading;
     private final TextView footer;
     private Button primaryAction;
     private int measuredWidthDp = -1;
     private int measuredHeightDp = -1;
     private float fontScale;
+    private boolean pinnedHero;
 
     LauncherScreen(Context context) {
         super(context);
@@ -120,7 +124,7 @@ final class LauncherScreen extends ScrollView {
         LinearLayout discHeading = new LinearLayout(context);
         discHeading.setGravity(Gravity.CENTER_VERTICAL);
         add(card, discHeading, 0);
-        heading = text("", 16, GOLD);
+        heading = text("", 17, GOLD);
         heading.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         heading.setAccessibilityHeading(true);
         discHeading.addView(heading, new LinearLayout.LayoutParams(0, WRAP, 1f));
@@ -133,7 +137,7 @@ final class LauncherScreen extends ScrollView {
         progressParams.setMarginStart(dp(10));
         discHeading.addView(progress, progressParams);
 
-        status = text("", 14, MUTED);
+        status = text("", 15, MUTED);
         status.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
         add(card, status, 4);
 
@@ -152,24 +156,22 @@ final class LauncherScreen extends ScrollView {
         add(card, cancelButton, 8);
         controlsButton = action(R.string.launcher_controls, R.drawable.ic_launcher_controls);
         styleAction(controlsButton, false);
-        quickActions = new LinearLayout(context);
-        add(menu, quickActions, 8);
-        quickActions.addView(controlsButton);
-        languageButton = action(R.string.launcher_language, 0);
-        styleAction(languageButton, false);
-        quickActions.addView(languageButton);
-        settingsButton = action(R.string.launcher_settings, 0);
+        settingsButton = action(R.string.launcher_settings, R.drawable.ic_launcher_settings);
         styleAction(settingsButton, false);
-        add(menu, settingsButton, 8);
-        texturesButton = action(R.string.launcher_textures, 0);
+        languageButton = action(R.string.launcher_language, R.drawable.ic_launcher_language);
+        styleAction(languageButton, false);
+        texturesButton = action(R.string.launcher_textures, R.drawable.ic_launcher_textures);
         styleAction(texturesButton, false);
-        add(menu, texturesButton, 8);
-        achievementsButton = action(R.string.achievement_title, R.drawable.ic_launcher_sigil);
+        achievementsButton = action(R.string.achievement_title, R.drawable.ic_launcher_trophy);
         styleAction(achievementsButton, false);
+        quickActions = new LinearLayout[] {
+            pair(controlsButton, settingsButton), pair(texturesButton, languageButton)
+        };
+        for (LinearLayout row : quickActions) add(menu, row, 8);
         add(menu, achievementsButton, 8);
         setPrimaryAction(playButton);
 
-        footer = text("", 12, MUTED);
+        footer = text("", 13, MUTED);
         footer.setGravity(Gravity.CENTER);
         footer.setLineSpacing(dp(3), 1f);
         add(menu, footer, 12);
@@ -223,20 +225,26 @@ final class LauncherScreen extends ScrollView {
     private void layoutContent(int widthDp, int heightDp) {
         boolean sideBySide = widthDp > heightDp && widthDp >= 640;
         page.setOrientation(sideBySide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        page.setGravity(sideBySide ? Gravity.CENTER_VERTICAL : Gravity.TOP);
+        page.setGravity(Gravity.TOP);
+        pinnedHero = sideBySide;
+        hero.setTranslationY(pinnedHero ? getScrollY() : 0);
         int menuWidth = widthDp;
         if (sideBySide) {
-            hero.setMinimumHeight(dp(268));
-            hero.setLayoutParams(new LinearLayout.LayoutParams(0, MATCH, 1f));
+            // One screen tall and pinned while the menu beside it scrolls, so the
+            // picture is never cut at the rider.
+            hero.setMinimumHeight(0);
+            hero.setLayoutParams(new LinearLayout.LayoutParams(0, dp(heightDp), 1f));
             menuWidth = Math.min(467, Math.round(widthDp * .46f));
-            menuColumn.setLayoutParams(new LinearLayout.LayoutParams(dp(menuWidth), WRAP));
+            LinearLayout.LayoutParams column = new LinearLayout.LayoutParams(dp(menuWidth), WRAP);
+            column.gravity = Gravity.CENTER_VERTICAL;
+            menuColumn.setLayoutParams(column);
         } else {
             int height = Math.max(260, Math.min(450, Math.round(heightDp * .46f)));
             hero.setMinimumHeight(dp(height));
             hero.setLayoutParams(new LinearLayout.LayoutParams(MATCH, WRAP, 1f));
             menuColumn.setLayoutParams(new LinearLayout.LayoutParams(MATCH, WRAP));
         }
-        int margin = widthDp < 340 ? 14 : 22;
+        int margin = menuWidth < 400 ? 16 : 22;
         int contentWidth = menuWidth - margin * 2;
         boolean capMenuWidth = !sideBySide && contentWidth > 460;
         menuColumn.setPadding(dp(margin), dp(sideBySide ? 12 : 0), dp(margin), dp(sideBySide ? 12 : 20));
@@ -247,13 +255,32 @@ final class LauncherScreen extends ScrollView {
         title.setTextSize(widthDp < 340 ? 38 : sideBySide ? 45 : 50);
 
         int actionWidth = capMenuWidth ? 460 : contentWidth;
-        boolean stackActions = actionWidth < 272 * Math.max(1f, fontScale);
-        quickActions.setOrientation(stackActions ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-        controlsButton.setLayoutParams(quickActionLayout(stackActions));
-        LinearLayout.LayoutParams languageParams = quickActionLayout(stackActions);
-        if (stackActions) languageParams.topMargin = dp(8);
-        else languageParams.setMarginStart(dp(8));
-        languageButton.setLayoutParams(languageParams);
+        boolean stackActions = actionWidth < 318 * Math.max(1f, fontScale);
+        for (LinearLayout row : quickActions) {
+            row.setOrientation(stackActions ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            row.getChildAt(0).setLayoutParams(quickActionLayout(stackActions));
+            LinearLayout.LayoutParams second = quickActionLayout(stackActions);
+            if (stackActions) second.topMargin = dp(8);
+            else second.setMarginStart(dp(8));
+            row.getChildAt(1).setLayoutParams(second);
+        }
+    }
+
+    @Override protected void onScrollChanged(int left, int top, int oldLeft, int oldTop) {
+        super.onScrollChanged(left, top, oldLeft, oldTop);
+        if (pinnedHero) hero.setTranslationY(top);
+    }
+
+    private LinearLayout pair(Button first, Button second) {
+        LinearLayout row = new LinearLayout(getContext());
+        for (Button button : new Button[] { first, second }) {
+            // Half-width buttons: keep the longest label on one line on a small phone.
+            button.setTextSize(15);
+            button.setCompoundDrawablePadding(dp(8));
+            button.setPaddingRelative(dp(10), dp(9), dp(8), dp(9));
+            row.addView(button);
+        }
+        return row;
     }
 
     private static LinearLayout.LayoutParams quickActionLayout(boolean stacked) {
@@ -279,16 +306,18 @@ final class LauncherScreen extends ScrollView {
         button.setText(label);
         button.setAllCaps(false);
         button.setSingleLine(false);
-        button.setTextSize(15);
+        button.setTextSize(16);
         button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        button.setLetterSpacing(.025f);
+        button.setLetterSpacing(.01f);
         button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         button.setMinHeight(dp(context, 50));
         button.setMinimumHeight(dp(context, 50));
         button.setMinWidth(0);
         button.setMinimumWidth(0);
-        button.setCompoundDrawablePadding(dp(context, 13));
-        button.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0);
+        button.setCompoundDrawablePadding(dp(context, 12));
+        Drawable symbol = icon == 0 ? null : context.getDrawable(icon);
+        if (symbol != null) symbol.setBounds(0, 0, dp(context, 24), dp(context, 24));
+        button.setCompoundDrawablesRelative(symbol, null, null, null);
         button.setStateListAnimator(null);
         return button;
     }
@@ -312,6 +341,49 @@ final class LauncherScreen extends ScrollView {
         button.setCompoundDrawableTintList(labels);
     }
 
+    /** "Name · value" with the value in gold, so the current choice stands out in a list. */
+    static CharSequence optionValue(Context labels, CharSequence name, CharSequence value) {
+        String line = labels.getString(R.string.game_option_value, name, value);
+        SpannableString styled = new SpannableString(line);
+        int start = line.lastIndexOf(value.toString());
+        if (start > 0) styled.setSpan(new ForegroundColorSpan(GOLD), start, start + value.length(),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return styled;
+    }
+
+    static TextView label(Context context, CharSequence content, int size, int color) {
+        TextView view = new TextView(context);
+        view.setText(content);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        return view;
+    }
+
+    /** A gold slider whose track lines up with the text above it and has a finger-sized row. */
+    static SeekBar slider(Context context) {
+        SeekBar seek = new SeekBar(context);
+        ColorStateList accent = ColorStateList.valueOf(GOLD);
+        seek.setProgressTintList(accent);
+        seek.setThumbTintList(accent);
+        seek.setProgressBackgroundTintList(ColorStateList.valueOf(0xff8d7758));
+        seek.setMinimumHeight(dp(context, 48));
+        seek.setPadding(dp(context, 8), 0, dp(context, 8), 0);
+        return seek;
+    }
+
+    static CheckBox toggle(Context context, CharSequence label) {
+        CheckBox check = new CheckBox(context);
+        check.setText(label);
+        check.setTextSize(16);
+        check.setTextColor(new ColorStateList(new int[][] { { -android.R.attr.state_enabled }, {} },
+                new int[] { 0xff9b8c77, CREAM }));
+        check.setButtonTintList(new ColorStateList(new int[][] { { -android.R.attr.state_enabled }, {} },
+                new int[] { 0xff6b5d49, GOLD }));
+        check.setMinHeight(dp(context, 48));
+        check.setPaddingRelative(dp(context, 8), 0, 0, 0);
+        return check;
+    }
+
     static GradientDrawable panel(Context context) {
         return surface(context, 0xff242019, 0xff1d1a16, 0xff554633);
     }
@@ -331,11 +403,7 @@ final class LauncherScreen extends ScrollView {
     }
 
     private TextView text(CharSequence content, int size, int color) {
-        TextView view = new TextView(getContext());
-        view.setText(content);
-        view.setTextSize(size);
-        view.setTextColor(color);
-        return view;
+        return label(getContext(), content, size, color);
     }
 
     private void add(LinearLayout parent, View view, int topMargin) {

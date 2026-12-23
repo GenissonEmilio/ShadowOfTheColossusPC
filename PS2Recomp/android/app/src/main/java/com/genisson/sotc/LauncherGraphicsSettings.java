@@ -7,7 +7,6 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
-import android.content.res.ColorStateList;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -50,7 +49,7 @@ final class LauncherGraphicsSettings {
 
     void showSettings() {
         requested = GameOptions.requested(activity);
-        dialog = new Dialog(activity, android.R.style.Theme_Material_NoActionBar);
+        dialog = new Dialog(activity, R.style.SotcTheme);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout root = vertical();
         root.setBackgroundColor(LauncherScreen.BACKGROUND);
@@ -67,7 +66,8 @@ final class LauncherGraphicsSettings {
         header.setPadding(dp(20), dp(12), dp(20), dp(12));
         root.addView(header, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
-        Button back = action(text(R.string.game_menu_back), false);
+        Button back = LauncherScreen.action(activity, text(R.string.game_menu_back), R.drawable.ic_launcher_back);
+        select(back, false);
         back.setContentDescription(text(R.string.game_menu_back));
         back.setOnClickListener(view -> goBack());
         header.addView(back, new LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
@@ -85,8 +85,8 @@ final class LauncherGraphicsSettings {
         header.addView(sigil, new LinearLayout.LayoutParams(dp(40), dp(40)));
         header.onWidthChanged = width -> {
             boolean compact = width < widthForText(300);
-            back.setText(text(R.string.launcher_settings_back_button,
-                    compact ? "" : text(R.string.game_menu_back)).trim());
+            back.setText(compact ? "" : text(R.string.game_menu_back));
+            back.setCompoundDrawablePadding(compact ? 0 : dp(6));
             sigil.setVisibility(compact ? View.GONE : View.VISIBLE);
         };
 
@@ -213,7 +213,7 @@ final class LauncherGraphicsSettings {
             int renderer = i;
             Button button = action(names[i], false);
             button.setGravity(Gravity.CENTER);
-            button.setTextSize(14);
+            button.setTextSize(15);
             button.setLetterSpacing(0f);
             options.addView(button);
             refresh(() -> {
@@ -255,7 +255,7 @@ final class LauncherGraphicsSettings {
         refresh(() -> {
             float value = requested[effect.option().ordinal()];
             String amount = Float.isFinite(value) ? effect.amount(labels, value) : text(R.string.launcher_graphics_default);
-            button.setText(text(R.string.game_option_value, text(effect.label()), amount));
+            button.setText(LauncherScreen.optionValue(labels, text(effect.label()), amount));
         });
         button.setOnClickListener(view -> pushPage(effect.label(), () -> buildEffectSlider(effect)));
     }
@@ -267,11 +267,7 @@ final class LauncherGraphicsSettings {
         TextView value = label("", 22, LauncherScreen.GOLD);
         value.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         add(rows, value, 0);
-        SeekBar slider = new SeekBar(activity);
-        ColorStateList accent = ColorStateList.valueOf(LauncherScreen.GOLD);
-        slider.setProgressTintList(accent);
-        slider.setThumbTintList(accent);
-        slider.setProgressBackgroundTintList(ColorStateList.valueOf(0xff554633));
+        SeekBar slider = LauncherScreen.slider(activity);
         slider.setContentDescription(text(effect.label()));
         slider.setMax(Math.round((effect.max() - effect.min()) / effect.step()));
         float current = requested[effect.option().ordinal()];
@@ -353,7 +349,7 @@ final class LauncherGraphicsSettings {
         choices[0] = text(R.string.launcher_graphics_default);
         System.arraycopy(items, 0, choices, 1, items.length);
         Button button = row("", false);
-        refresh(() -> button.setText(text(R.string.game_option_value, text(title),
+        refresh(() -> button.setText(LauncherScreen.optionValue(labels, text(title),
                 choices[Math.max(0, Math.min(choices.length - 1, selected.getAsInt()))])));
         button.setOnClickListener(view -> pushPage(title, () -> {
             LinearLayout page = rows;
@@ -419,15 +415,11 @@ final class LauncherGraphicsSettings {
     }
 
     private TextView label(String text, int size, int color) {
-        TextView view = new TextView(activity);
-        view.setText(text);
-        view.setTextSize(size);
-        view.setTextColor(color);
-        return view;
+        return LauncherScreen.label(activity, text, size, color);
     }
 
     private TextView note(int resource, boolean heading) {
-        TextView view = label(text(resource), heading ? 17 : 14, heading ? LauncherScreen.GOLD : LauncherScreen.MUTED);
+        TextView view = label(text(resource), heading ? 18 : 15, heading ? LauncherScreen.GOLD : LauncherScreen.MUTED);
         if (heading) {
             view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             view.setAccessibilityHeading(true);

@@ -81,6 +81,7 @@ final class TouchLayoutEditor {
         scenery.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         root.addView(scenery, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
 
+        LinearLayout bar = new LinearLayout(activity);
         controls = new TouchControlsView(labels, TouchControlsView.preferences(activity));
         controls.setListener(new TouchControlsView.Listener() {
             @Override public void onInput(int buttons, float mx, float my, float cx, float cy) {}
@@ -88,6 +89,7 @@ final class TouchLayoutEditor {
         });
         controls.setEditorListener(this::refresh);
         controls.setEditing(true);
+        controls.setEditorFinishHint(false); // The bar has its own finish button.
         root.addView(controls, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
         controls.setOnApplyWindowInsetsListener((view, insets) -> {
             controls.setSafeBounds(GameWindowInsets.safeBounds(view.getWidth(), view.getHeight(), insets, true));
@@ -96,9 +98,10 @@ final class TouchLayoutEditor {
         controls.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             WindowInsets insets = view.getRootWindowInsets();
             controls.setSafeBounds(GameWindowInsets.safeBounds(right - left, bottom - top, insets, true));
+            // Below the hint and above the default action buttons, clear of the stick.
+            bar.setTranslationY((bottom - top) * .46f - bar.getHeight() / 2f);
         });
 
-        LinearLayout bar = new LinearLayout(activity);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(10), dp(6), dp(10), dp(6));
         GradientDrawable glass = new GradientDrawable();
@@ -111,10 +114,11 @@ final class TouchLayoutEditor {
         bar.addView(smaller);
         selection = new TextView(activity);
         selection.setTextColor(0xffffffff);
-        selection.setTextSize(14);
+        selection.setTextSize(15);
         selection.setGravity(Gravity.CENTER);
         selection.setPadding(dp(10), 0, dp(10), 0);
         selection.setMinWidth(dp(150));
+        selection.setMaxWidth(dp(210));
         selection.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         bar.addView(selection);
         larger = pill("+", () -> step(SIZE_STEP));
@@ -123,8 +127,7 @@ final class TouchLayoutEditor {
         bar.addView(pill(text(R.string.touch_editor_reset), () -> controls.resetLayout()));
         bar.addView(pill(text(R.string.touch_editor_done), this::dismiss));
         FrameLayout.LayoutParams barPlace = new FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT,
-                Gravity.CENTER);
-        barPlace.topMargin = dp(70);
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         root.addView(bar, barPlace);
         refresh();
         return root;

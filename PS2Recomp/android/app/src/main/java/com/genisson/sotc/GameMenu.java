@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.os.Build;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -22,7 +23,9 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.IntSupplier;
@@ -88,7 +91,11 @@ final class GameMenu {
     void show() {
         AlertDialog.Builder builder = new AlertDialog.Builder(activity);
         panel = new MenuPanel(builder.getContext());
-        panel.back.setOnClickListener(view -> showPage(Page.HOME));
+        panel.back.setOnClickListener(view -> {
+            // The main page has nothing to go back to: its place holds the way out of the game.
+            if (currentPage == Page.HOME) confirmExit();
+            else showPage(Page.HOME);
+        });
         panel.resume.setOnClickListener(view -> dialog.dismiss());
         content = panel.entries;
         dialog = builder.setView(panel).create();
@@ -166,19 +173,19 @@ final class GameMenu {
         currentPage = page;
         presetButton = null;
         content.removeAllViews();
-        panel.showPage(text(page.title), page == Page.HOME, text(R.string.game_menu_back),
+        panel.showPage(text(page.title), text(page == Page.HOME ? R.string.game_exit : R.string.game_menu_back),
                 text(R.string.game_resume));
         dialog.getWindow().setTitle(text(page.title));
         switch (page) {
             case HOME:
-                button(R.string.game_quality, () -> showPage(Page.QUALITY));
-                button(R.string.game_effects, () -> showPage(Page.EFFECTS));
-                button(R.string.game_av, () -> showPage(Page.AV));
-                button(R.string.game_controls, () -> showPage(Page.CONTROLS));
-                button(R.string.game_states, () -> showPage(Page.STATES));
-                button(R.string.achievement_title, () -> showPage(Page.ACHIEVEMENTS));
+                pageButton(Page.QUALITY, R.drawable.ic_launcher_settings);
+                pageButton(Page.EFFECTS, R.drawable.ic_launcher_textures);
+                pageButton(Page.AV, R.drawable.ic_launcher_screen);
+                pageButton(Page.CONTROLS, R.drawable.ic_launcher_controls);
+                pageButton(Page.STATES, R.drawable.ic_launcher_save);
+                pageButton(Page.ACHIEVEMENTS, R.drawable.ic_launcher_trophy);
+                panel.pairEntries();
                 multiplayerRow();
-                button(R.string.game_exit, this::confirmExit);
                 break;
             case CONTROLS:
                 buildControls();
@@ -256,10 +263,8 @@ final class GameMenu {
         }
         int active = activity.activeRenderer();
         if (active == GraphicsRenderer.AUTOMATIC) return;
-        TextView current = new TextView(activity);
-        current.setText(text(R.string.game_renderer_active,
+        note(text(R.string.game_renderer_active,
                 text(active == GraphicsRenderer.VULKAN ? R.string.game_renderer_vulkan : R.string.game_renderer_gles)));
-        content.addView(current);
         if (activity.requestedRenderer() == GraphicsRenderer.VULKAN && active == GraphicsRenderer.OPENGL_ES) {
             note(R.string.game_renderer_vulkan_fallback);
         }
@@ -381,7 +386,7 @@ final class GameMenu {
             String title = slot == 0 ? text(R.string.game_state_quick) : text(R.string.game_state_slot, slot);
             boolean exists = !slots[slot].isEmpty();
             String detail = exists ? slots[slot] : text(R.string.game_state_empty);
-            button(text(R.string.game_option_value, title, detail), () -> selectState(slot, title, exists));
+            button(LauncherScreen.optionValue(labels, title, detail), () -> selectState(slot, title, exists));
         }
     }
 
@@ -438,7 +443,7 @@ final class GameMenu {
         options.set(option, value);
         if (presetButton != null) {
             String[] profiles = strings(R.array.game_profiles);
-            presetButton.setText(text(R.string.game_option_value, text(R.string.game_preset),
+            presetButton.setText(LauncherScreen.optionValue(labels, text(R.string.game_preset),
                     profiles[selectedPreset(profiles)]));
         }
     }
@@ -459,7 +464,7 @@ final class GameMenu {
 
     private Button choice(int name, String[] choices, IntSupplier selected, int selectable, IntConsumer change) {
         int initial = Math.max(0, Math.min(selected.getAsInt(), choices.length - 1));
-        Button entry = button(text(R.string.game_option_value, text(name), choices[initial]), null);
+        Button entry = button(LauncherScreen.optionValue(labels, text(name), choices[initial]), null);
         entry.setOnClickListener(view -> {
             int index = selected.getAsInt();
             AlertDialog.Builder builder = new AlertDialog.Builder(activity).setTitle(text(name))
@@ -467,7 +472,7 @@ final class GameMenu {
                             index < selectable ? index : -1, (choice, value) -> {
                                 choice.dismiss();
                                 change.accept(value);
-                                entry.setText(text(R.string.game_option_value, text(name), choices[value]));
+                                entry.setText(LauncherScreen.optionValue(labels, text(name), choices[value]));
                             }).setNegativeButton(text(android.R.string.cancel), null);
             showPrompt(builder);
         });
@@ -475,20 +480,18 @@ final class GameMenu {
     }
 
     private void toggle(int name, boolean checked, boolean enabled, Consumer<Boolean> change) {
-        CheckBox check = new CheckBox(activity);
-        check.setText(text(name));
-        check.setMinHeight(LauncherScreen.dp(activity, 48));
+        CheckBox check = LauncherScreen.toggle(activity, text(name));
         check.setChecked(checked);
         check.setEnabled(enabled);
         check.setOnCheckedChangeListener((view, value) -> change.accept(value));
-        content.addView(check);
+        content.addView(check, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private void slider(int name, int unit, float value, float min, float max, float step,
             Consumer<Float> change) {
-        TextView label = new TextView(activity);
-        SeekBar seek = new SeekBar(activity);
-        seek.setMinimumHeight(LauncherScreen.dp(activity, 48));
+        TextView label = LauncherScreen.label(activity, "", 16, LauncherScreen.CREAM);
+        label.setPadding(0, LauncherScreen.dp(activity, 10), 0, 0);
+        SeekBar seek = LauncherScreen.slider(activity);
         seek.setContentDescription(text(name));
         seek.setMax(Math.round((max - min) / step));
         seek.setProgress(Math.round((value - min) / step));
@@ -508,7 +511,7 @@ final class GameMenu {
         });
     }
 
-    private String sliderText(int name, int unit, float value) {
+    private CharSequence sliderText(int name, int unit, float value) {
         String amount;
         if (unit == R.string.game_percent) {
             amount = text(unit, Math.round(value * 100));
@@ -517,24 +520,32 @@ final class GameMenu {
         } else {
             amount = Integer.toString(Math.round(value));
         }
-        return text(R.string.game_option_value, text(name), amount);
+        return LauncherScreen.optionValue(labels, text(name), amount);
     }
 
     private Button button(int title, Runnable click) { return button(text(title), click); }
 
-    private Button button(String title, Runnable click) {
-        Button button = new Button(activity);
-        button.setText(title);
-        button.setAllCaps(false);
-        button.setMinHeight(LauncherScreen.dp(activity, 48));
+    private Button button(CharSequence title, Runnable click) { return button(title, 0, click); }
+
+    private Button button(CharSequence title, int icon, Runnable click) {
+        Button button = LauncherScreen.action(activity, title, icon);
+        LauncherScreen.styleAction(button, false);
         if (click != null) button.setOnClickListener(view -> click.run());
-        content.addView(button);
+        LinearLayout.LayoutParams place = new LinearLayout.LayoutParams(-1, -2);
+        place.topMargin = LauncherScreen.dp(activity, 8);
+        content.addView(button, place);
         return button;
     }
 
-    private void note(int message) {
-        TextView text = new TextView(activity);
-        text.setText(text(message));
+    private void pageButton(Page page, int icon) {
+        button(text(page.title), icon, () -> showPage(page));
+    }
+
+    private void note(int message) { note(text(message)); }
+
+    private void note(String message) {
+        TextView text = LauncherScreen.label(activity, message, 15, LauncherScreen.MUTED);
+        text.setPadding(0, LauncherScreen.dp(activity, 6), 0, LauncherScreen.dp(activity, 2));
         content.addView(text);
     }
 
@@ -569,20 +580,28 @@ final class GameMenu {
             setPaddingRelative(padding, padding / 2, padding, padding / 2);
 
             title = new TextView(context);
-            title.setTextAppearance(android.R.style.TextAppearance_Material_Title);
+            title.setTextSize(23);
+            title.setTextColor(LauncherScreen.CREAM);
+            title.setTypeface(Typeface.create("serif", Typeface.NORMAL));
             title.setAccessibilityHeading(true);
-            title.setPadding(0, padding / 2, 0, padding / 2);
+            title.setPadding(0, padding / 3, 0, padding / 4);
             addView(title, new LayoutParams(-1, -2));
 
             scroll = new ScrollView(context);
             scroll.setFillViewport(true);
+            scroll.setScrollbarFadingEnabled(false);
+            scroll.setScrollBarStyle(SCROLLBARS_OUTSIDE_OVERLAY);
             scrollingContent = new LinearLayout(context);
             scrollingContent.setOrientation(VERTICAL);
             entries = new LinearLayout(context);
             entries.setOrientation(VERTICAL);
             scrollingContent.addView(entries, new LayoutParams(-1, -2));
             scroll.addView(scrollingContent, new ScrollView.LayoutParams(-1, -2));
-            addView(scroll, new LayoutParams(-1, 0, 1));
+            // Keep the scroll bar in the panel's margin instead of over the rows.
+            scroll.setPadding(0, 0, padding / 2, 0);
+            LayoutParams viewport = new LayoutParams(-1, 0, 1);
+            viewport.setMarginEnd(-padding / 2);
+            addView(scroll, viewport);
 
             actions = new LinearLayout(context);
             actions.setGravity(Gravity.END);
@@ -624,10 +643,31 @@ final class GameMenu {
             }
         }
 
-        void showPage(String heading, boolean home, String backLabel, String resumeLabel) {
+        /** Lays the entries added so far two to a row, so the main page fits a phone on its side. */
+        void pairEntries() {
+            Context context = getContext();
+            float fontScale = getResources().getConfiguration().fontScale;
+            if (getResources().getConfiguration().screenWidthDp < 560 * Math.max(1f, fontScale)) return;
+            List<View> pending = new ArrayList<>();
+            for (int i = 0; i < entries.getChildCount(); i++) pending.add(entries.getChildAt(i));
+            entries.removeAllViews();
+            for (int i = 0; i < pending.size(); i += 2) {
+                LinearLayout row = new LinearLayout(context);
+                row.addView(pending.get(i), new LayoutParams(0, -1, 1));
+                if (i + 1 < pending.size()) {
+                    LayoutParams second = new LayoutParams(0, -1, 1);
+                    second.setMarginStart(LauncherScreen.dp(context, 8));
+                    row.addView(pending.get(i + 1), second);
+                }
+                LayoutParams place = new LayoutParams(-1, -2);
+                place.topMargin = LauncherScreen.dp(context, 8);
+                entries.addView(row, place);
+            }
+        }
+
+        void showPage(String heading, String backLabel, String resumeLabel) {
             title.setText(heading);
             back.setText(backLabel);
-            back.setVisibility(home ? View.GONE : View.VISIBLE);
             resume.setText(resumeLabel);
             scroll.scrollTo(0, 0);
         }
@@ -646,6 +686,8 @@ final class GameMenu {
         private static Button actionButton(Context context) {
             Button button = new Button(context, null, android.R.attr.borderlessButtonStyle);
             button.setAllCaps(false);
+            button.setTextSize(16);
+            button.setTextColor(LauncherScreen.GOLD);
             button.setMinHeight(LauncherScreen.dp(context, 48));
             return button;
         }

@@ -39,6 +39,7 @@ public final class NativeGameActivity extends NativeActivity {
     private static native String nativeAttachRunner(String path);
     private static native void nativeSetAchievementSession(String session);
     private static native String nativeAchievementToast();
+    private static native String nativeHudStatus();
     public static native boolean nativeHasGame();
     public static native void nativeConfigure(String disc, String bootElf, String saves, String log, int resolutionPercent);
     private static native boolean nativeConfigureTexturePack(String directory, String map);
@@ -70,7 +71,8 @@ public final class NativeGameActivity extends NativeActivity {
     private View gameOverlay;
     private WindowInsets overlayInsets;
     private AchievementToastView achievementToast;
-    private FrameLayout achievementHost;
+    private FrameLayout noticeHost;
+    private HudStatusView hudStatus;
     private boolean editing;
     private boolean gameAttached;
     private GameMenu menu;
@@ -91,6 +93,7 @@ public final class NativeGameActivity extends NativeActivity {
     private android.window.OnBackInvokedCallback backCallback;
     private final Runnable reportRenderer = this::reportRendererFallback;
     private final Runnable refreshAchievement = this::refreshAchievementToast;
+    private final Runnable refreshStatus = this::refreshHudStatus;
     private final Runnable refreshCoop = this::refreshCoop;
     private boolean coopBridge = true;
     private final Runnable refreshTitleMenu = this::refreshTitleMenu;
@@ -149,6 +152,12 @@ public final class NativeGameActivity extends NativeActivity {
                 // A previous runner can still draw its own notification.
             }
         }
+        try {
+            nativeHudStatus(); // Opt in before native startup, so the runtime does not draw this text too.
+            hudStatus = new HudStatusView(this);
+        } catch (UnsatisfiedLinkError legacyRunner) {
+            // A previous runner draws its own counter and messages.
+        }
         GameOptions options = new GameOptions(this, rendererBridge);
         super.onCreate(state);
         gameAttached = true;
@@ -169,7 +178,7 @@ public final class NativeGameActivity extends NativeActivity {
         controls = new TouchControlsView(labels);
         setPromptStyle(ControllerMapping.PROMPT_PLAYSTATION);
         controller = new AndroidController(this, this::controllerInputChanged, this::setPromptStyle);
-        gameOverlay = achievementToast == null ? controls : buildAchievementOverlay();
+        gameOverlay = achievementToast == null && hudStatus == null ? controls : buildOverlay();
         menu = new GameMenu(this, controls, options, displayPreferences, launchLanguage,
                 this::refreshDisplayMode, this::editControls, () -> {
                     releaseInputs();
@@ -237,15 +246,18 @@ public final class NativeGameActivity extends NativeActivity {
         overlayAttached = true;
     }
 
-    private View buildAchievementOverlay() {
+    private View buildOverlay() {
         FrameLayout overlay = new FrameLayout(this);
         overlay.addView(controls, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        achievementHost = new FrameLayout(this);
-        achievementHost.addView(achievementToast, new FrameLayout.LayoutParams(
+        noticeHost = new FrameLayout(this);
+        if (hudStatus != null) noticeHost.addView(hudStatus, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.LEFT));
+        if (achievementToast != null) noticeHost.addView(achievementToast, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL));
-        overlay.addView(achievementHost, new FrameLayout.LayoutParams(
+        overlay.addView(noticeHost, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
         return overlay;
     }
@@ -256,10 +268,10 @@ public final class NativeGameActivity extends NativeActivity {
         if (width <= 0 || height <= 0) return;
         Rect safe = GameWindowInsets.safeBounds(width, height, overlayInsets);
         controls.setSafeBounds(safe);
-        if (achievementHost != null) {
+        if (noticeHost != null) {
             int margin = LauncherScreen.dp(this, 14);
             int sideMargin = Math.min(margin, safe.width() / 2);
-            achievementHost.setPadding(safe.left + sideMargin, safe.top + margin,
+            noticeHost.setPadding(safe.left + sideMargin, safe.top + margin,
                     width - safe.right + sideMargin, 0);
         }
         menu.onViewportChanged();
@@ -268,6 +280,13 @@ public final class NativeGameActivity extends NativeActivity {
     private void refreshAchievementToast() {
         achievementToast.display(nativeAchievementToast(), menu.labels());
         achievementToast.postDelayed(refreshAchievement, 500);
+    }
+
+    private void refreshHudStatus() {
+        if (hudStatus == null) return;
+        hudStatus.removeCallbacks(refreshStatus);
+        hudStatus.display(nativeHudStatus());
+        if (resumed) hudStatus.postDelayed(refreshStatus, 500);
     }
 
     private void updateAchievementToast(boolean paused) {
@@ -627,6 +646,7 @@ public final class NativeGameActivity extends NativeActivity {
         getWindow().getDecorView().removeCallbacks(reportRenderer);
         getWindow().getDecorView().removeCallbacks(refreshCoop);
         getWindow().getDecorView().removeCallbacks(refreshTitleMenu);
+        if (hudStatus != null) hudStatus.removeCallbacks(refreshStatus);
         holdLobbyLock(false);
         releaseInputs();
         if (gameAttached) {
@@ -643,6 +663,7 @@ public final class NativeGameActivity extends NativeActivity {
             reportRendererFallback();
             refreshCoop();
             refreshTitleMenu();
+            refreshHudStatus();
         }
     }
     @Override public void onBackPressed() {
@@ -652,6 +673,7 @@ public final class NativeGameActivity extends NativeActivity {
     @Override protected void onDestroy() {
         resumed = false;
         if (achievementToast != null) achievementToast.removeCallbacks(refreshAchievement);
+        if (hudStatus != null) hudStatus.removeCallbacks(refreshStatus);
         getWindow().getDecorView().removeCallbacks(refreshCoop);
         getWindow().getDecorView().removeCallbacks(refreshTitleMenu);
         holdLobbyLock(false);
