@@ -72,6 +72,26 @@ namespace native_renderer::detail
         }
     };
 
+    // Which frames with draws left out are not shown (Tuning::holdIncomplete).
+    class IncompleteHold
+    {
+    public:
+        // `strict`: one missing draw is enough, though at most one frame in
+        // eight goes that way (a steady stream of new things still moves).
+        constexpr bool hold(uint32_t draws, uint32_t missing, bool strict)
+        {
+            const bool heavy = missing * 8u > draws + missing && run_ < 3u;
+            const bool light = strict && missing != 0u && since_ >= 7u;
+            const bool held = heavy || light;
+            run_ = held ? run_ + 1u : 0u;
+            since_ = held ? 0u : since_ + (since_ < 7u ? 1u : 0u);
+            return held;
+        }
+
+    private:
+        uint32_t run_ = 0, since_ = 7;
+    };
+
     class Backend
     {
     public:
@@ -138,6 +158,7 @@ namespace native_renderer::detail
         }
         virtual void releasePresentationFrame(uint32_t) {}
         virtual bool sharedFrameReady() { return false; }
+        virtual bool waitPresentationFrame(uint64_t, uint32_t) { return false; }
 #endif
 #if defined(__ANDROID__)
         virtual AndroidFrameStats androidFrameStats() { return {}; }

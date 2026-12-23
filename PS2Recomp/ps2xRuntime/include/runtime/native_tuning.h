@@ -117,6 +117,13 @@ namespace native_renderer
         // camera cut) is not shown; the last one stays up instead, at most 3
         // frames in a row (SOTC_HOLD_INCOMPLETE=0/1; on by default on the Vita).
         bool holdIncomplete = false;
+        // With asyncBuilds: kilobytes of decoded texture and mesh each frame
+        // still makes in the game's own time, so a small model or a letter is
+        // there at once and only what would be felt as a hitch goes to the
+        // worker (SOTC_ASYNC_INLINE_KB; 0: everything to the worker, as on the
+        // Vita). With it a frame missing even one draw is held too, at most
+        // one in eight: a changed level of detail does not blink.
+        float asyncInlineKb = 0.0f;
         bool fxaa = false;          // Desktop presentation anti-aliasing (SOTC_FXAA)
     };
 

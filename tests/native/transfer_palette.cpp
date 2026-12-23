@@ -17,6 +17,11 @@ namespace {
         ++checks;
         if (!ok) ++failures;
     }
+    // The baseline source this check is also built with has no repeat width.
+    template <class Decode> uint64_t textureOf(Decode decode, uint32_t header) {
+        if constexpr (std::is_invocable_v<Decode, uint32_t, uint32_t>) return decode(header,0u);
+        else return decode(header);
+    }
     struct Upload { uint64_t id; std::vector<uint8_t> rgba; };
     std::vector<Upload> uploads;
 }
@@ -62,16 +67,16 @@ int main() {
 
     setup(0x14u,0x11);
     decoded(0x00306090u,"4-bit fast/reference decoders use active transfer colours and zero alpha");
-    uint64_t zero=decodedTexture(h);
+    uint64_t zero=textureOf(&decodedTexture,h);
     check(zero && uploadedColour(zero,0x00306090u),"GPU upload uses the same active CLUT as decoding");
     const size_t count=uploads.size();++g_frame;
-    check(decodedTexture(h)==zero && uploads.size()==count,"unchanged active palette reuses its content key");
+    check(textureOf(&decodedTexture,h)==zero && uploads.size()==count,"unchanged active palette reuses its content key");
     put(active+4u,0x40306090u);++g_frame;
-    uint64_t faded=decodedTexture(h);
+    uint64_t faded=textureOf(&decodedTexture,h);
     check(faded && faded!=zero && uploadedColour(faded,0x40306090u),"in-place alpha fade changes the key and upload while file CLUT stays fixed");
     put(work+0xCu,other);++g_frame;
     decoded(0x80604020u,"scroll buffer selection follows work+0x0c rather than a fixed base copy");
-    uint64_t switched=decodedTexture(h);
+    uint64_t switched=textureOf(&decodedTexture,h);
     check(switched && switched!=faded && uploadedColour(switched,0x80604020u),"switching the active buffer refreshes GPU colours");
     TexSource captured;const bool copied=texSource(h,captured);
     put(other+4u,0x10203040u); // guest changes after dispatch to an async worker
@@ -85,8 +90,8 @@ int main() {
     setup(0x13u,207); // CSM1 physical entry 215, outside a sparse 16-entry sample
     put(active+215u*4u,0x70123456u);++g_frame;
     decoded(0x70123456u,"8-bit active CLUT keeps CSM1 entry ordering");
-    uint64_t eight=decodedTexture(h);put(active+215u*4u,0x20123456u);++g_frame;
-    uint64_t changed=decodedTexture(h);
+    uint64_t eight=textureOf(&decodedTexture,h);put(active+215u*4u,0x20123456u);++g_frame;
+    uint64_t changed=textureOf(&decodedTexture,h);
     check(eight && changed && eight!=changed && uploadedColour(changed,0x20123456u),"all 256 active entries participate in palette invalidation");
 
     setup(0x14u,0x11);put(h+0xCu,0);
@@ -114,11 +119,27 @@ int main() {
     decoded(0x60504030u,"a complete CLUT ending exactly at RAM end is valid");
     put(work+0xCu,0);put(h+0x18u,0xFFFFFFFFu);
     TexSource invalid;std::vector<uint8_t> rgba;uint32_t levels=0;++g_frame;
-    check(!texSource(h,invalid) && !decodeTextureReference(h,rgba,levels) && decodedTexture(h)==0,
+    check(!texSource(h,invalid) && !decodeTextureReference(h,rgba,levels) && textureOf(&decodedTexture,h)==0,
           "invalid active and overflowing file CLUT reject the texture consistently");
 
     setup(0x00u,0);put(h+0xCu,0xFFFFFFFFu);put(pixels,0x40302010u);
     decoded(0x40302010u,"direct RGBA textures do not require any CLUT work");
+    // Swizzled levels: whole pages by table, smaller levels pixel by pixel.
+    for (const uint32_t psm : {0x13u,0x14u}) {
+        bool same=true;unsigned sizes=0;
+        for (uint32_t lw=5;lw<=9;++lw) for (uint32_t lh=5;lh<=9;++lh) for (const uint32_t mips : {1u,3u}) {
+            setup(psm,0);
+            put(h+0x14u,0x10000u-h);
+            put(h+0x1Cu,psm | mips<<12 | lw<<16 | lh<<20 | 0x7Fu<<24);
+            for (uint32_t i=0;i<256;++i) put(active+i*4u,i*0x01030507u);
+            for (uint32_t i=0,value=lw*31u+lh;i<(2u<<(lw+lh));i+=4u) put(0x10000u+i,value=value*1664525u+1013904223u);
+            TexSource source;std::vector<uint8_t> fast,reference;uint32_t fn=0,rn=0;
+            same&=texSource(h,source) && decodeTexture(source,fast,fn) && decodeTextureReference(h,reference,rn) &&
+                fn==mips && rn==mips && fast==reference;
+            ++sizes;
+        }
+        check(same && sizes==50,psm==0x13u?"8-bit swizzled pages match the reference decoder":"4-bit swizzled pages match the reference decoder");
+    }
     std::printf("%s: %u transfer-palette checks, %d failures\n",failures?"FAIL":"PASS",checks,failures);
     return failures ? 1 : 0;
 }

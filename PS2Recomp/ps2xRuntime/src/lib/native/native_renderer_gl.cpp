@@ -3002,16 +3002,18 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
         if (!t.name)
             glGenTextures(1, &t.name);
-        t.alphaMin = 255;
-        t.alphaMax = 0;
+        // Locals: through the texture's fields the compiler has to store both
+        // after every pixel, and cannot take sixteen at a time.
+        uint8_t alphaMin = 255, alphaMax = 0;
         glBindTexture(GL_TEXTURE_2D, t.name);
         for (uint32_t level = 0, w = width, h = height; level < levels; ++level)
         {
             const size_t levelBytes = static_cast<size_t>(w) * h * 4u;
-            for (size_t i = 3u; i < levelBytes; i += 4u)
+            for (size_t i = 0u; i < levelBytes; i += 4u)
             {
-                t.alphaMin = std::min(t.alphaMin, rgba[i]);
-                t.alphaMax = std::max(t.alphaMax, rgba[i]);
+                const uint8_t alpha = rgba[i + 3u];
+                alphaMin = alpha < alphaMin ? alpha : alphaMin;
+                alphaMax = alpha > alphaMax ? alpha : alphaMax;
             }
             glTexImage2D(GL_TEXTURE_2D, static_cast<GLint>(level), GL_RGBA, static_cast<GLsizei>(w), static_cast<GLsizei>(h), 0, GL_RGBA,
                          GL_UNSIGNED_BYTE, rgba);
@@ -3027,6 +3029,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             w = std::max(1u, w / 2u);
             h = std::max(1u, h / 2u);
         }
+        t.alphaMin = alphaMin;
+        t.alphaMax = alphaMax;
         textureBytes += t.bytes;
 #if !defined(PS2X_NATIVE_VITA)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(levels - 1u));
@@ -5211,6 +5215,14 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             }
 #endif
             return FrameRead::Updated;
+        }
+
+        bool waitPresentationFrame(uint64_t revision, uint32_t timeoutUs) override
+        {
+            std::unique_lock lock(r->output.mutex);
+            return r->sharedFramePublished.wait_for(lock, std::chrono::microseconds(timeoutUs), [&] {
+                return r->sharedLatest >= 0 && r->output.revision != revision;
+            });
         }
 
         void releasePresentationFrame(uint32_t texture) override

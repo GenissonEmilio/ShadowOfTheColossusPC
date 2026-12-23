@@ -11,5 +11,7 @@ namespace ps2x::achievements
     void draw(bool menuOpen);
 #if defined(__ANDROID__)
     const char *androidToast();
+    // Whether draw() paints a notification itself. Window thread only.
+    bool drawsToast();
 #endif
 }
