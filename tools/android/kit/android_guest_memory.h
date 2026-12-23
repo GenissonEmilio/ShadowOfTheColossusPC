@@ -48,17 +48,29 @@ namespace ps2_guest_memory
     }
 }
 
+#undef READ8
 #undef READ16
 #undef READ32
 #undef READ64
+#undef READ128
+#undef WRITE8
 #undef WRITE16
 #undef WRITE32
 #undef WRITE64
+#undef WRITE128
 
+#define READ8(addr) ps2_guest_memory::read<uint8_t>(rdram, ctx, runtime, (uint32_t)(addr))
 #define READ16(addr) ps2_guest_memory::read<uint16_t>(rdram, ctx, runtime, (uint32_t)(addr))
 #define READ32(addr) ps2_guest_memory::read<uint32_t>(rdram, ctx, runtime, (uint32_t)(addr))
 #define READ64(addr) ps2_guest_memory::read<uint64_t>(rdram, ctx, runtime, (uint32_t)(addr))
+#define READ128(addr) ps2_guest_memory::read<__m128i>(rdram, ctx, runtime, (uint32_t)(addr) & ~0xFu)
 
+#define WRITE8(addr, val)                                                              \
+    do                                                                                 \
+    {                                                                                  \
+        const uint32_t _addr = (addr);                                                  \
+        ps2_guest_memory::write(rdram, ctx, runtime, _addr, (uint8_t)(val));             \
+    } while (0)
 #define WRITE16(addr, val)                                                             \
     do                                                                                 \
     {                                                                                  \
@@ -76,5 +88,12 @@ namespace ps2_guest_memory
     {                                                                                  \
         const uint32_t _addr = (addr);                                                  \
         ps2_guest_memory::write(rdram, ctx, runtime, _addr, (uint64_t)(val));            \
+    } while (0)
+#define WRITE128(addr, val)                                                            \
+    do                                                                                 \
+    {                                                                                  \
+        const uint32_t _addr = (uint32_t)(addr) & ~0xFu;                                \
+        const __m128i _value = (val);                                                   \
+        ps2_guest_memory::write(rdram, ctx, runtime, _addr, _value);                     \
     } while (0)
 #endif
