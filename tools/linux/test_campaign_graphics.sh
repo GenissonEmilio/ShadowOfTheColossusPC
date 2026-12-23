@@ -14,6 +14,9 @@ g++ -std=c++20 -O1 -msse4.1 -fno-strict-aliasing -ffunction-sections -fdata-sect
   tests/native/campaign_graphics.cpp -Wl,--gc-sections \
   -Wl,--wrap=_ZN15native_renderer13uploadTextureEmjjPKhj \
   -Wl,--wrap=_ZN15native_renderer10hasTextureEm \
+  -Wl,--wrap=_ZN15native_renderer9frameMeshEj \
+  -Wl,--wrap=_ZN15native_renderer16frameMeshIndicesEjRj \
+  -Wl,--wrap=_ZN15native_renderer15commitFrameMeshEmjj \
   -Wl,--wrap=_ZN15native_renderer4drawEmPKfRKNS_9DrawStateE \
   -Wl,--wrap=_ZN15native_renderer6detail16drawWithNearClipEmPKfRKNS_9DrawStateEf \
   -Wl,--wrap=_ZN15native_renderer13addScreenBlurERKNS_10ScreenBlurE \

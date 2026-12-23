@@ -52,6 +52,15 @@ int main()
     static_assert(presentationLimit(120, true, false, true) == 132);
     static_assert(presentationLimit(120, true, true, true) == 30);
     static_assert(presentationLimit(60, false, false, true) == 60);
+    using desktop_video::androidSwapInterval;
+    static_assert(androidSwapInterval(60, false, false) == 1);
+    static_assert(androidSwapInterval(90, false, false) == 1);
+    static_assert(androidSwapInterval(120, false, false) == 2);
+    static_assert(androidSwapInterval(144, false, false) == 2);
+    static_assert(androidSwapInterval(60, true, false) == 2);
+    static_assert(androidSwapInterval(120, true, false) == 4);
+    static_assert(androidSwapInterval(120, false, true) == 1);
+    static_assert(androidSwapInterval(0, false, false) == 1);
     static_assert(!desktop_video::presentationStalled(99999u));
     static_assert(desktop_video::presentationStalled(100000u));
     using desktop_video::OpenGlVsyncRecovery;
@@ -91,6 +100,63 @@ int main()
     sync.setRequested(true);
     assert(sync.observePicture(1292380u, 1292380u, 2, 17, 18)); // Iris Xe: final swaps stall.
     std::puts("PASS: OpenGL VSync recovery distinguishes isolated delays, blocked swaps, and repeated pictures");
+
+    {
+        // Android: 30 game pictures a second, 60 turns of the window loop.
+        using desktop_video::FrameSource;
+        using desktop_video::HeldPicture;
+        using desktop_video::PanelPicture;
+        HeldPicture panel;
+        PanelPicture picture{{FrameSource::Native, 1}, 1, 2400, 1080, 0, false, false, false};
+        assert(!panel.hold(picture, false)); // nothing on the panel yet
+        unsigned drawn = 0;
+        const auto turn = [&](bool overlay = false) {
+            if (panel.hold(picture, overlay)) return;
+            panel.presented(picture, overlay);
+            ++drawn;
+        };
+        for (int i = 0; i < 60; ++i)
+        {
+            picture.frame.revision = 1 + i / 2;
+            turn();
+        }
+        assert(drawn == 30); // each picture is drawn and swapped once
+        // Whatever else is on the panel asks for a new swap.
+        for (int change = 0; change < 7; ++change)
+        {
+            turn();
+            drawn = 0;
+            if (change == 0) ++picture.surface;
+            if (change == 1) picture.width = 1080;
+            if (change == 2) picture.height = 2400;
+            if (change == 3) picture.screenMode = 1;
+            if (change == 4) picture.sharpen = true;
+            if (change == 5) picture.antialias = true;
+            if (change == 6) picture.showFps = true;
+            turn();
+            turn();
+            assert(drawn == 1);
+        }
+        drawn = 0;
+        turn(true); // a menu or a notification is painted at every turn
+        turn(true);
+        turn(); // and painted over when it goes
+        turn();
+        assert(drawn == 3);
+        panel.reset(); // back from the background
+        turn();
+        turn();
+        assert(drawn == 4);
+        drawn = 0;
+        for (unsigned i = 0; i < 1 + HeldPicture::kMostTurns; ++i)
+            turn();
+        assert(drawn == 1); // an unchanged picture is still repainted now and then
+        picture.frame = {FrameSource::Gs, 5};
+        turn();
+        turn();
+        assert(drawn == 3); // films and the fallback picture are left as they were
+    }
+    std::puts("PASS: a picture already on the panel is not drawn again");
 
     using desktop_video::canBufferFrame;
     static_assert(canBufferFrame(12, 13, 11, 0, 25000));

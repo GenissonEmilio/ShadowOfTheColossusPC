@@ -11,13 +11,17 @@
     <string name="hud_action">Action</string>
     <string name="hud_agro">Agro</string>
     <string name="hud_map">Map</string>
-    <string name="hud_editor_drag">Drag controls to move them</string>
+    <string name="hud_editor_drag">Drag to move. Pinch with two fingers to resize</string>
+    <string name="hud_movement">Stick</string>
+    <string name="hud_dpad">D-pad</string>
+    <string name="hud_confirm">Confirm</string>
+    <string name="hud_back">Back</string>
     <string name="hud_editor_finish">Tap Menu to finish</string>
     <string name="game_options">Game options</string>
     <string name="game_quality">Graphics quality</string>
     <string name="game_effects">Graphics effects</string>
     <string name="game_av">Display and sound</string>
-    <string name="game_controls">Touch controls</string>
+    <string name="game_controls">Controls</string>
     <string name="game_states">Save states</string>
     <string name="game_resume">Resume</string>
     <string name="game_menu_back">Back</string>
@@ -61,7 +65,7 @@
     <string name="launcher_graphics_off">Off</string>
     <string name="launcher_graphics_on">On</string>
     <string name="launcher_renderer_next_start">Your renderer choice applies the next time you start the game.</string>
-    <string name="launcher_renderer_vulkan_experimental">Vulkan is experimental. This build uses OpenGL ES for gameplay.</string>
+    <string name="launcher_renderer_vulkan_experimental">The next game session will try experimental Vulkan and fall back to OpenGL ES if Vulkan cannot start.</string>
     <string name="launcher_renderer_vulkan_unavailable">This device does not advertise Vulkan support. The next launch will use OpenGL ES.</string>
     <string name="game_renderer">Renderer</string>
     <string name="game_renderer_auto">Automatic</string>
@@ -71,11 +75,14 @@
     <string name="game_renderer_vulkan_fallback">Vulkan is unavailable. The game is using OpenGL ES.</string>
     <string name="game_cap30">Limit to 30 FPS</string>
     <string name="game_show_fps">Show FPS</string>
+    <string name="game_fps_position">FPS position</string>
     <string name="game_volume">Volume</string>
     <string name="game_menu_language">Menu language</string>
     <string name="game_follow_launcher">Follow the app</string>
     <string name="game_move_buttons">Move buttons</string>
     <string name="game_touch_controls">Touch controls</string>
+    <string name="game_hide_touch_with_controller">Hide touch controls when a controller is connected</string>
+    <string name="game_show_menu_button">Show the Menu button (when hidden, tap the same spot or the controller\'s Home button)</string>
     <string name="game_control_scale">Control size</string>
     <string name="game_control_opacity">Control opacity</string>
     <string name="game_camera_sensitivity">Camera sensitivity</string>
@@ -119,6 +126,13 @@
         <item>High</item>
         <item>Very high</item>
     </string-array>
+    <string-array name="game_fps_positions">
+        <item>Top left</item>
+        <item>Top right</item>
+        <item>Bottom left</item>
+        <item>Bottom centre</item>
+        <item>Bottom right</item>
+    </string-array>
     <string-array name="game_screen_modes">
         <item>Adaptive widescreen</item>
         <item>Original 4:3</item>
@@ -130,4 +144,11 @@
         <item>Load</item>
         <item>Delete</item>
     </string-array>
+    <string name="game_coop">Multiplayer</string>
+    <string name="game_coop_hosting">Hosting on %1$s</string>
+    <string name="game_coop_with">Playing with %1$s</string>
+    <string name="game_coop_connecting">Connecting</string>
+    <string name="game_coop_joined">Joined %1$s</string>
+    <string name="game_coop_leave">Leave multiplayer</string>
+    <string name="game_coop_leave_confirm">Leave the multiplayer session? The other player will be disconnected.</string>
 </resources>

@@ -28,7 +28,7 @@ VULKAN_KIT_ENTRY = f"sysroot/usr/lib/aarch64-linux-android/28/{VULKAN_LIB}"
 REQUIRED_KIT_ENTRIES = {
     "tools/prepare_stage.py", "tools/scus-97472-layout.json", "game/scus.toml", "game/extra_stubs.txt",
     "python/lib/python3.14/encodings/__init__.py", "include/ps2_runtime.h",
-    "include/Stubs/Unimplemented.h", "include/sse2neon.h",
+    "include/Stubs/Unimplemented.h", "include/android_guest_memory.h", "include/sse2neon.h",
     "PS2Recomp/ps2xRuntime/include/ps2_call_list.h",
     *(f"tools/{tool}" for tool in TOOLS if tool.endswith(".py")),
     *(f"lib/{archive}" for archive in RUNNER_ARCHIVES),

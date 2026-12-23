@@ -7,7 +7,6 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
-import android.content.res.ColorStateList;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -50,7 +49,7 @@ final class LauncherGraphicsSettings {
 
     void showSettings() {
         requested = GameOptions.requested(activity);
-        dialog = new Dialog(activity, android.R.style.Theme_Material_NoActionBar);
+        dialog = new Dialog(activity, R.style.SotcTheme);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout root = vertical();
         root.setBackgroundColor(LauncherScreen.BACKGROUND);
@@ -62,13 +61,13 @@ final class LauncherGraphicsSettings {
             return insets;
         });
 
-        LinearLayout header = new LinearLayout(activity);
+        WidthLayout header = new WidthLayout();
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(20), dp(12), dp(20), dp(12));
         root.addView(header, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
-        Button back = action(text(R.string.game_menu_back), false);
-        back.setText(text(R.string.launcher_settings_back_button, text(R.string.game_menu_back)));
+        Button back = LauncherScreen.action(activity, text(R.string.game_menu_back), R.drawable.ic_launcher_back);
+        select(back, false);
         back.setContentDescription(text(R.string.game_menu_back));
         back.setOnClickListener(view -> goBack());
         header.addView(back, new LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
@@ -84,6 +83,12 @@ final class LauncherGraphicsSettings {
         sigil.setImageResource(R.drawable.ic_launcher_sigil);
         sigil.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         header.addView(sigil, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        header.onWidthChanged = width -> {
+            boolean compact = width < widthForText(300);
+            back.setText(compact ? "" : text(R.string.game_menu_back));
+            back.setCompoundDrawablePadding(compact ? 0 : dp(6));
+            sigil.setVisibility(compact ? View.GONE : View.VISIBLE);
+        };
 
         View divider = new View(activity);
         divider.setBackgroundColor(0xff554633);
@@ -113,14 +118,17 @@ final class LauncherGraphicsSettings {
         ScrollView scroll = new ScrollView(activity);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout frame = vertical();
-        frame.setGravity(Gravity.CENTER_HORIZONTAL);
-        int width = activity.getResources().getConfiguration().screenWidthDp;
-        int margin = width < 340 ? 14 : 20;
-        frame.setPadding(dp(margin), dp(16), dp(margin), dp(24));
+        FrameLayout frame = new FrameLayout(activity);
+        frame.setPadding(dp(20), dp(16), dp(20), dp(24));
         scroll.addView(frame, new ScrollView.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
-        rows = vertical();
-        frame.addView(rows, new LinearLayout.LayoutParams(width > 980 ? dp(940) : MATCH_PARENT, WRAP_CONTENT));
+        rows = new LinearLayout(activity) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int width = Math.min(MeasureSpec.getSize(widthSpec), dp(940));
+                super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightSpec);
+            }
+        };
+        rows.setOrientation(LinearLayout.VERTICAL);
+        frame.addView(rows, new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER_HORIZONTAL));
         Page page = new Page(title, scroll, new ArrayList<>());
         pages.addLast(page);
         build.run();
@@ -156,13 +164,12 @@ final class LauncherGraphicsSettings {
             note(R.string.game_renderer_gles_status, false);
         }
 
-        boolean wide = activity.getResources().getConfiguration().screenWidthDp >= 700;
-        LinearLayout groups = new LinearLayout(activity);
-        groups.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        WidthLayout groups = new WidthLayout();
         add(page, groups, 14);
 
         rows = panel();
-        addGroup(groups, rows, wide, false);
+        LinearLayout quality = rows;
+        groups.addView(quality);
         note(R.string.game_quality, true);
         String[] profiles = strings(R.array.game_profiles);
         optionChoice(R.string.game_preset, PRESET, Arrays.copyOf(profiles, profiles.length - 1));
@@ -175,14 +182,28 @@ final class LauncherGraphicsSettings {
         effects.setOnClickListener(view -> pushPage(R.string.game_effects, this::buildEffects));
 
         rows = panel();
-        addGroup(groups, rows, wide, true);
+        LinearLayout audioVideo = rows;
+        groups.addView(audioVideo);
+        groups.onWidthChanged = width -> {
+            boolean wide = width >= widthForText(660);
+            groups.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+            quality.setLayoutParams(groupLayout(wide, false));
+            audioVideo.setLayoutParams(groupLayout(wide, true));
+        };
         note(R.string.game_av, true);
         optionToggle(R.string.game_vsync, VSYNC);
         optionToggle(R.string.game_cap30, CAP_30);
         optionToggle(R.string.game_fsr, UPSCALE_FSR);
         optionToggle(R.string.game_frame_generation, FRAME_GENERATION);
         note(R.string.game_frame_generation_help, false);
-        optionToggle(R.string.game_show_fps, SHOW_FPS);
+        // The game shows the counter until it is turned off, so there is no separate default to offer.
+        choice(R.string.game_show_fps, new String[] {text(R.string.launcher_graphics_off), text(R.string.launcher_graphics_on)},
+                () -> requested[SHOW_FPS.ordinal()] == 0 ? 0 : 1, index -> store(SHOW_FPS, index));
+        choice(R.string.game_fps_position, strings(R.array.game_fps_positions),
+                () -> GameOptions.fpsPosition(activity).ordinal(), index -> {
+                    GameOptions.storeFpsPosition(activity, FpsPosition.values()[index]);
+                    refreshVisiblePages();
+                });
         String[] volumeLevels = new String[11];
         for (int i = 0; i < volumeLevels.length; ++i) volumeLevels[i] = text(R.string.game_percent, i * 10);
         optionChoice(R.string.game_volume, VOLUME, volumeLevels);
@@ -192,25 +213,16 @@ final class LauncherGraphicsSettings {
 
     private void rendererChoices() {
         note(R.string.game_renderer, false);
-        boolean compact = activity.getResources().getConfiguration().screenWidthDp < 360
-                || activity.getResources().getConfiguration().fontScale >= 1.3f;
-        LinearLayout options = new LinearLayout(activity);
-        options.setOrientation(compact ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        WidthLayout options = new WidthLayout();
         add(rows, options, 8);
         String[] names = strings(R.array.game_renderers);
         for (int i = 0; i < names.length; ++i) {
             int renderer = i;
             Button button = action(names[i], false);
             button.setGravity(Gravity.CENTER);
-            button.setTextSize(14);
+            button.setTextSize(15);
             button.setLetterSpacing(0f);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(compact ? MATCH_PARENT : 0,
-                    compact ? WRAP_CONTENT : MATCH_PARENT, compact ? 0 : 1);
-            if (i > 0) {
-                if (compact) params.topMargin = dp(8);
-                else params.setMarginStart(dp(8));
-            }
-            options.addView(button, params);
+            options.addView(button);
             refresh(() -> {
                 select(button, renderer == GraphicsRenderer.requested(activity));
                 button.setPaddingRelative(dp(6), dp(9), dp(6), dp(9));
@@ -220,6 +232,19 @@ final class LauncherGraphicsSettings {
                 refreshVisiblePages();
             });
         }
+        options.onWidthChanged = width -> {
+            boolean wide = width >= widthForText(288);
+            options.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+            for (int i = 0; i < options.getChildCount(); i++) {
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                        wide ? 0 : MATCH_PARENT, wide ? MATCH_PARENT : WRAP_CONTENT, wide ? 1 : 0);
+                if (i > 0) {
+                    if (wide) params.setMarginStart(dp(8));
+                    else params.topMargin = dp(8);
+                }
+                options.getChildAt(i).setLayoutParams(params);
+            }
+        };
     }
 
     private void buildEffects() {
@@ -237,7 +262,7 @@ final class LauncherGraphicsSettings {
         refresh(() -> {
             float value = requested[effect.option().ordinal()];
             String amount = Float.isFinite(value) ? effect.amount(labels, value) : text(R.string.launcher_graphics_default);
-            button.setText(text(R.string.game_option_value, text(effect.label()), amount));
+            button.setText(LauncherScreen.optionValue(labels, text(effect.label()), amount));
         });
         button.setOnClickListener(view -> pushPage(effect.label(), () -> buildEffectSlider(effect)));
     }
@@ -249,11 +274,7 @@ final class LauncherGraphicsSettings {
         TextView value = label("", 22, LauncherScreen.GOLD);
         value.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         add(rows, value, 0);
-        SeekBar slider = new SeekBar(activity);
-        ColorStateList accent = ColorStateList.valueOf(LauncherScreen.GOLD);
-        slider.setProgressTintList(accent);
-        slider.setThumbTintList(accent);
-        slider.setProgressBackgroundTintList(ColorStateList.valueOf(0xff554633));
+        SeekBar slider = LauncherScreen.slider(activity);
         slider.setContentDescription(text(effect.label()));
         slider.setMax(Math.round((effect.max() - effect.min()) / effect.step()));
         float current = requested[effect.option().ordinal()];
@@ -334,8 +355,12 @@ final class LauncherGraphicsSettings {
         String[] choices = new String[items.length + 1];
         choices[0] = text(R.string.launcher_graphics_default);
         System.arraycopy(items, 0, choices, 1, items.length);
+        choice(title, choices, selected, change);
+    }
+
+    private void choice(int title, String[] choices, IntSupplier selected, IntConsumer change) {
         Button button = row("", false);
-        refresh(() -> button.setText(text(R.string.game_option_value, text(title),
+        refresh(() -> button.setText(LauncherScreen.optionValue(labels, text(title),
                 choices[Math.max(0, Math.min(choices.length - 1, selected.getAsInt()))])));
         button.setOnClickListener(view -> pushPage(title, () -> {
             LinearLayout page = rows;
@@ -371,14 +396,14 @@ final class LauncherGraphicsSettings {
         LauncherScreen.styleAction(button, highlighted);
     }
 
-    private void addGroup(LinearLayout groups, LinearLayout group, boolean wide, boolean second) {
+    private LinearLayout.LayoutParams groupLayout(boolean wide, boolean second) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 wide ? 0 : MATCH_PARENT, WRAP_CONTENT, wide ? 1 : 0);
         if (second) {
             if (wide) params.setMarginStart(dp(14));
             else params.topMargin = dp(14);
         }
-        groups.addView(group, params);
+        return params;
     }
 
     private LinearLayout panel() {
@@ -401,21 +426,40 @@ final class LauncherGraphicsSettings {
     }
 
     private TextView label(String text, int size, int color) {
-        TextView view = new TextView(activity);
-        view.setText(text);
-        view.setTextSize(size);
-        view.setTextColor(color);
-        return view;
+        return LauncherScreen.label(activity, text, size, color);
     }
 
     private TextView note(int resource, boolean heading) {
-        TextView view = label(text(resource), heading ? 17 : 14, heading ? LauncherScreen.GOLD : LauncherScreen.MUTED);
+        TextView view = label(text(resource), heading ? 18 : 15, heading ? LauncherScreen.GOLD : LauncherScreen.MUTED);
         if (heading) {
             view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             view.setAccessibilityHeading(true);
         }
         add(rows, view, heading ? 0 : 8);
         return view;
+    }
+
+    private final class WidthLayout extends LinearLayout {
+        private IntConsumer onWidthChanged;
+        private int contentWidth = -1;
+
+        WidthLayout() {
+            super(activity);
+        }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            int width = MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
+            if (width != contentWidth) {
+                contentWidth = width;
+                onWidthChanged.accept(width);
+            }
+            super.onMeasure(widthSpec, heightSpec);
+        }
+    }
+
+    private int widthForText(int widthDp) {
+        float fontScale = activity.getResources().getConfiguration().fontScale;
+        return Math.round(dp(widthDp) * Math.max(1f, fontScale));
     }
 
     private int dp(int value) { return LauncherScreen.dp(activity, value); }

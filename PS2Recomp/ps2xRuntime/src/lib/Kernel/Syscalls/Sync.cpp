@@ -27,7 +27,7 @@ namespace ps2_syscalls
             EeScheduler &ee = scheduler(rdram, ctx, runtime);
             const int result = ee.deleteSemaphore(static_cast<int>(getRegU32(ctx, 4)), interruptSafe);
             setReturnS32(ctx, result);
-            ee.transferIfRequested(interruptSafe);
+            ee.transferAtReturn(interruptSafe);
         }
 
         void signalSemaphoreImpl(uint8_t *rdram,
@@ -38,7 +38,7 @@ namespace ps2_syscalls
             EeScheduler &ee = scheduler(rdram, ctx, runtime);
             const int result = ee.signalSemaphore(static_cast<int>(getRegU32(ctx, 4)), interruptSafe);
             setReturnS32(ctx, result);
-            ee.transferIfRequested(interruptSafe);
+            ee.transferAtReturn(interruptSafe);
         }
 
         void deleteEventFlagImpl(uint8_t *rdram,
@@ -49,7 +49,7 @@ namespace ps2_syscalls
             EeScheduler &ee = scheduler(rdram, ctx, runtime);
             const int result = ee.deleteEventFlag(static_cast<int>(getRegU32(ctx, 4)), interruptSafe);
             setReturnS32(ctx, result);
-            ee.transferIfRequested(interruptSafe);
+            ee.transferAtReturn(interruptSafe);
         }
 
         void setEventFlagImpl(uint8_t *rdram,
@@ -62,7 +62,7 @@ namespace ps2_syscalls
                                                getRegU32(ctx, 5),
                                                interruptSafe);
             setReturnS32(ctx, result);
-            ee.transferIfRequested(interruptSafe);
+            ee.transferAtReturn(interruptSafe);
         }
     }
 
@@ -108,7 +108,9 @@ namespace ps2_syscalls
 
     void WaitSema(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        scheduler(rdram, ctx, runtime).waitSemaphore(static_cast<int>(getRegU32(ctx, 4)));
+        EeScheduler &ee = scheduler(rdram, ctx, runtime);
+        const EeScheduler::ReturnTransferScope atReturn(ee);
+        ee.waitSemaphore(static_cast<int>(getRegU32(ctx, 4)));
     }
 
     void PollSema(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -235,6 +237,7 @@ namespace ps2_syscalls
             setReturnS32(ctx, KE_ERROR);
             return;
         }
+        const EeScheduler::ReturnTransferScope atReturn(ee);
         ee.waitEventFlag(id, bits, mode, resultAddress);
     }
 

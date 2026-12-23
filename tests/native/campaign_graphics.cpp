@@ -26,6 +26,11 @@ namespace {
     unsigned guestMeshDraws = 0, guestMeshSurfaceSelections = 0;
     unsigned guestWaterModels = 0, guestWaterGsWrites = 0;
     unsigned guestScreenBlurs = 0, guestUsaScreenBlurs = 0;
+    // Frame meshes are given room only while this is set (the shadow volumes).
+    bool giveFrameMeshes = false;
+    std::vector<native_renderer::Vertex> frameVertices;
+    std::vector<uint32_t> frameIndices;
+    uint32_t volumeVertices = 0, volumeIndices = 0;
     void noop(uint8_t *, R5900Context *, PS2Runtime *) {}
     void countTextureRequest(uint8_t *, R5900Context *, PS2Runtime *) { ++guestTextureRequests; }
     void countFontCall(uint8_t *, R5900Context *, PS2Runtime *) { ++guestFontCalls; }
@@ -53,7 +58,24 @@ extern "C" void wrapDrawWithNearClip(uint64_t, const float *, const native_rende
     asm("__wrap__ZN15native_renderer6detail16drawWithNearClipE" SOTC_TEST_UINT64_MANGLE "PKfRKNS_9DrawStateEf");
 extern "C" void wrapAddScreenBlur(const native_renderer::ScreenBlur &)
     asm("__wrap__ZN15native_renderer13addScreenBlurERKNS_10ScreenBlurE");
+extern "C" native_renderer::Vertex *wrapFrameMesh(uint32_t)
+    asm("__wrap__ZN15native_renderer9frameMeshEj");
+extern "C" uint32_t *wrapFrameMeshIndices(uint32_t, uint32_t &)
+    asm("__wrap__ZN15native_renderer16frameMeshIndicesEjRj");
+extern "C" void wrapCommitFrameMesh(uint64_t, uint32_t, uint32_t)
+    asm("__wrap__ZN15native_renderer15commitFrameMeshE" SOTC_TEST_UINT64_MANGLE "jj");
 #undef SOTC_TEST_UINT64_MANGLE
+
+extern "C" native_renderer::Vertex *wrapFrameMesh(uint32_t count) {
+    frameVertices.assign(count, {});
+    return giveFrameMeshes ? frameVertices.data() : nullptr;
+}
+extern "C" uint32_t *wrapFrameMeshIndices(uint32_t count, uint32_t &base) {
+    base = 0; frameIndices.assign(count, 0u); return frameIndices.data();
+}
+extern "C" void wrapCommitFrameMesh(uint64_t, uint32_t count, uint32_t indices) {
+    volumeVertices = count; volumeIndices = indices;
+}
 
 extern "C" void wrapUploadTexture(uint64_t id, uint32_t w, uint32_t h, const uint8_t *pixels, uint32_t levels) {
     uploads.push_back({id,w,h,levels,std::vector<uint8_t>(pixels,pixels+size_t(w)*h*4u)});
@@ -286,9 +308,18 @@ int main() {
     SET_GPR_U32(&ctx, 10, 0u);
     g_shadowDisp = countMeshDraw;
     const size_t beforeShadow = draws.size();
+    giveFrameMeshes = true;
+    // The prism of one triangle: each side shares its vertices.
+    const auto prism = [&] {
+        const bool ok = volumeVertices == 6u && volumeIndices == 24u &&
+            std::all_of(frameIndices.begin(), frameIndices.end(), [](uint32_t i) { return i < 6u; }) &&
+            frameVertices[0].z > 1.0f && frameVertices[1].z == frameVertices[0].z + 1.0f && frameVertices[2].x == frameVertices[0].z / 2.0f;
+        volumeVertices = volumeIndices = 0;
+        return ok;
+    };
     const unsigned beforeShadowGuest = guestMeshDraws;
     shadowDispHook(ram.data(), &ctx, runtime.get());
-    check(draws.size() == beforeShadow + 1u && g_volume.size() == 24u &&
+    check(draws.size() == beforeShadow + 1u && prism() &&
           draws.back().clip == projection && draws.back().state.shadowVolume && draws.back().state.order == 7u,
           "PAL rigid shadows use the guest projection and layer 7 volume pass");
 
@@ -302,7 +333,7 @@ int main() {
     put32(shadowBatch + 92u, 0x17000000u);
     SET_GPR_U32(&ctx, 10, 1u);
     shadowDispHook(ram.data(), &ctx, runtime.get());
-    check(draws.size() == beforeShadow + 2u && g_volume.size() == 24u && draws.back().state.shadowVolume,
+    check(draws.size() == beforeShadow + 2u && prism() && draws.back().state.shadowVolume,
           "PAL skinned shadows decode the palette and vertex weights");
 
     put32(kPalShadowPending, 0u);
@@ -327,12 +358,13 @@ int main() {
     SET_GPR_U32(&ctx, 18, shadowChain);
     popLayerHook(ram.data(), &ctx, runtime.get());
     check(draws.size() == beforeShadow + 3u && draws.back().state.shadowVolume &&
-          draws.back().clip == projection && g_volume.size() == 24u,
+          draws.back().clip == projection && prism(),
           "USA captures skinned body shadows after the guest chains the volume");
     ctx.pc = kPopLayer + 4u;
     popLayerHook(ram.data(), &ctx, runtime.get());
     check(draws.size() == beforeShadow + 3u && guestMeshDraws == beforeShadowGuest + 8u,
           "resuming the display-list helper does not submit another shadow");
+    giveFrameMeshes = false;
     g_palNativeCompare = g_palNativePreview = true;
 
     // The model packet and the surface can be checked without loading any game assets.

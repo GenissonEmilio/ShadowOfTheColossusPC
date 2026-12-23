@@ -317,9 +317,12 @@ settings. ReShade `.fx` and RetroArch `.slangp` presets lack direct compatibilit
 
 Open **Textures → Select folder…** in the desktop launcher with the USA edition
 (SCUS-97472). The native renderer supports packs on Linux and Windows with OpenGL
-or Vulkan. PAL, Android, and the GS compatibility renderer use the original
-textures. Changes take effect at the next launch. **Disable pack** keeps the pack
-files and restores the original textures.
+or Vulkan. PAL and the GS compatibility renderer use the original textures.
+Changes take effect at the next launch. **Disable pack** keeps the stored pack
+and restores the original textures.
+
+On Android, the launcher can import a native-ID folder or a mapped USA pack.
+Follow the [Android texture pack instructions](PS2Recomp/android/README.md#texture-packs).
 
 - **Native packs** use PNG and DDS files named with the port’s 16-digit texture
   IDs. To create a pack, enable **Export textures during gameplay**, visit the

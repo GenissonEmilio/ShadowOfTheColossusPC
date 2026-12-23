@@ -11,13 +11,17 @@
     <string name="hud_action">Acción</string>
     <string name="hud_agro">Agro</string>
     <string name="hud_map">Mapa</string>
-    <string name="hud_editor_drag">Arrastra los controles para moverlos</string>
+    <string name="hud_editor_drag">Arrastra para mover. Pellizca con dos dedos para cambiar el tamaño</string>
+    <string name="hud_movement">Joystick</string>
+    <string name="hud_dpad">Cruceta</string>
+    <string name="hud_confirm">Aceptar</string>
+    <string name="hud_back">Volver</string>
     <string name="hud_editor_finish">Toca Menú para terminar</string>
     <string name="game_options">Opciones del juego</string>
     <string name="game_quality">Calidad gráfica</string>
     <string name="game_effects">Efectos gráficos</string>
     <string name="game_av">Pantalla y sonido</string>
-    <string name="game_controls">Controles táctiles</string>
+    <string name="game_controls">Controles</string>
     <string name="game_states">Estados guardados</string>
     <string name="game_resume">Continuar</string>
     <string name="game_menu_back">Atrás</string>
@@ -61,7 +65,7 @@
     <string name="launcher_graphics_off">Desactivado</string>
     <string name="launcher_graphics_on">Activado</string>
     <string name="launcher_renderer_next_start">El renderizador elegido se aplicará la próxima vez que inicies el juego.</string>
-    <string name="launcher_renderer_vulkan_experimental">Vulkan es experimental. Esta compilación usa OpenGL ES durante el juego.</string>
+    <string name="launcher_renderer_vulkan_experimental">La próxima partida intentará usar Vulkan experimental. Si no puede iniciarlo, usará OpenGL ES.</string>
     <string name="launcher_renderer_vulkan_unavailable">Este dispositivo no anuncia compatibilidad con Vulkan. El juego usará OpenGL ES la próxima vez que se inicie.</string>
     <string name="game_renderer">Renderizador</string>
     <string name="game_renderer_auto">Automático</string>
@@ -71,11 +75,14 @@
     <string name="game_renderer_vulkan_fallback">Vulkan no está disponible. El juego está usando OpenGL ES.</string>
     <string name="game_cap30">Limitar a 30 FPS</string>
     <string name="game_show_fps">Mostrar FPS</string>
+    <string name="game_fps_position">Posición de los FPS</string>
     <string name="game_volume">Volumen</string>
     <string name="game_menu_language">Idioma del menú</string>
     <string name="game_follow_launcher">Igual que la aplicación</string>
     <string name="game_move_buttons">Mover botones</string>
     <string name="game_touch_controls">Controles táctiles</string>
+    <string name="game_hide_touch_with_controller">Ocultar controles táctiles al conectar un mando</string>
+    <string name="game_show_menu_button">Mostrar el botón Menú (oculto, toca el mismo lugar o el botón Home del mando)</string>
     <string name="game_control_scale">Tamaño de los controles</string>
     <string name="game_control_opacity">Opacidad de los controles</string>
     <string name="game_camera_sensitivity">Sensibilidad de la cámara</string>
@@ -119,6 +126,13 @@
         <item>Alta</item>
         <item>Muy alta</item>
     </string-array>
+    <string-array name="game_fps_positions">
+        <item>Arriba a la izquierda</item>
+        <item>Arriba a la derecha</item>
+        <item>Abajo a la izquierda</item>
+        <item>Abajo en el centro</item>
+        <item>Abajo a la derecha</item>
+    </string-array>
     <string-array name="game_screen_modes">
         <item>Pantalla ancha adaptativa</item>
         <item>Formato original 4:3</item>
@@ -130,4 +144,11 @@
         <item>Cargar</item>
         <item>Eliminar</item>
     </string-array>
+    <string name="game_coop">Multijugador</string>
+    <string name="game_coop_hosting">Anfitrión en %1$s</string>
+    <string name="game_coop_with">Jugando con %1$s</string>
+    <string name="game_coop_connecting">Conectando</string>
+    <string name="game_coop_joined">Conectado a %1$s</string>
+    <string name="game_coop_leave">Salir del multijugador</string>
+    <string name="game_coop_leave_confirm">¿Salir de la sesión multijugador? El otro jugador se desconectará.</string>
 </resources>

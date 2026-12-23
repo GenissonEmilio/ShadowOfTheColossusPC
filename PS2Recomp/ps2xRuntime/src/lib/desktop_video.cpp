@@ -41,6 +41,7 @@
 #endif
 #if defined(__ANDROID__)
 #include <EGL/egl.h>
+#include "android_screen_presentation.h"
 #include "runtime/ps2_android_runtime.h"
 #include "Kernel/Stubs/MPEG.h"
 extern "C" unsigned int sotcAndroidSurfaceGeneration(void);
@@ -354,10 +355,8 @@ void resetOpenGlVsyncPicture() { vsyncRecovery.resetPicture(); }
 void updateWidescreenTarget(int drawableWidth, int drawableHeight)
 {
     if (drawableWidth <= 0 || drawableHeight <= 0) return;
-    constexpr float maxWideAspect = 32.f / 9.f;
     const float aspect = static_cast<float>(drawableWidth) / static_cast<float>(drawableHeight);
-    desktop_video::widescreenTargetAspect.store(
-        std::clamp(aspect, hostmenu::kOriginalAspect, maxWideAspect), std::memory_order_relaxed);
+    widescreenTargetAspect.store(clampWidescreenAspect(aspect), std::memory_order_relaxed);
 }
 
 Rectangle destination(int width, int height, int sourceWidth, int sourceHeight, int mode)
@@ -373,14 +372,9 @@ Rectangle destination(int width, int height, int sourceWidth, int sourceHeight, 
     float dw = w, dh = h;
     if (mode == hostmenu::kScreenFit || mode == hostmenu::kScreenWidescreen)
     {
-        float aspect = mode == hostmenu::kScreenWidescreen
+        const float aspect = mode == hostmenu::kScreenWidescreen
             ? (widescreenAspect > 0.f ? widescreenAspect : hostmenu::kWidescreenAspect)
             : hostmenu::kOriginalAspect;
-#if defined(__ANDROID__)
-        const float adaptive = ps2x::android::activeWidescreenAspect();
-        if (!ps2_stubs::mpegPlaybackActive() && adaptive > 0.0f)
-            aspect = adaptive;
-#endif
         dw = std::min(w, h * aspect);
         dh = std::min(h, w / aspect);
     }
@@ -507,7 +501,11 @@ void updatePresentation(bool vsync, bool cap30, bool frameGeneration, bool visib
 #if defined(__ANDROID__)
     const EGLSurface surface = eglGetCurrentSurface(EGL_DRAW);
     const unsigned int generation = sotcAndroidSurfaceGeneration();
-    const int wantedInterval = vsync ? 1 : 0;
+    // Phones often refresh at 90 to 144 Hz. The game makes at most 60
+    // pictures a second, so each swap spans whole refreshes instead of
+    // drawing and composing the same picture two or more times.
+    const int displayHz = std::max(30, static_cast<int>(std::lround(ps2x::android::displayRefreshRate())));
+    const int wantedInterval = vsync ? androidSwapInterval(displayHz, cap30, frameGeneration) : 0;
     if (surface == EGL_NO_SURFACE)
     {
         swapSurface = EGL_NO_SURFACE;
@@ -556,7 +554,8 @@ void updatePresentation(bool vsync, bool cap30, bool frameGeneration, bool visib
     if ((vsync || softwareVsync || frameGeneration) && now >= nextRefreshCheck)
     {
 #if defined(__ANDROID__)
-        refreshRate = static_cast<int>(std::lround(ps2x::android::displayRefreshRate()));
+        // The rate one swap interval presents at.
+        refreshRate = displayHz / std::max(1, wantedInterval);
 #else
         refreshRate = GetMonitorRefreshRate(GetCurrentMonitor());
 #endif
@@ -566,7 +565,13 @@ void updatePresentation(bool vsync, bool cap30, bool frameGeneration, bool visib
     // Leave headroom above the monitor clock to avoid a second limiter
     // making synchronized swaps miss refreshes. Bound the frame rate even
     // when a driver or virtual display ignores the requested swap interval.
+#if defined(__ANDROID__)
+    // With a matching swap interval the display paces the 30 fps cap. A
+    // second limiter at exactly 30 would make swaps miss refreshes.
+    int limit = presentationLimit(refreshRate, vsync, cap30 && !vsync, frameGeneration);
+#else
     int limit = presentationLimit(refreshRate, vsync, cap30, frameGeneration);
+#endif
 #if defined(_WIN32) && !defined(__linux__)
     if (softwareVsync)
         limit = softwareVsyncLimit(refreshRate, cap30, frameGeneration);
@@ -686,7 +691,12 @@ void draw(Texture2D texture, int width, int height, bool flipY, int mode,
           const PresentedFrame &frame, bool upscaleFsr, bool fxaa)
 {
     const int drawableWidth = std::max(1, GetRenderWidth()), drawableHeight = std::max(1, GetRenderHeight());
-    const float aspect = desktop_video::widescreenAppliedAspect.load(std::memory_order_relaxed);
+#if defined(__ANDROID__)
+    const float aspect = ps2x::android::activeWidescreenAspect();
+    mode = ps2x::android::presentationScreenMode(mode, ps2_stubs::mpegPlaybackActive(), aspect);
+#else
+    const float aspect = widescreenAppliedAspect.load(std::memory_order_relaxed);
+#endif
     const Rectangle pixels = destination(drawableWidth, drawableHeight, width, height, mode, aspect);
     const float scaleX = static_cast<float>(std::max(1, GetScreenWidth())) / drawableWidth;
     const float scaleY = static_cast<float>(std::max(1, GetScreenHeight())) / drawableHeight;

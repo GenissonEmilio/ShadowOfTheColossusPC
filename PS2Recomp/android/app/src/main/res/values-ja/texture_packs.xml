@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="launcher_textures">テクスチャ</string>
+    <string name="launcher_textures_original">オリジナルのテクスチャが選択されています。</string>
+    <string name="launcher_textures_active">パックを選択しました（%1$d ファイル）。ゲームの起動時に適用されます。</string>
+    <string name="launcher_textures_format">16 桁のネイティブ ID をファイル名にした PNG または DDS 画像、もしくは北米版向けの texture-map.json v1 を含むフォルダーを選択してください。</string>
+    <string name="launcher_textures_choose">フォルダーを選ぶ</string>
+    <string name="launcher_textures_remove">パックを削除</string>
+    <string name="launcher_textures_importing">テクスチャをインポート中…</string>
+    <string name="launcher_textures_removing">テクスチャパックを削除中…</string>
+    <string name="launcher_textures_picker_unavailable">フォルダー選択画面を開けません。</string>
+    <string name="launcher_textures_size_failed">テクスチャパックが上限を超えているか、空き容量が不足しています。</string>
+    <string name="launcher_textures_invalid">フォルダーに有効な画像がないか、テクスチャマップが無効です。</string>
+    <string name="launcher_textures_import_failed">テクスチャパックを読み込めませんでした。</string>
+    <string name="launcher_textures_remove_failed">テクスチャパックを削除できませんでした。</string>
+    <string name="launcher_textures_old_runner">パックを使用するには準備済みのゲームを更新してください。今回はオリジナルのテクスチャを使用します。</string>
+</resources>

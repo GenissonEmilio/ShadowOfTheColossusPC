@@ -1,9 +1,13 @@
+#define PS2X_ANDROID_GUEST_COMPILE 1
 #include "MiniTest.h"
 #include "runtime/ps2_memory.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/ps2_gs_psmct32.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
+#if defined(PS2X_TEST_ANDROID_GUEST_MEMORY)
+#include "android_guest_memory.h"
+#endif
 #include "Stubs/DMA.h"
 #include "Stubs/GS.h"
 #include "ps2_vif1_compact.h"
@@ -11,6 +15,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 namespace
@@ -351,34 +356,199 @@ void register_ps2_memory_tests()
             t.Equals(words[3], 0x44556677u, "VU0 data lane 3 should match");
         });
 
+        tc.Run("Android guest reads use RAM mirrors, scratchpad and MMIO", [](TestCase &t)
+        {
+            auto instance = std::make_unique<PS2Runtime>();
+            PS2Runtime *runtime = instance.get();
+            PS2Memory &mem = runtime->memory();
+            t.IsTrue(mem.initialize(), "PS2Memory initialize should succeed");
+            uint8_t *rdram = mem.getRDRAM();
+            R5900Context *ctx = &runtime->cpu();
+
+            constexpr uint32_t offset = 0x120u;
+            constexpr uint64_t ramLo = 0x8877665544332211ull;
+            constexpr uint64_t ramHi = 0xFFEEDDCCBBAA9900ull;
+            constexpr uint64_t scratchLo = 0x0123456789ABCDEFull;
+            constexpr uint64_t scratchHi = 0xFEDCBA9876543210ull;
+            writeU64(rdram, offset, ramLo);
+            writeU64(rdram, offset + 8u, ramHi);
+            writeU64(rdram, 0x00100000u + offset, ramLo);
+            writeU64(rdram, 0x00100000u + offset + 8u, ramHi);
+            writeU64(mem.getScratchpad(), offset, scratchLo);
+            writeU64(mem.getScratchpad(), offset + 8u, scratchHi);
+
+            auto checkReads = [&](uint32_t address, uint64_t lo, uint64_t hi)
+            {
+                unsigned evaluations = 0;
+                const auto nextAddress = [&]()
+                {
+                    ++evaluations;
+                    return address;
+                };
+                t.Equals(READ8(nextAddress()), static_cast<uint8_t>(lo), "READ8 value");
+                t.Equals(evaluations, 1u, "READ8 evaluates the address once");
+                t.Equals(READ16(nextAddress()), static_cast<uint16_t>(lo), "READ16 value");
+                t.Equals(evaluations, 2u, "READ16 evaluates the address once");
+                t.Equals(READ32(nextAddress()), static_cast<uint32_t>(lo), "READ32 value");
+                t.Equals(evaluations, 3u, "READ32 evaluates the address once");
+                t.Equals(READ64(nextAddress()), lo, "READ64 value");
+                t.Equals(evaluations, 4u, "READ64 evaluates the address once");
+                const __m128i block = READ128(nextAddress() + 7u);
+                t.Equals(static_cast<uint64_t>(PS2_EXTRACT_EPI64_0(block)), lo, "READ128 aligned low lane");
+                t.Equals(static_cast<uint64_t>(PS2_EXTRACT_EPI64_1(block)), hi, "READ128 aligned high lane");
+                t.Equals(evaluations, 5u, "READ128 evaluates the address once");
+            };
+
+            checkReads(offset, ramLo, ramHi);
+            checkReads(PS2_EE_UNCACHED_RAM_MIRROR_BASE + offset, ramLo, ramHi);
+            checkReads(0x30100000u + offset, ramLo, ramHi);
+            checkReads(PS2_KSEG0_BASE + offset, ramLo, ramHi);
+            checkReads(0xA0000000u + offset, ramLo, ramHi);
+            checkReads(PS2_SCRATCHPAD_BASE + offset, scratchLo, scratchHi);
+
+            constexpr uint32_t tlbPage = 0x180u;
+            constexpr uint32_t tlbAddr = PS2_KSEG2_BASE + offset;
+            constexpr uint32_t tlbPhysical = (tlbPage << 12u) + offset;
+            t.IsTrue(mem.tlbWrite(0u, PS2_KSEG2_BASE, tlbPage, 0u, true), "map the KSEG2 page through the TLB");
+            writeU64(rdram, tlbPhysical, scratchLo);
+            writeU64(rdram, tlbPhysical + 8u, scratchHi);
+            checkReads(tlbAddr, scratchLo, scratchHi);
+            WRITE32(tlbAddr, 0x31415926u);
+            t.Equals(READ32(tlbPhysical), 0x31415926u, "WRITE32 respects the KSEG2 translation");
+            t.Equals(READ32(offset), static_cast<uint32_t>(ramLo), "KSEG2 store leaves the masked RDRAM alias intact");
+
+            constexpr uint32_t dpcr = 0x1000E020u;
+            constexpr uint32_t dpcrValue = 0x12345678u;
+            t.IsTrue(mem.writeIORegister(dpcr, dpcrValue), "write D_PCR");
+            t.Equals(READ32(dpcr), dpcrValue, "READ32 dispatches the DMA register to the runtime");
+            constexpr uint32_t dpcrAlias = 0xA0000000u | dpcr;
+            t.Equals(READ32(dpcrAlias), dpcrValue, "READ32 dispatches a KSEG1 DMA alias to the runtime");
+            WRITE32(dpcrAlias, 0x23456789u);
+            t.Equals(READ32(dpcr), 0x23456789u, "WRITE32 updates the DMA register through its KSEG1 alias");
+
+#if defined(PS2X_TEST_ANDROID_GUEST_MEMORY)
+            unsigned evaluations = 0;
+            const auto writeAddress = [&]()
+            {
+                t.Equals(evaluations++, 0u, "WRITE32 evaluates the address first");
+                return offset + 1u;
+            };
+            const auto writeValue = [&]()
+            {
+                t.Equals(evaluations++, 1u, "WRITE32 evaluates the value after the address");
+                return 0x11223344u;
+            };
+            WRITE32(writeAddress(), writeValue());
+            t.Equals(evaluations, 2u, "WRITE32 evaluates each operand once");
+#else
+            WRITE32(offset + 1u, 0x11223344u);
+#endif
+            t.Equals(READ32(offset + 1u), 0x11223344u, "unaligned contiguous RDRAM access");
+
+            const bool watchWasEnabled = g_ps2WatchWriteEnabled;
+            g_ps2WatchWriteEnabled = true;
+            WRITE64(0x30100000u + offset + 8u, scratchHi);
+            g_ps2WatchWriteEnabled = watchWasEnabled;
+            t.Equals(READ64(0x00100000u + offset + 8u), scratchHi, "write watching preserves the uncached alias store");
+
+            const auto checkWrapped = [&]<typename Value>(Value value, auto read, auto write)
+            {
+                uint8_t expected[sizeof(Value)];
+                std::memcpy(expected, &value, sizeof(value));
+                for (uint32_t base : {0u, PS2_EE_UNCACHED_RAM_MIRROR_BASE, 0x30000000u, PS2_KSEG0_BASE, 0xA0000000u})
+                {
+                    for (uint32_t tail = 1; tail <= sizeof(Value); ++tail)
+                    {
+                        const uint32_t address = base + PS2_RAM_SIZE - tail;
+                        write(address, value);
+                        for (uint32_t i = 0; i < sizeof(Value); ++i)
+                            t.Equals(rdram[(address + i) & PS2_RAM_MASK], expected[i], "scalar store preserves each RDRAM byte");
+                        t.Equals(read(address), value, "scalar load preserves RDRAM byte order");
+                    }
+                }
+            };
+            checkWrapped(static_cast<uint16_t>(0x6142u), [&](uint32_t address) { return READ16(address); },
+                         [&](uint32_t address, uint16_t value) { WRITE16(address, value); });
+            checkWrapped(0x78563412u, [&](uint32_t address) { return READ32(address); },
+                         [&](uint32_t address, uint32_t value) { WRITE32(address, value); });
+            checkWrapped(ramLo, [&](uint32_t address) { return READ64(address); },
+                         [&](uint32_t address, uint64_t value) { WRITE64(address, value); });
+
+            // Byte and quadword stores reach RDRAM, the scratchpad and a TLB
+            // page through every segment, and leave their neighbours alone.
+            const auto checkStores = [&](uint32_t address, uint8_t *memory)
+            {
+                std::memset(memory - 16, 0xA5, 48);
+                unsigned evaluations = 0;
+                const auto nextAddress = [&]()
+                {
+                    ++evaluations;
+                    return address;
+                };
+                WRITE8(nextAddress() + 3u, 0x17Bu);
+                t.Equals(evaluations, 1u, "WRITE8 evaluates the address once");
+                uint8_t expected[48];
+                std::memset(expected, 0xA5, sizeof(expected));
+                expected[19] = 0x7Bu;
+                t.IsTrue(std::memcmp(memory - 16, expected, sizeof(expected)) == 0, "WRITE8 stores one byte");
+                WRITE128(nextAddress() + 9u, _mm_set_epi64x(static_cast<int64_t>(ramHi), static_cast<int64_t>(ramLo)));
+                t.Equals(evaluations, 2u, "WRITE128 evaluates the address once");
+                std::memcpy(expected + 16, &ramLo, 8);
+                std::memcpy(expected + 24, &ramHi, 8);
+                t.IsTrue(std::memcmp(memory - 16, expected, sizeof(expected)) == 0, "WRITE128 stores one aligned quadword");
+            };
+            constexpr uint32_t storeOffset = 0x4560u;
+            for (uint32_t base : {0u, PS2_EE_UNCACHED_RAM_MIRROR_BASE, PS2_KSEG0_BASE, 0xA0000000u})
+                checkStores(base + storeOffset, rdram + storeOffset);
+            checkStores(0x30100000u + storeOffset, rdram + 0x00100000u + storeOffset);
+            checkStores(PS2_SCRATCHPAD_BASE + 0x560u, mem.getScratchpad() + 0x560u);
+            checkStores(PS2_KSEG2_BASE + 0x560u, rdram + (tlbPage << 12u) + 0x560u);
+            WRITE128(PS2_RAM_SIZE - 16u, _mm_set_epi64x(static_cast<int64_t>(scratchHi), static_cast<int64_t>(scratchLo)));
+            t.Equals(static_cast<uint64_t>(PS2_EXTRACT_EPI64_1(READ128(PS2_RAM_SIZE - 1u))), scratchHi, "the last RDRAM quadword");
+        });
+
         tc.Run("fast memory helpers wrap safely at RAM boundary", [](TestCase &t)
         {
             std::vector<uint8_t> rdram(PS2_RAM_SIZE, 0u);
-            const uint32_t tail = PS2_RAM_SIZE - 4u;
 
-            // Build a wrapped 64-bit pattern: [tail..tail+3] + [0..3]
-            rdram[tail + 0u] = 0xA1u;
-            rdram[tail + 1u] = 0xB2u;
-            rdram[tail + 2u] = 0xC3u;
-            rdram[tail + 3u] = 0xD4u;
-            rdram[0u] = 0x11u;
-            rdram[1u] = 0x22u;
-            rdram[2u] = 0x33u;
-            rdram[3u] = 0x44u;
+            const auto check = [&]<typename Value>(Value (*read)(const uint8_t *, uint32_t),
+                                                   void (*write)(uint8_t *, uint32_t, Value))
+            {
+                // Include the last contiguous address and every crossing split.
+                for (uint32_t tailBytes = sizeof(Value); tailBytes > 0; --tailBytes)
+                {
+                    const uint32_t start = PS2_RAM_SIZE - tailBytes;
+                    for (uint32_t i = 0; i < sizeof(Value); ++i)
+                    {
+                        rdram[(start + i) & PS2_RAM_MASK] = uint8_t(0x31u + i);
+                    }
 
-            const uint64_t wrappedRead = Ps2FastRead64(rdram.data(), tail);
-            t.Equals(wrappedRead, 0x44332211D4C3B2A1ull,
-                     "Ps2FastRead64 should wrap across the 32MB boundary");
+                    const Value readBack = read(rdram.data(), start);
+                    uint8_t readBytes[sizeof(Value)];
+                    std::memcpy(readBytes, &readBack, sizeof(readBack));
+                    uint8_t writeBytes[sizeof(Value)];
+                    for (uint32_t i = 0; i < sizeof(Value); ++i)
+                    {
+                        t.Equals(static_cast<uint32_t>(readBytes[i]), 0x31u + i,
+                                 "read should preserve byte order across the end of RAM");
+                        writeBytes[i] = uint8_t(0xB5u - i);
+                    }
 
-            Ps2FastWrite64(rdram.data(), tail, 0x8877665544332211ull);
-            t.Equals(static_cast<uint32_t>(rdram[tail + 0u]), 0x11u, "write byte 0 should land at tail+0");
-            t.Equals(static_cast<uint32_t>(rdram[tail + 1u]), 0x22u, "write byte 1 should land at tail+1");
-            t.Equals(static_cast<uint32_t>(rdram[tail + 2u]), 0x33u, "write byte 2 should land at tail+2");
-            t.Equals(static_cast<uint32_t>(rdram[tail + 3u]), 0x44u, "write byte 3 should land at tail+3");
-            t.Equals(static_cast<uint32_t>(rdram[0u]), 0x55u, "write byte 4 should wrap to address 0");
-            t.Equals(static_cast<uint32_t>(rdram[1u]), 0x66u, "write byte 5 should wrap to address 1");
-            t.Equals(static_cast<uint32_t>(rdram[2u]), 0x77u, "write byte 6 should wrap to address 2");
-            t.Equals(static_cast<uint32_t>(rdram[3u]), 0x88u, "write byte 7 should wrap to address 3");
+                    Value written{};
+                    std::memcpy(&written, writeBytes, sizeof(written));
+                    write(rdram.data(), start, written);
+                    for (uint32_t i = 0; i < sizeof(Value); ++i)
+                    {
+                        t.Equals(static_cast<uint32_t>(rdram[(start + i) & PS2_RAM_MASK]), 0xB5u - i,
+                                 "write should store each byte at its wrapped address");
+                    }
+                }
+            };
+
+            check(Ps2FastRead16, Ps2FastWrite16);
+            check(Ps2FastRead32, Ps2FastWrite32);
+            check(Ps2FastRead64, Ps2FastWrite64);
+            check(Ps2FastRead128, Ps2FastWrite128);
         });
 
         tc.Run("VIF MPG num zero uploads 256 instructions", [](TestCase &t)

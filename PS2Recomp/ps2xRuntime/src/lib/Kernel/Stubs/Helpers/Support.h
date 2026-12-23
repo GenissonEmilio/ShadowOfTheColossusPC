@@ -5,6 +5,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#if defined(__ANDROID__)
+#include "../../../host_file_reader.h"
+#endif
 #if defined(PLATFORM_VITA)
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
@@ -488,6 +491,12 @@ namespace
             return true;
         }
 
+#if defined(__ANDROID__)
+        static ps2x::HostFileReader reader;
+        const bool ok = reader.read(path.string(), offsetBytes, dst, byteCount);
+        g_lastCdError = ok ? 0 : -1;
+        return ok;
+#else
         std::memset(dst, 0, byteCount);
 #if defined(PLATFORM_VITA)
         {
@@ -545,6 +554,7 @@ namespace
 #endif
         g_lastCdError = 0;
         return true;
+#endif
     }
 
     bool readCdSectors(uint32_t lbn, uint32_t sectors, uint8_t *dst, size_t byteCount)

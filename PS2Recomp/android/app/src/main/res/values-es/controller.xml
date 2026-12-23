@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="controller_physical_title">Mando físico</string>
+    <string name="controller_choose">Elegir mando</string>
+    <string name="controller_waiting">Conecta un mando</string>
+    <string name="controller_connection_help">Usa un cable USB o empareja por Bluetooth.</string>
+    <string name="controller_automatic_active">Asignación automática activa</string>
+    <string name="controller_custom_active">Asignación personalizada activa</string>
+    <string name="controller_manual_required">Configura la asignación de este mando.</string>
+    <string name="controller_test_hint">Pulsa los botones o mueve las palancas para probarlos.</string>
+    <string name="controller_test">Probar entradas</string>
+    <string name="controller_finish_test">Salir de la prueba</string>
+    <string name="controller_test_exit">Mantén pulsado %1$s o usa Atrás para salir de la prueba.</string>
+    <string name="controller_active_inputs">Ahora: %1$s</string>
+    <string name="controller_left_stick">Palanca izquierda</string>
+    <string name="controller_right_stick">Palanca derecha</string>
+    <string name="controller_map_manual">Asignar manualmente</string>
+    <string name="controller_restore">Restaurar asignación automática</string>
+    <string name="controller_restore_help">Se eliminarán las asignaciones personalizadas de este mando.</string>
+    <string name="controller_deadzone_label">Zona muerta de las palancas</string>
+    <string name="controller_deadzone_value">Zona muerta de las palancas · %1$d%%</string>
+    <string name="controller_mapping_step">Entrada %1$d de %2$d</string>
+    <string name="controller_mapping_done">Asignación completada</string>
+    <string name="controller_release">Suelta los botones y centra las palancas.</string>
+    <string name="controller_press_input">Pulsa %1$s.</string>
+    <string name="controller_move_input">Mueve %1$s.</string>
+    <string name="controller_save_help">Guarda las asignaciones para usarlas en el juego.</string>
+    <string name="controller_previous_input">Entrada anterior</string>
+    <string name="controller_skip">Omitir entrada</string>
+    <string name="controller_save">Guardar asignación</string>
+    <string name="controller_cancel_mapping">Cancelar asignación</string>
+    <string name="controller_disconnected">El mando se desconectó durante la configuración.</string>
+    <string name="controller_save_failed">No se pudo guardar la configuración del mando.</string>
+    <string-array name="controller_playstation_face">
+        <item>Cruz</item>
+        <item>Círculo</item>
+        <item>Cuadrado</item>
+        <item>Triángulo</item>
+    </string-array>
+    <string-array name="controller_controls">
+        <item>Cruz / A</item>
+        <item>Círculo / B</item>
+        <item>Cuadrado / X</item>
+        <item>Triángulo / Y</item>
+        <item>Select</item>
+        <item>Start</item>
+        <item>L1 / LB</item>
+        <item>R1 / RB</item>
+        <item>L2 / LT</item>
+        <item>R2 / RT</item>
+        <item>L3</item>
+        <item>R3</item>
+        <item>Cruceta arriba</item>
+        <item>Cruceta abajo</item>
+        <item>Cruceta izquierda</item>
+        <item>Cruceta derecha</item>
+        <item>la palanca izquierda a la derecha</item>
+        <item>la palanca izquierda hacia abajo</item>
+        <item>la palanca derecha a la derecha</item>
+        <item>la palanca derecha hacia abajo</item>
+    </string-array>
+    <string name="controller_touch_status">No hay ningún mando físico conectado. Ajusta los botones en pantalla o conecta un mando por USB o Bluetooth.</string>
+    <string name="controller_touch_selected">Ajustando los botones en pantalla. Usa Elegir mando para volver al mando físico.</string>
+    <string name="touch_edit_layout">Mover y cambiar el tamaño de los botones</string>
+    <string name="touch_reset_help">¿Restaurar la posición, el tamaño, la opacidad y la cámara de los controles táctiles?</string>
+    <string name="touch_editor_pick">Toca un botón para ajustar su tamaño</string>
+    <string name="touch_editor_smaller">Reducir botón</string>
+    <string name="touch_editor_larger">Agrandar botón</string>
+    <string name="touch_editor_reset">Restaurar diseño</string>
+    <string name="touch_editor_done">Listo</string>
+    <string name="launcher_touch_help_button">Cómo jugar en táctil</string>
+</resources>

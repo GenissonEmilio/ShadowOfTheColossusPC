@@ -113,7 +113,7 @@ namespace ps2_syscalls
             int oldPriority = 0;
             const int result = ee.changePriority(id, priority, interruptSafe, oldPriority);
             setReturnS32(ctx, result);
-            ee.transferIfRequested(interruptSafe);
+            ee.transferAtReturn(interruptSafe);
         }
 
         void rotateReadyQueueImpl(uint8_t *rdram,
@@ -124,7 +124,7 @@ namespace ps2_syscalls
             EeScheduler &ee = scheduler(rdram, ctx, runtime);
             const int result = ee.rotateReadyQueue(static_cast<int>(getRegU32(ctx, 4)), interruptSafe);
             setReturnS32(ctx, result);
-            ee.transferIfRequested(interruptSafe);
+            ee.transferAtReturn(interruptSafe);
         }
 
         void wakeupThreadImpl(uint8_t *rdram,
@@ -135,7 +135,7 @@ namespace ps2_syscalls
             EeScheduler &ee = scheduler(rdram, ctx, runtime);
             const int result = ee.wakeupThread(static_cast<int>(getRegU32(ctx, 4)), interruptSafe);
             setReturnS32(ctx, result);
-            ee.transferIfRequested(interruptSafe);
+            ee.transferAtReturn(interruptSafe);
         }
 
         void releaseWaitImpl(uint8_t *rdram,
@@ -146,7 +146,7 @@ namespace ps2_syscalls
             EeScheduler &ee = scheduler(rdram, ctx, runtime);
             const int result = ee.releaseWait(static_cast<int>(getRegU32(ctx, 4)), interruptSafe);
             setReturnS32(ctx, result);
-            ee.transferIfRequested(interruptSafe);
+            ee.transferAtReturn(interruptSafe);
         }
     }
 
@@ -283,7 +283,7 @@ namespace ps2_syscalls
         }
         const int result = ee.startThread(id, arg, *ctx, false);
         setReturnS32(ctx, result);
-        ee.transferIfRequested(false);
+        ee.transferAtReturn(false);
     }
 
     void ExitThread(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -315,7 +315,7 @@ namespace ps2_syscalls
         EeScheduler &ee = scheduler(rdram, ctx, runtime);
         const int result = ee.suspendThread(static_cast<int>(getRegU32(ctx, 4)), false);
         setReturnS32(ctx, result);
-        ee.transferIfRequested(false);
+        ee.transferAtReturn(false);
     }
 
     void ResumeThread(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -323,7 +323,7 @@ namespace ps2_syscalls
         EeScheduler &ee = scheduler(rdram, ctx, runtime);
         const int result = ee.resumeThread(static_cast<int>(getRegU32(ctx, 4)), false);
         setReturnS32(ctx, result);
-        ee.transferIfRequested(false);
+        ee.transferAtReturn(false);
     }
 
     void GetThreadId(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -375,6 +375,7 @@ namespace ps2_syscalls
     void SleepThread(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         EeScheduler &ee = scheduler(rdram, ctx, runtime);
+        const EeScheduler::ReturnTransferScope atReturn(ee);
         ee.sleepCurrent();
         setReturnS32(ctx, KE_OK);
     }

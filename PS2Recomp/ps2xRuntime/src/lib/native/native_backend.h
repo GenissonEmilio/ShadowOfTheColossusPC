@@ -31,7 +31,13 @@ namespace native_renderer::detail
     {
         uint64_t submitted = 0, handoffUs = 0;
         uint64_t rendered = 0, renderUs = 0;
-        uint64_t published = 0, readbackUs = 0;
+        uint64_t published = 0, readbacks = 0, readbackUs = 0;
+        // Producer work excludes publication and the GL pixel readback.
+        uint64_t producerWorkUs = 0;
+        uint64_t sharedPublishAttempts = 0, sharedPublishUs = 0;
+        uint64_t sharedAcquires = 0, sharedAcquireUs = 0;
+        // Host time submitting the wait and deleting its fence. The GPU waits asynchronously.
+        uint64_t readyFenceSubmissions = 0, readyFenceSubmitUs = 0;
     };
     bool androidFrameStatsEnabled();
     AndroidFrameStats androidFrameStats();
@@ -64,6 +70,26 @@ namespace native_renderer::detail
                 *seen = revision;
             return FrameRead::Updated;
         }
+    };
+
+    // Which frames with draws left out are not shown (Tuning::holdIncomplete).
+    class IncompleteHold
+    {
+    public:
+        // `strict`: one missing draw is enough, though at most one frame in
+        // eight goes that way (a steady stream of new things still moves).
+        constexpr bool hold(uint32_t draws, uint32_t missing, bool strict)
+        {
+            const bool heavy = missing * 8u > draws + missing && run_ < 3u;
+            const bool light = strict && missing != 0u && since_ >= 7u;
+            const bool held = heavy || light;
+            run_ = held ? run_ + 1u : 0u;
+            since_ = held ? 0u : since_ + (since_ < 7u ? 1u : 0u);
+            return held;
+        }
+
+    private:
+        uint32_t run_ = 0, since_ = 7;
     };
 
     class Backend
@@ -132,6 +158,7 @@ namespace native_renderer::detail
         }
         virtual void releasePresentationFrame(uint32_t) {}
         virtual bool sharedFrameReady() { return false; }
+        virtual bool waitPresentationFrame(uint64_t, uint32_t) { return false; }
 #endif
 #if defined(__ANDROID__)
         virtual AndroidFrameStats androidFrameStats() { return {}; }

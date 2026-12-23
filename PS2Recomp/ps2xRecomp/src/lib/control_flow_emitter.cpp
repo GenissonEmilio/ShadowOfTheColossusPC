@@ -344,7 +344,10 @@ namespace ps2recomp
         }
         else
         {
-            m_ss << fmt::format("{}if (ctx->pc != 0x{:X}u) {{ return; }}\n", indent, fallthroughPc());
+            // A syscall may have switched guest threads: return as after a
+            // checkpoint, to be resumed at the pc left in ctx.
+            m_ss << fmt::format("{}if (ctx->pc != 0x{:X}u{}) {{ return; }}\n", indent, fallthroughPc(),
+                                isSyscall ? " || runtime->m_eeClock.unwinding" : "");
         }
 
         return true;

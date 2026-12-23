@@ -6,13 +6,17 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import android.view.View;
+import android.widget.Button;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -55,6 +59,12 @@ public final class ControlsInstrumentation extends Instrumentation {
             tests++;
             GameOptionsInstrumentation.verify(getTargetContext());
             tests++;
+            GameWindowInsetsInstrumentation.verify();
+            tests++;
+            DiscImageImportInstrumentation.verify(getTargetContext());
+            tests++;
+            TexturePackInstrumentation.verify(getTargetContext());
+            tests++;
             if (Boolean.parseBoolean(arguments.getString("launcherSettings"))) {
                 LauncherSettingsInstrumentation.verify(this, launched);
                 tests++;
@@ -71,6 +81,8 @@ public final class ControlsInstrumentation extends Instrumentation {
             tests++;
             verifyGameplayControlsToggle(view, preferences, probe);
             tests++;
+            verifyAutomaticGameplayControls(view, preferences, probe);
+            tests++;
             verifySimultaneousControlsAndIdle(view, probe);
             tests++;
             verifyBatchedCameraGesture(view, probe);
@@ -81,7 +93,13 @@ public final class ControlsInstrumentation extends Instrumentation {
             tests++;
             verifyDpad(view, probe);
             tests++;
+            verifyButtonResize(view, preferences, probe);
+            tests++;
             verifyLayoutPersistence(activity, view, preferences, probe);
+            tests++;
+            onMain(() -> verifyResponsiveHud(launched, preferences));
+            tests++;
+            onMain(() -> verifyResponsiveMenu(launched));
             tests++;
             if (BuildConfig.PORTABLE) {
                 PlayerPackageInstrumentation.verify(getTargetContext());
@@ -221,6 +239,95 @@ public final class ControlsInstrumentation extends Instrumentation {
         });
     }
 
+    private static void verifyResponsiveHud(Activity activity, SharedPreferences preferences) {
+        Probe probe = new Probe();
+        check(preferences.edit().putFloat("scale", 1.3f).putFloat("jump-x", .73f).putFloat("jump-y", .71f)
+                        .commit(),
+                "could not seed the normalized jump position");
+        TouchControlsView hud = new TouchControlsView(LauncherLanguage.localized(activity, "es"), preferences);
+        hud.setListener(probe);
+        Rect[] windows = {new Rect(0, 0, 1600, 640), new Rect(0, 0, 620, 390)};
+        Rect[] safeAreas = {new Rect(96, 16, 1580, 600), new Rect(0, 28, 566, 368)};
+        int[] buttons = {0, TouchInputState.L1, TouchInputState.LEFT, TouchInputState.RIGHT, TouchInputState.R1,
+                TouchInputState.TRIANGLE, TouchInputState.SQUARE, TouchInputState.CIRCLE, TouchInputState.CROSS,
+                TouchInputState.MAP};
+        float lastDiameter = Float.POSITIVE_INFINITY;
+        for (int i = 0; i < windows.length; i++) {
+            Rect frame = windows[i];
+            Rect safe = safeAreas[i];
+            hud.layout(0, 0, frame.width(), frame.height());
+            hud.setSafeBounds(safe);
+            for (int button : buttons) checkSafeCircle(safe, hud.controlBounds(button));
+            checkSafeCircle(safe, hud.menuBounds());
+            checkSafeCircle(safe, hud.dpadBounds());
+            RectF jump = hud.controlBounds(TouchInputState.TRIANGLE);
+            check(near(jump.centerX(), safe.left + safe.width() * .73f)
+                            && near(jump.centerY(), safe.top + safe.height() * .71f),
+                    "custom control did not keep its position in the safe area");
+            check(jump.width() < lastDiameter, "control size did not follow the available short side");
+            lastDiameter = jump.width();
+
+            TouchSequence touch = new TouchSequence(hud);
+            Contact grip = Contact.at(6, hud.controlBounds(TouchInputState.R1));
+            touch.send(MotionEvent.ACTION_DOWN, grip);
+            check(probe.buttons == TouchInputState.R1, "resized hit box did not match its glyph");
+            hud.setSafeBounds(new Rect(safe.left + 1, safe.top, safe.right, safe.bottom));
+            check(probe.isNeutral(), "inset change left the old touch input active");
+        }
+        hud.setSafeBounds(new Rect());
+        check(hud.menuBounds().isEmpty(), "fully obscured HUD still has a hit box");
+        hud.resetSettings();
+    }
+
+    private static void checkSafeCircle(Rect safe, RectF bounds) {
+        check(bounds.width() > 0 && near(bounds.width(), bounds.height()),
+                "touch control was stretched: " + bounds);
+        check(bounds.left >= safe.left && bounds.top >= safe.top
+                        && bounds.right <= safe.right && bounds.bottom <= safe.bottom,
+                "touch control is outside of the safe area: " + bounds);
+    }
+
+    private static void verifyResponsiveMenu(Activity activity) {
+        Configuration config = new Configuration();
+        config.fontScale = 2f;
+        Context largeText = activity.createConfigurationContext(config);
+        int[] presses = new int[2];
+        GameMenu.MenuPanel menu = new GameMenu.MenuPanel(largeText);
+        menu.back.setOnClickListener(view -> presses[0]++);
+        menu.resume.setOnClickListener(view -> presses[1]++);
+        menu.showPage("Configurações de áudio e vídeo", "Voltar", "Retomar jogo");
+        for (int i = 0; i < 8; i++) {
+            Button option = new Button(largeText);
+            option.setText("Opção de exibição em tela cheia " + i);
+            menu.entries.addView(option);
+        }
+        int width = LauncherScreen.dp(largeText, 370);
+        int roomyHeight = LauncherScreen.dp(largeText, 700);
+        int shortHeight = LauncherScreen.dp(largeText, 240);
+        measureMenu(menu, width, roomyHeight);
+        check(menu.title.getParent() == menu, "roomy menus lost the fixed title");
+        measureMenu(menu, width, shortHeight);
+        check(menu.title.getParent() == menu.scroll.getChildAt(0), "short menus cannot scroll the title");
+        check(menu.getHeight() <= shortHeight && menu.scroll.getHeight() > 0,
+                "large type consumed the compact menu viewport");
+        check(menu.resume.getLineCount() > 0 && menu.resume.getHeight() >= menu.resume.getLineHeight(),
+                "resume control text was clipped");
+        check(menu.resume.performClick() && menu.back.performClick() && presses[0] == 1 && presses[1] == 1,
+                "compact menu navigation did not activate");
+        menu.scroll.scrollTo(0, menu.entries.getHeight());
+        check(menu.scroll.getScrollY() > 0, "compact menu settings are not scrollable");
+        measureMenu(menu, width, roomyHeight);
+        check(menu.title.getParent() == menu && menu.entries.getChildCount() == 8,
+                "expanding the menu did not retain the current page");
+    }
+
+    private static void measureMenu(GameMenu.MenuPanel menu, int width, int height) {
+        menu.setViewport(width, height);
+        menu.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.AT_MOST));
+        menu.layout(0, 0, menu.getMeasuredWidth(), menu.getMeasuredHeight());
+    }
+
     private void verifyReadableLabels(TouchControlsView view) throws Exception {
         onMain(() -> {
             Bitmap image = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
@@ -273,17 +380,7 @@ public final class ControlsInstrumentation extends Instrumentation {
             check(probe.isNeutral(), "hidden controls still sent a camera gesture");
             touch.send(MotionEvent.ACTION_UP, camera);
 
-            Bitmap image = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
-            try {
-                android.graphics.Canvas canvas = new android.graphics.Canvas(image);
-                view.draw(canvas);
-                check(image.getPixel((int) grip.x, (int) grip.y) == 0xff293b37,
-                        "hidden grip still drew on the HUD");
-                check(image.getPixel((int) menu.x, (int) menu.y) != 0xff293b37,
-                        "hiding gameplay controls also hid Menu");
-            } finally {
-                image.recycle();
-            }
+            verifyHiddenGameplayControls(view, grip, menu);
             view.setEditing(true);
             Contact movedGrip = grip.offset(-view.controlBounds(TouchInputState.R1).width() * .35f, 0);
             touch.send(MotionEvent.ACTION_DOWN, grip);
@@ -309,6 +406,93 @@ public final class ControlsInstrumentation extends Instrumentation {
             touch.send(MotionEvent.ACTION_UP, grip);
             check(probe.isNeutral(), "restored controls left grip pressed");
         });
+    }
+
+    private void verifyAutomaticGameplayControls(TouchControlsView view, SharedPreferences preferences,
+            Probe probe) throws Exception {
+        onMain(() -> {
+            check(view.hidesWithController(), "automatic hiding did not default to enabled");
+            TouchSequence touch = new TouchSequence(view);
+            Contact grip = Contact.at(3, view.controlBounds(TouchInputState.R1));
+            Contact menu = Contact.at(9, view.menuBounds());
+            touch.send(MotionEvent.ACTION_DOWN, grip);
+            check(probe.buttons == TouchInputState.R1, "expected grip before connecting a controller");
+            view.setPhysicalControllerConnected(true);
+            check(probe.isNeutral() && view.areGameplayControlsEnabled(),
+                    "connecting a controller left grip pressed or changed manual visibility");
+            touch.send(MotionEvent.ACTION_UP, grip);
+            touch.send(MotionEvent.ACTION_DOWN, grip);
+            check(probe.isNeutral(), "touch remained active with automatic hiding");
+            touch.send(MotionEvent.ACTION_UP, grip);
+            verifyHiddenGameplayControls(view, grip, menu);
+
+            int menus = probe.menus;
+            touch.send(MotionEvent.ACTION_DOWN, menu);
+            touch.send(MotionEvent.ACTION_UP, menu);
+            check(probe.menus == menus + 1, "touch Menu stopped opening with a controller connected");
+
+            view.setPhysicalControllerConnected(false);
+            touch.send(MotionEvent.ACTION_DOWN, grip);
+            check(probe.buttons == TouchInputState.R1, "disconnecting did not restore touch input");
+            touch.send(MotionEvent.ACTION_UP, grip);
+
+            view.setPhysicalControllerConnected(true);
+            view.setHideWithController(false);
+            touch.send(MotionEvent.ACTION_DOWN, grip);
+            view.setPhysicalControllerConnected(false);
+            view.setPhysicalControllerConnected(true);
+            check(probe.buttons == TouchInputState.R1, "controller change interrupted hybrid play");
+            touch.send(MotionEvent.ACTION_UP, grip);
+
+            view.setGameplayControlsEnabled(false);
+            view.setPhysicalControllerConnected(false);
+            touch.send(MotionEvent.ACTION_DOWN, grip);
+            check(probe.isNeutral(), "disconnecting overrode manual hiding");
+            touch.send(MotionEvent.ACTION_UP, grip);
+            TouchControlsView reloaded = new TouchControlsView(view.getContext(), preferences);
+            check(!reloaded.areGameplayControlsEnabled() && !reloaded.hidesWithController(),
+                    "manual hiding or automatic hiding opt-out did not persist");
+            view.resetSettings();
+            check(view.areGameplayControlsEnabled() && view.hidesWithController(),
+                    "reset did not restore default visibility settings");
+            verifyHiddenMenuButton(view, preferences, probe, menu);
+        });
+    }
+
+    private void verifyHiddenMenuButton(TouchControlsView view, SharedPreferences preferences, Probe probe,
+            Contact menu) {
+        check(view.showsMenuButton(), "Menu button did not default to visible");
+        view.setShowMenuButton(false);
+        Bitmap image = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
+        try {
+            view.draw(new android.graphics.Canvas(image));
+            check(image.getPixel((int) menu.x, (int) menu.y) == 0xff293b37, "hidden Menu still drew on the HUD");
+        } finally {
+            image.recycle();
+        }
+        TouchSequence touch = new TouchSequence(view);
+        int menus = probe.menus;
+        touch.send(MotionEvent.ACTION_DOWN, menu);
+        touch.send(MotionEvent.ACTION_UP, menu);
+        check(probe.menus == menus + 1, "tapping the hidden Menu spot stopped opening the menu");
+        check(view.performClick() && probe.menus == menus + 2, "accessible Menu action stopped with Menu hidden");
+        check(!new TouchControlsView(view.getContext(), preferences).showsMenuButton(),
+                "hidden Menu button did not persist");
+        view.resetSettings();
+        check(view.showsMenuButton(), "reset did not show the Menu button again");
+    }
+
+    private void verifyHiddenGameplayControls(TouchControlsView view, Contact grip, Contact menu) {
+        Bitmap image = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
+        try {
+            view.draw(new android.graphics.Canvas(image));
+            check(image.getPixel((int) grip.x, (int) grip.y) == 0xff293b37,
+                    "hidden grip still drew on the HUD");
+            check(image.getPixel((int) menu.x, (int) menu.y) != 0xff293b37,
+                    "hiding gameplay controls also hid Menu");
+        } finally {
+            image.recycle();
+        }
     }
 
     private void verifyButtonGesture(TouchControlsView view, Probe probe) throws Exception {
@@ -388,6 +572,29 @@ public final class ControlsInstrumentation extends Instrumentation {
             touch.send(MotionEvent.ACTION_MOVE, move, directions[3]);
             touch.send(MotionEvent.ACTION_CANCEL, move, directions[3]);
             check(probe.isNeutral(), "cancelling the D-pad drag left guest input held");
+        });
+    }
+
+    private void verifyButtonResize(TouchControlsView view, SharedPreferences preferences, Probe probe)
+            throws Exception {
+        onMain(() -> {
+            RectF before = view.controlBounds(TouchInputState.R1);
+            view.setEditing(true);
+            TouchSequence touch = new TouchSequence(view);
+            Contact grip = Contact.at(20, before);
+            touch.send(MotionEvent.ACTION_DOWN, grip);
+            touch.send(MotionEvent.ACTION_UP, grip);
+            check(view.hasSelection() && view.selectedSize() == 1 && probe.isNeutral(),
+                    "editor did not select the tapped control");
+            view.setSelectedSize(1.5f);
+            RectF larger = view.controlBounds(TouchInputState.R1);
+            check(Math.abs(larger.width() - before.width() * 1.5f) < 2, "button size did not change");
+            check(preferences.getFloat("grip-size", 0) == 1.5f, "button size was not saved");
+            view.setEditing(false);
+            check(!view.hasSelection(), "leaving the editor kept the selection");
+            view.resetLayout();
+            check(near(view.controlBounds(TouchInputState.R1).width(), before.width()),
+                    "layout reset did not restore the button size");
         });
     }
 

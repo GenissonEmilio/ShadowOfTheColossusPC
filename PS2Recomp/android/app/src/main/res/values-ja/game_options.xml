@@ -11,13 +11,17 @@
     <string name="hud_action">アクション</string>
     <string name="hud_agro">アグロ</string>
     <string name="hud_map">マップ</string>
-    <string name="hud_editor_drag">ドラッグしてボタンを移動</string>
+    <string name="hud_editor_drag">ドラッグで移動、2本指でサイズ変更</string>
+    <string name="hud_movement">スティック</string>
+    <string name="hud_dpad">十字キー</string>
+    <string name="hud_confirm">決定</string>
+    <string name="hud_back">戻る</string>
     <string name="hud_editor_finish">メニューをタップして完了</string>
     <string name="game_options">ゲーム設定</string>
     <string name="game_quality">グラフィック品質</string>
     <string name="game_effects">グラフィック効果</string>
     <string name="game_av">画面と音声</string>
-    <string name="game_controls">タッチ操作</string>
+    <string name="game_controls">操作</string>
     <string name="game_states">ステートセーブ</string>
     <string name="game_resume">再開</string>
     <string name="game_menu_back">戻る</string>
@@ -61,7 +65,7 @@
     <string name="launcher_graphics_off">オフ</string>
     <string name="launcher_graphics_on">オン</string>
     <string name="launcher_renderer_next_start">レンダラーの設定は次回のゲーム起動時に適用されます。</string>
-    <string name="launcher_renderer_vulkan_experimental">Vulkan は試験的な機能です。このビルドでは、プレイ中の描画に OpenGL ES を使用します。</string>
+    <string name="launcher_renderer_vulkan_experimental">次回の起動時に試験的な Vulkan を使用します。初期化に失敗した場合は OpenGL ES に切り替えます。</string>
     <string name="launcher_renderer_vulkan_unavailable">この端末から Vulkan 対応が報告されていません。次回の起動では OpenGL ES を使用します。</string>
     <string name="game_renderer">レンダラー</string>
     <string name="game_renderer_auto">自動</string>
@@ -71,11 +75,14 @@
     <string name="game_renderer_vulkan_fallback">Vulkan を使用できないため、ゲームは OpenGL ES を使用しています。</string>
     <string name="game_cap30">30 FPS に制限</string>
     <string name="game_show_fps">FPS を表示</string>
+    <string name="game_fps_position">FPS の表示位置</string>
     <string name="game_volume">音量</string>
     <string name="game_menu_language">メニューの言語</string>
     <string name="game_follow_launcher">アプリの設定に従う</string>
     <string name="game_move_buttons">ボタンを移動</string>
     <string name="game_touch_controls">タッチ操作</string>
+    <string name="game_hide_touch_with_controller">コントローラー接続時にタッチ操作を非表示</string>
+    <string name="game_show_menu_button">メニューボタンを表示（非表示時も同じ位置のタップかコントローラーのHomeボタンで開く）</string>
     <string name="game_control_scale">ボタンの大きさ</string>
     <string name="game_control_opacity">ボタンの不透明度</string>
     <string name="game_camera_sensitivity">カメラの感度</string>
@@ -119,6 +126,13 @@
         <item>高</item>
         <item>最高</item>
     </string-array>
+    <string-array name="game_fps_positions">
+        <item>左上</item>
+        <item>右上</item>
+        <item>左下</item>
+        <item>下中央</item>
+        <item>右下</item>
+    </string-array>
     <string-array name="game_screen_modes">
         <item>適応型ワイド画面</item>
         <item>オリジナル 4:3</item>
@@ -130,4 +144,11 @@
         <item>ロード</item>
         <item>削除</item>
     </string-array>
+    <string name="game_coop">マルチプレイ</string>
+    <string name="game_coop_hosting">%1$s でホスト中</string>
+    <string name="game_coop_with">%1$s とプレイ中</string>
+    <string name="game_coop_connecting">接続中</string>
+    <string name="game_coop_joined">%1$s に参加中</string>
+    <string name="game_coop_leave">マルチプレイを終了</string>
+    <string name="game_coop_leave_confirm">マルチプレイを終了しますか？もう一人のプレイヤーは切断されます。</string>
 </resources>

@@ -11,13 +11,17 @@
     <string name="hud_action">Ação</string>
     <string name="hud_agro">Agro</string>
     <string name="hud_map">Mapa</string>
-    <string name="hud_editor_drag">Arraste os controles para mover</string>
+    <string name="hud_editor_drag">Arraste para mover. Use dois dedos para mudar o tamanho</string>
+    <string name="hud_movement">Analógico</string>
+    <string name="hud_dpad">Direcional</string>
+    <string name="hud_confirm">Confirmar</string>
+    <string name="hud_back">Voltar</string>
     <string name="hud_editor_finish">Toque em Menu para concluir</string>
     <string name="game_options">Opções do jogo</string>
     <string name="game_quality">Qualidade gráfica</string>
     <string name="game_effects">Efeitos gráficos</string>
     <string name="game_av">Tela e som</string>
-    <string name="game_controls">Controles de toque</string>
+    <string name="game_controls">Controles</string>
     <string name="game_states">Estados salvos</string>
     <string name="game_resume">Continuar</string>
     <string name="game_menu_back">Voltar</string>
@@ -54,7 +58,6 @@
     <string name="game_frame_generation">Geração de quadros</string>
     <string name="game_frame_generation_help">O jogo usa quadros intermediários quando a tela tem margem, mantendo a taxa de quadros do jogo.</string>
     <string name="launcher_settings">Configurações</string>
-    <string name="launcher_settings_back_button" translatable="false">‹  %1$s</string>
     <string name="launcher_graphics">Gráficos</string>
     <string name="launcher_graphics_resolution">Resolução interna</string>
     <string name="launcher_graphics_resolution_value" translatable="false">%1$d × %2$d (%3$s)</string>
@@ -63,7 +66,7 @@
     <string name="launcher_graphics_off">Desligado</string>
     <string name="launcher_graphics_on">Ligado</string>
     <string name="launcher_renderer_next_start">A escolha do renderizador vale na próxima vez que você iniciar o jogo.</string>
-    <string name="launcher_renderer_vulkan_experimental">Vulkan é experimental. Esta compilação usa OpenGL ES durante o jogo.</string>
+    <string name="launcher_renderer_vulkan_experimental">O jogo tentará usar o Vulkan experimental na próxima partida. Se a inicialização falhar, usará OpenGL ES.</string>
     <string name="launcher_renderer_vulkan_unavailable">Este aparelho não anuncia suporte a Vulkan. O jogo usará OpenGL ES na próxima partida.</string>
     <string name="game_renderer">Renderizador</string>
     <string name="game_renderer_auto">Automático</string>
@@ -80,11 +83,14 @@
     </string-array>
     <string name="game_cap30">Limitar a 30 FPS</string>
     <string name="game_show_fps">Mostrar FPS</string>
+    <string name="game_fps_position">Posição do FPS</string>
     <string name="game_volume">Volume</string>
     <string name="game_menu_language">Idioma do menu</string>
     <string name="game_follow_launcher">Seguir o aplicativo</string>
     <string name="game_move_buttons">Mover botões</string>
     <string name="game_touch_controls">Controles virtuais</string>
+    <string name="game_hide_touch_with_controller">Ocultar controles virtuais ao conectar um controle físico</string>
+    <string name="game_show_menu_button">Mostrar o botão Menu (oculto, toque no mesmo lugar ou no botão Home do controle)</string>
     <string name="game_control_scale">Tamanho dos controles</string>
     <string name="game_control_opacity">Opacidade dos controles</string>
     <string name="game_camera_sensitivity">Sensibilidade da câmera</string>
@@ -128,6 +134,13 @@
         <item>Alta</item>
         <item>Muito alta</item>
     </string-array>
+    <string-array name="game_fps_positions">
+        <item>Superior esquerda</item>
+        <item>Superior direita</item>
+        <item>Inferior esquerda</item>
+        <item>Inferior centro</item>
+        <item>Inferior direita</item>
+    </string-array>
     <string-array name="game_screen_modes">
         <item>Tela cheia adaptada</item>
         <item>Formato original 4:3</item>
@@ -139,4 +152,11 @@
         <item>Carregar</item>
         <item>Excluir</item>
     </string-array>
+    <string name="game_coop">Multijogador</string>
+    <string name="game_coop_hosting">Hospedando em %1$s</string>
+    <string name="game_coop_with">Jogando com %1$s</string>
+    <string name="game_coop_connecting">Conectando</string>
+    <string name="game_coop_joined">Conectado a %1$s</string>
+    <string name="game_coop_leave">Sair do multijogador</string>
+    <string name="game_coop_leave_confirm">Sair da sessão de multijogador? O outro jogador será desconectado.</string>
 </resources>

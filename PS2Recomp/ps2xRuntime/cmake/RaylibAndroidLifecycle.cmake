@@ -16,6 +16,20 @@ set(path "${RAYLIB_SOURCE_DIR}/src/platforms/rcore_android.c")
 file(READ "${path}" original)
 string(REPLACE "\r\n" "\n" source "${original}")
 
+replace_android_source([=[    int type = AInputEvent_getType(event);
+    int source = AInputEvent_getSource(event);]=] [=[    int type = AInputEvent_getType(event);
+    // NativeActivity receives controller input before the Java window callback.
+    // An unhandled result forwards it to the Android controller mapper.
+    int source = AInputEvent_getSource(event);
+    if (((source & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK) ||
+        ((source & AINPUT_SOURCE_GAMEPAD) == AINPUT_SOURCE_GAMEPAD) ||
+        ((source & AINPUT_SOURCE_DPAD) == AINPUT_SOURCE_DPAD))
+        return 0;]=])
+
+replace_android_source([=[    // Set desired windows flags before initializing anything
+    ANativeActivity_setWindowFlags(platform.app->activity, AWINDOW_FLAG_FULLSCREEN, 0);  //AWINDOW_FLAG_SCALED, AWINDOW_FLAG_DITHER]=]
+    [=[    // The Android activity manages system bars for its current window mode.]=])
+
 replace_android_source([=[        EGL_CONTEXT_CLIENT_VERSION, 2,]=]
     [=[        EGL_CONTEXT_CLIENT_VERSION, (rlGetVersion() == RL_OPENGL_ES_30) ? 3 : 2,]=])
 
@@ -54,9 +68,13 @@ replace_android_source([=[    while (!app->destroyRequested)
         if (pollResult >= 0 && platform.source != NULL) platform.source->process(app, platform.source);
     }]=])
 
+set(android_host_poll [=[    // The host chooses whether to wait for the first event.
+    while ((pollResult = ALooper_pollOnce(sotcAndroidTakeInputPollTimeout(), NULL, &pollEvents, (void**)&platform.source)) >= 0)]=])
+# Also update raylib sources already patched by an earlier configuration.
+string(REPLACE [=[    // The application may pause its guest while continuing to dispatch window events.
+    while ((pollResult = ALooper_pollOnce(0, NULL, &pollEvents, (void**)&platform.source)) >= 0)]=] "${android_host_poll}" source "${source}")
 replace_android_source([=[    // NOTE: Activity is paused if not enabled (platform.appEnabled)
-    while ((pollResult = ALooper_pollOnce(platform.appEnabled? 0 : -1, NULL, &pollEvents, (void**)&platform.source)) > ALOOPER_POLL_TIMEOUT)]=] [=[    // The application may pause its guest while continuing to dispatch window events.
-    while ((pollResult = ALooper_pollOnce(0, NULL, &pollEvents, (void**)&platform.source)) >= 0)]=])
+    while ((pollResult = ALooper_pollOnce(platform.appEnabled? 0 : -1, NULL, &pollEvents, (void**)&platform.source)) > ALOOPER_POLL_TIMEOUT)]=] "${android_host_poll}")
 
 replace_android_source([=[        // NOTE: Allow closing the window in case a configuration change happened.
         // The android_main function should be allowed to return to its caller in order for the
@@ -324,6 +342,21 @@ string(REPLACE "\r\n" "\n" source "${original}")
 replace_android_source([=[    InitPlatform();
     //--------------------------------------------------------------]=] [=[    if (InitPlatform() != 0) return;
     //--------------------------------------------------------------]=])
+
+# The frame limiter spun on a CPU core for the last 5% of every wait, which
+# kept a fast core awake on phones. Sleep the whole wait instead.
+replace_android_source([=[    #if defined(SUPPORT_PARTIALBUSY_WAIT_LOOP)
+        double sleepSeconds = seconds - seconds*0.05;  // NOTE: We reserve a percentage of the time for busy waiting
+    #else]=] [=[    #if defined(SUPPORT_PARTIALBUSY_WAIT_LOOP) && !defined(PLATFORM_ANDROID)
+        double sleepSeconds = seconds - seconds*0.05;  // NOTE: We reserve a percentage of the time for busy waiting
+    #else]=])
+replace_android_source([=[    #if defined(SUPPORT_PARTIALBUSY_WAIT_LOOP)
+        while (GetTime() < destinationTime) { }
+    #endif
+#endif]=] [=[    #if defined(SUPPORT_PARTIALBUSY_WAIT_LOOP) && !defined(PLATFORM_ANDROID)
+        while (GetTime() < destinationTime) { }
+    #endif
+#endif]=])
 
 if(NOT source STREQUAL original)
     file(WRITE "${path}" "${source}")

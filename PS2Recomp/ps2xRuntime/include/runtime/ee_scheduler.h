@@ -322,6 +322,39 @@ public:
     int rotateReadyQueue(int priority, bool interruptSafe);
     int releaseWait(int id, bool interruptSafe);
     void transferIfRequested(bool interruptSafe);
+    // A guest's system call needs no exception to reach the dispatcher: the
+    // switch marks the clock as unwinding, as a checkpoint does, and generated
+    // code returns call by call. While this scope is open (the last step of
+    // the ps2_syscalls functions, which generated code calls by name or by
+    // number) waits and preemptions do that; elsewhere they throw.
+    class ReturnTransferScope
+    {
+    public:
+        explicit ReturnTransferScope(EeScheduler &scheduler) noexcept : m_scheduler(scheduler)
+        {
+            m_scheduler.m_returnTransfer = m_scheduler.m_returnTransferEnabled;
+        }
+        ~ReturnTransferScope() { m_scheduler.m_returnTransfer = false; }
+        ReturnTransferScope(const ReturnTransferScope &) = delete;
+        ReturnTransferScope &operator=(const ReturnTransferScope &) = delete;
+
+    private:
+        EeScheduler &m_scheduler;
+    };
+    // transferIfRequested as the last step of a guest's system call.
+    void transferAtReturn(bool interruptSafe)
+    {
+        const ReturnTransferScope atReturn(*this);
+        transferIfRequested(interruptSafe);
+    }
+    // For native code that runs guest calls to their return in a loop: the
+    // guest thread switched away inside one, so leave with the exception.
+    void leaveIfTransferred() const
+    {
+        // No current thread alone is also a call made outside run().
+        if (m_unwinding && m_currentThreadId == 0)
+            throw EeDispatcherTransfer{};
+    }
 
     int createSemaphore(int initCount, int maxCount, uint32_t attr, uint32_t option);
     int deleteSemaphore(int id, bool interruptSafe);
@@ -427,7 +460,11 @@ private:
     void makeRunning(GuestThread &thread);
     void makeDormant(GuestThread &thread);
     void removeFromWaitObject(GuestThread &thread);
+    void parkCurrent(EeWaitState wait);
     [[noreturn]] void blockCurrent(EeWaitState wait);
+    // blockCurrent for a wait that is its syscall's last step.
+    void blockCurrentAtSyscallEnd(EeWaitState wait);
+    void leaveToDispatcher();
     void makeReady(GuestThread &thread, int result, bool interruptSafe);
     void requestPreemptionIfHigher(const GuestThread &readyThread, bool interruptSafe);
     void applyPendingPreemption();
@@ -453,6 +490,8 @@ private:
     uint8_t *m_rdram = nullptr;
     std::array<std::deque<int>, kPriorityCount> m_readyQueues{};
     std::unordered_map<int, GuestThread> m_threads;
+    bool m_returnTransfer = false;           // see ReturnTransferScope
+    bool m_returnTransferEnabled = true;     // PS2X_EE_RETURN_TRANSFER=0: always by exception
     int m_threadCacheId = -1;                // thread(): the last one found
     GuestThread *m_threadCache = nullptr;
     // Keep VF/VI/ACC/Q/flags in their suspended execution context. Only

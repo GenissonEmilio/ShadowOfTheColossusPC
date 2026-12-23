@@ -1,8 +1,12 @@
 #include "runtime/ps2_android_runtime.h"
+#include "android_screen_presentation.h"
+#include "desktop_widescreen.h"
+#include "android_hud_status.h"
 #include "android_pad_input.h"
 #include "runtime/achievement_recomp.h"
 #include "runtime/achievements.h"
-#include "runtime/android_state_identity.h"
+#include "runtime/coop.h"
+#include "android_state_archive.h"
 #include "runtime/desktop_video.h"
 #include "runtime/host_menu.h"
 #include "runtime/native_renderer.h"
@@ -15,14 +19,17 @@
 #endif
 
 #include <EGL/egl.h>
+#include <android/looper.h>
 #include <android/log.h>
 #include <jni.h>
 #include <link.h>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 
@@ -30,9 +37,11 @@ namespace
 {
     std::mutex stateMutex;
     std::condition_variable pauseChanged;
+    ALooper *hostLooper = nullptr;
     ps2x::android::LaunchPaths paths;
     ps2x::android::detail::PadInputLatch input;
     std::atomic<bool> isPaused{false};
+    std::atomic<bool> sharedGlesVisible{false};
     std::atomic<float> requestedAspect{0.0f};
     std::atomic<float> activeAspect{0.0f};
     std::atomic<float> refreshRate{60.0f};
@@ -380,7 +389,7 @@ namespace ps2x::android
 
     bool paused()
     {
-        return isPaused.load(std::memory_order_relaxed);
+        return isPaused.load(std::memory_order_acquire);
     }
 
     std::chrono::steady_clock::duration waitWhilePaused(const std::atomic<bool> &stopRequested)
@@ -399,16 +408,30 @@ namespace ps2x::android
         pauseChanged.notify_all();
     }
 
+    void wakeHost()
+    {
+        const std::lock_guard lock(stateMutex);
+        if (hostLooper)
+            ALooper_wake(hostLooper);
+    }
+
     bool initializeRenderer()
     {
+        {
+            const std::lock_guard lock(stateMutex);
+            hostLooper = ALooper_forThread();
+            if (hostLooper)
+                ALooper_acquire(hostLooper);
+        }
+        const bool vulkanRequested = requestedRenderer.load(std::memory_order_relaxed) == RendererVulkan;
 #if defined(PS2X_HAVE_VULKAN)
-        if (rendererFlag("SOTC_ANDROID_VULKAN_DIRECT"))
+        if (vulkanRequested || rendererFlag("SOTC_ANDROID_VULKAN_DIRECT"))
         {
             std::string error;
             if (initializeVulkanOutput(error))
             {
                 activeRenderer.store(RendererVulkan, std::memory_order_relaxed);
-                __android_log_print(ANDROID_LOG_INFO, "ps2x", "Vulkan direct game presentation diagnostic selected");
+                __android_log_print(ANDROID_LOG_INFO, "ps2x", "Vulkan direct game presentation selected");
                 return true;
             }
             __android_log_print(ANDROID_LOG_WARN, "ps2x", "Vulkan setup failed: %s", error.c_str());
@@ -471,14 +494,34 @@ namespace ps2x::android
         native_renderer::setVulkanDiagnosticMode(diagnostic);
 #endif
         activeRenderer.store(RendererGles, std::memory_order_relaxed);
-        if (requestedRenderer.load(std::memory_order_relaxed) == RendererVulkan)
-            __android_log_print(ANDROID_LOG_WARN, "ps2x", "Vulkan game presentation is unavailable in this build; using OpenGL ES");
+        if (vulkanRequested)
+            __android_log_print(ANDROID_LOG_WARN, "ps2x", "Vulkan game presentation is unavailable; using OpenGL ES");
         __android_log_print(ANDROID_LOG_INFO, "ps2x", "Native GLES presentation: %s",
                             sharedPresentation ? "shared textures" : "CPU fallback");
         return true;
     }
 
+    void setSharedGlesFrameVisible(bool visible)
+    {
+        sharedGlesVisible.store(visible, std::memory_order_relaxed);
+    }
+
+    bool sharedGlesFrameVisible()
+    {
+        return sharedGlesVisible.load(std::memory_order_relaxed) && !paused();
+    }
+
 #if defined(PS2X_HAVE_VULKAN)
+    float vulkanPresentationAspect(bool movie)
+    {
+        const float aspect = activeWidescreenAspect();
+        const int requestedMode = hostmenu::settings().screenMode.load(std::memory_order_relaxed);
+        const int mode = presentationScreenMode(requestedMode, movie, aspect);
+        if (mode == hostmenu::kScreenStretch)
+            return 0.0f;
+        return mode == hostmenu::kScreenWidescreen ? aspect : hostmenu::kOriginalAspect;
+    }
+
     bool directVulkanPresentation()
     {
         return vulkanOutput != nullptr;
@@ -501,18 +544,21 @@ namespace ps2x::android
     {
         if (!vulkanOutput)
             return false;
-        float aspect = kOriginalAspect;
-        if (!vulkanFallbackMovie)
-            if (const float widescreen = activeWidescreenAspect(); widescreen > 0.0f)
-                aspect = widescreen;
-        if (hostmenu::settings().screenMode.load(std::memory_order_relaxed) == hostmenu::kScreenStretch)
-            aspect = 0.0f;
-        return vulkanOutput->presentFallback(rgba, {width, height}, aspect);
+        return vulkanOutput->presentFallback(rgba, {width, height}, vulkanPresentationAspect(vulkanFallbackMovie));
     }
 #endif
 
     void shutdownRenderer()
     {
+        {
+            const std::lock_guard lock(stateMutex);
+            if (hostLooper)
+            {
+                ALooper_release(hostLooper);
+                hostLooper = nullptr;
+            }
+        }
+        setSharedGlesFrameVisible(false);
         activeRenderer.store(RendererAuto, std::memory_order_relaxed);
 #if defined(PS2X_HAVE_VULKAN)
         sotcAndroidSetPresentationCallback(nullptr);
@@ -544,6 +590,26 @@ Java_com_genisson_sotc_NativeGameActivity_nativeRendererBackend(JNIEnv *, jclass
     return activeRenderer.load(std::memory_order_relaxed);
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_genisson_sotc_NativeGameActivity_nativeConfigureTexturePack(JNIEnv *env, jclass,
+                                                                   jstring directory, jstring map)
+{
+    const auto folder = javaString(env, directory);
+    if (folder.empty() || env->ExceptionCheck())
+        return JNI_FALSE;
+    const auto mapping = javaString(env, map);
+    if (env->ExceptionCheck())
+        return JNI_FALSE;
+    if (setenv("SOTC_TEXTURE_MOD_MAP", mapping.c_str(), 1) != 0 ||
+        setenv("SOTC_TEXTURE_MOD_DIR", folder.c_str(), 1) != 0)
+    {
+        unsetenv("SOTC_TEXTURE_MOD_MAP");
+        unsetenv("SOTC_TEXTURE_MOD_DIR");
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_genisson_sotc_NativeGameActivity_nativeConfigure(JNIEnv *env, jclass, jstring discDirectory, jstring bootElf,
                                                         jstring saveDirectory, jstring logFile, jint resolutionPercent)
@@ -568,6 +634,13 @@ Java_com_genisson_sotc_NativeGameActivity_nativeAchievementToast(JNIEnv *env, jc
     return badge ? env->NewStringUTF(badge) : nullptr;
 }
 
+// Frame counter and save state message for the app to draw; see HudStatus.
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_genisson_sotc_NativeGameActivity_nativeHudStatus(JNIEnv *env, jclass)
+{
+    return env->NewStringUTF(ps2x::android::hudStatus().read().c_str());
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_genisson_sotc_NativeGameActivity_nativeSetInput(JNIEnv *, jclass, jint buttons, jfloat lx, jfloat ly, jfloat rx, jfloat ry)
 {
@@ -579,9 +652,9 @@ Java_com_genisson_sotc_NativeGameActivity_nativeSetInput(JNIEnv *, jclass, jint 
 extern "C" JNIEXPORT void JNICALL
 Java_com_genisson_sotc_NativeGameActivity_nativeSetWidescreen(JNIEnv *, jclass, jboolean enabled, jfloat aspect)
 {
-    requestedAspect.store(enabled != JNI_FALSE && std::isfinite(aspect) && aspect > ps2x::android::kOriginalAspect
-                              ? aspect : 0.0f,
-                          std::memory_order_relaxed);
+    const float requested = enabled != JNI_FALSE && std::isfinite(aspect) && aspect > hostmenu::kOriginalAspect
+        ? desktop_video::clampWidescreenAspect(aspect) : 0.0f;
+    requestedAspect.store(requested, std::memory_order_relaxed);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -608,11 +681,12 @@ Java_com_genisson_sotc_NativeGameActivity_nativePause(JNIEnv *, jclass, jboolean
 {
     {
         std::lock_guard lock(stateMutex);
-        isPaused.store(paused != JNI_FALSE, std::memory_order_relaxed);
+        isPaused.store(paused != JNI_FALSE, std::memory_order_release);
         if (paused)
             input.reset();
     }
     pauseChanged.notify_all();
+    ps2x::android::wakeHost();
 }
 
 extern "C" JNIEXPORT jfloatArray JNICALL
@@ -647,8 +721,8 @@ Java_com_genisson_sotc_NativeGameActivity_nativeApplyOptions(JNIEnv *env, jclass
 extern "C" JNIEXPORT jint JNICALL
 Java_com_genisson_sotc_NativeGameActivity_nativeOptionCapabilities(JNIEnv *, jclass)
 {
-    const bool saves = !ps2x::android::runnerBuildId().empty();
-    return presentationOptions.load() | (saves ? kSaveStatesSupported : 0) | (maxTextureFilter.load() << 8);
+    const int saves = ps2state::android::RuntimeSupportsArchive ? kSaveStatesSupported : 0;
+    return presentationOptions.load() | saves | (maxTextureFilter.load() << 8);
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL
@@ -677,8 +751,51 @@ Java_com_genisson_sotc_NativeGameActivity_nativeStateSlots(JNIEnv *env, jclass)
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_genisson_sotc_NativeGameActivity_nativeRequestState(JNIEnv *, jclass, jint action, jint slot)
 {
-    if (action < 0 || action > 2 || ps2x::android::runnerBuildId().empty())
+    if (action < 0 || action > 2 || !ps2state::android::RuntimeSupportsArchive)
         return JNI_FALSE;
     constexpr savestates::Action actions[] = {savestates::Action::Save, savestates::Action::Load, savestates::Action::Delete};
     return savestates::tryRequest(actions[action], slot) ? JNI_TRUE : JNI_FALSE;
+}
+
+// The multiplayer row of the Android game menu. Sessions start from the
+// title menu; this only reports one and leaves it.
+// 0 no session, 1 hosting and waiting, 2 hosting with a guest,
+// 3 connecting to a host, 4 joined.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_genisson_sotc_NativeGameActivity_nativeCoopStatus(JNIEnv *, jclass)
+{
+    const coop::State state = coop::state();
+    if (state == coop::State::Off || state == coop::State::Failed)
+        return 0;
+    if (coop::role() == coop::Role::Host)
+        return coop::connected() ? 2 : 1;
+    if (coop::role() == coop::Role::Guest)
+        return coop::connected() ? 4 : 3;
+    return 0;
+}
+
+// The other player's name once connected, otherwise the address others
+// type to join this device.
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_genisson_sotc_NativeGameActivity_nativeCoopDetail(JNIEnv *env, jclass)
+{
+    const std::string detail = coop::connected() ? coop::peerName() : coop::localAddress();
+    return env->NewStringUTF(detail.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_genisson_sotc_NativeGameActivity_nativeCoopLeave(JNIEnv *, jclass)
+{
+    coop::leave();
+}
+
+// True while the game's title menu is on screen (updated within the last
+// half second), so the touch HUD can show only the buttons that menu uses.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_genisson_sotc_NativeGameActivity_nativeTitleMenuVisible(JNIEnv *, jclass)
+{
+    const long long seen = hostmenu::settings().titleMenuSeenMs.load(std::memory_order_relaxed);
+    const long long now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    return seen != 0 && now - seen < 500 ? JNI_TRUE : JNI_FALSE;
 }

@@ -1,10 +1,11 @@
-// ROM-free regression for the Android native renderer. Link native_renderer.cpp
-// and native_renderer_gl.cpp with their usual includes, -lEGL -lGLESv3 and
-// -Wl,--wrap=glDrawArrays to inspect the real worker's draw submissions.
+// ROM-free regression for the Android renderer and GS captures. The Android
+// workflow builds it with the GLES and GS backends and --wrap=glDrawArrays.
 // Run via adb shell, with optional argument "cpu" to use the unshared path.
+#include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/native_renderer.h"
 #include "runtime/native_tuning.h"
 #include "runtime/ps2_android_runtime.h"
+#include "native/native_backend.h"
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -12,15 +13,26 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <future>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
-// The production hook publishes hardware capability to the Android UI.
+namespace
+{
+bool sharedGlesVisible = false;
+bool mpegActive = false;
+}
+
+// Drive the Android host and movie signals without launching the activity.
 void ps2x::android::setMaxAnisotropy(float) {}
+bool ps2x::android::sharedGlesFrameVisible() { return sharedGlesVisible; }
+namespace ps2_stubs { bool mpegPlaybackActive() { return mpegActive; } }
 
 namespace
 {
@@ -33,6 +45,8 @@ constexpr GLsizei kDisjointVertices = 18;
 std::atomic<bool> countAlphaDraws{false};
 std::atomic<unsigned> alphaDraws{0};
 std::atomic<unsigned> groupedAlphaDraws{0};
+std::atomic<unsigned> wholeMeshAlphaDraws{0};
+constexpr GLsizei kWholeMeshVertices = 21; // checkAlphaDepth's seven triangles
 
 void require(bool ok, const char *label)
 {
@@ -258,32 +272,66 @@ void pixelIs(const std::vector<uint8_t> &pixels, uint32_t side, uint32_t x, uint
 
 void checkPresentation(bool shared)
 {
+    using native_renderer::PresentationWait;
+    using native_renderer::detail::androidFrameStats;
+    const auto before = androidFrameStats();
     uint64_t revision = 0;
     std::vector<uint8_t> pixels;
     PresentationFrame first;
     bands(kSide, upper, lower);
     require(native_renderer::sharedFrameReady() == shared, "native backend selects the configured presentation path");
-    require(native_renderer::readPresentationFrame(first, pixels, revision) == FrameRead::Updated &&
-                first.width == kSide && first.height == kSide && bool(first.texture) == shared,
-            "presenter acquires the first frame");
+    require(native_renderer::readPresentationFrame(first, pixels, revision, true) == FrameRead::Updated &&
+                first.width == kSide && first.height == kSide && bool(first.texture) == shared &&
+                first.wait == PresentationWait::NotRequested && first.waitUs == 0,
+            "presenter acquires the first frame without waiting");
     const auto diagnostic = diagnosticFrame(kSide);
     pixelIs(diagnostic, kSide, 32, 0, {216, 48, 72, 126}, "diagnostic begins with the top band and real alpha");
     pixelIs(diagnostic, kSide, 32, kSide - 1, {32, 104, 192, 193}, "diagnostic ends with the bottom band and real alpha");
     require(shared ? pixels.empty() : pixels == diagnostic, "presenter only receives CPU pixels on the fallback path");
     PresentationFrame unchanged;
+    const uint64_t firstRevision = revision;
     pixels.clear();
-    require(native_renderer::readPresentationFrame(unchanged, pixels, revision) == FrameRead::Unchanged &&
-                unchanged.texture == first.texture && pixels.empty(),
-            "the same revision retains the presentation without a copy");
+    require(native_renderer::readPresentationFrame(unchanged, pixels, revision, false) == FrameRead::Unchanged &&
+                revision == firstRevision && unchanged.texture == first.texture && pixels.empty() &&
+                unchanged.wait == PresentationWait::NotRequested && unchanged.waitUs == 0,
+            "the same revision retains the presentation without waiting or copying");
+    PresentationFrame waited;
+    require(native_renderer::readPresentationFrame(waited, pixels, revision, true) == FrameRead::Unchanged &&
+                revision == firstRevision && waited.texture == first.texture && pixels.empty(),
+            "waiting with no new submission preserves the current frame and revision");
+    require(shared ? waited.wait == PresentationWait::TimedOut && waited.waitUs > 0
+                   : waited.wait == PresentationWait::NotRequested && waited.waitUs == 0,
+            "only shared presentation waits for a fresh frame");
+    const auto after = androidFrameStats();
+    require(after.rendered == before.rendered + 1 &&
+                after.sharedPublishAttempts == before.sharedPublishAttempts + shared &&
+                after.sharedAcquires == before.sharedAcquires + shared &&
+                after.readyFenceSubmissions == before.readyFenceSubmissions + shared,
+            "one produced frame and one shared lease are counted without counting a repeated read");
+    // The window keeps its picture on the panel and sleeps until the next one.
+    const auto sleepStart = native_renderer::nowUs();
+    require(!native_renderer::waitPresentationFrame(revision, 20000) && native_renderer::nowUs() - sleepStart >= 19000,
+            "with nothing new the window sleeps for the whole refresh");
     if (!shared) return;
+    {
+        auto window = std::async(std::launch::async, [shown = revision] {
+            const auto start = native_renderer::nowUs();
+            return native_renderer::waitPresentationFrame(shown, 5000000) && native_renderer::nowUs() - start < 4000000;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        bands(kSide, upper, lower);
+        require(window.get(), "a published frame wakes the window at once");
+        require(native_renderer::waitPresentationFrame(revision, 0), "a frame already there needs no sleep");
+    }
 
     for (const uint32_t side : {kSide, kSide + 16, kSide + 16})
     {
         bands(side, lower, upper);
         PresentationFrame latest;
-        require(native_renderer::readPresentationFrame(latest, pixels, revision) == FrameRead::Updated &&
-                    latest.texture && latest.texture != first.texture && latest.width == side && latest.height == side && pixels.empty(),
-                "new publications and resize keep the first lease intact");
+        require(native_renderer::readPresentationFrame(latest, pixels, revision, true) == FrameRead::Updated &&
+                    latest.texture && latest.texture != first.texture && latest.width == side && latest.height == side &&
+                    pixels.empty() && latest.wait == PresentationWait::NotRequested && latest.waitUs == 0,
+                "new publications and resize are acquired without waiting and keep the first lease intact");
         native_renderer::releasePresentationFrame(latest.texture);
     }
     const GLuint sampled = sampleSharedTexture(first);
@@ -291,6 +339,56 @@ void checkPresentation(bool shared)
     // The worker can now reuse the lease even while the consumer draw is queued.
     bands(kSide, lower, upper);
     compareToDiagnostic(sampled, kSide, diagnostic);
+}
+
+void checkGsCapture(bool shared)
+{
+    GSCpuBackend gs;
+    GSPresentationRequest request{};
+    request.pmode = 1; // CRT1 enabled.
+    request.dispfb1 = 1ull << 9; // One 64-pixel-wide GS framebuffer block.
+    request.display1 = ((kSide - 1ull) << 32) | ((kSide - 1ull) << 44);
+    request.skipIfUnchanged = true;
+    native_renderer::setShown(true);
+
+    bands(kSide, upper, lower);
+    const auto readbacks = [] { return native_renderer::detail::androidFrameStats().readbacks; };
+    const auto startupReads = readbacks();
+    const auto startup = gs.Present(request);
+    require(startup.width == kSide && startup.height == kSide, "GS captures a frame before the window handoff");
+    require(readbacks() == startupReads + shared, "only shared frames need a deferred readback");
+
+    uint64_t revision = 0;
+    std::vector<uint8_t> pixels;
+    PresentationFrame frame;
+    require(native_renderer::readPresentationFrame(frame, pixels, revision) == FrameRead::Updated &&
+                bool(frame.texture) == shared, "the window acquires the startup frame");
+    sharedGlesVisible = true;
+
+    bands(kSide, lower, upper);
+    const auto presentReads = readbacks();
+    require(static_cast<bool>(gs.Present(request)) == !shared, "only a ready shared frame skips the VBlank GS capture");
+    require(readbacks() == presentReads, "the VBlank request triggers no extra readback");
+
+    request.skipIfUnchanged = false;
+    const auto explicitFrame = gs.Present(request);
+    require(explicitFrame.width == kSide && explicitFrame.height == kSide, "explicit requests still capture the frame");
+    pixelIs(explicitFrame.pixels, kSide, kSide / 2, 0, {32, 104, 192, 255}, "explicit GS capture has the latest picture");
+    require(readbacks() == presentReads + shared, "the first explicit shared capture is counted");
+    require(static_cast<bool>(gs.Present(request)) && readbacks() == presentReads + shared,
+            "a second explicit capture reuses the pixels for the same publication");
+    request.skipIfUnchanged = true;
+
+    mpegActive = true;
+    bands(kSide, upper, lower);
+    require(static_cast<bool>(gs.Present(request)), "movie playback keeps VBlank captures");
+    mpegActive = false;
+
+    sharedGlesVisible = false;
+    bands(kSide, lower, upper);
+    require(static_cast<bool>(gs.Present(request)), "VBlank captures resume when the window stops presenting shared frames");
+    native_renderer::releasePresentationFrame(frame.texture);
+    native_renderer::setShown(false);
 }
 
 bool alphaBatchingEnabled()
@@ -344,6 +442,7 @@ void checkAlphaDepth(bool probe)
     }
     alphaDraws = 0;
     groupedAlphaDraws = 0;
+    wholeMeshAlphaDraws = 0;
     countAlphaDraws = true;
     finish(kSide);
     countAlphaDraws = false;
@@ -357,9 +456,12 @@ void checkAlphaDepth(bool probe)
     for (const uint8_t byte : pixels) hash = (hash ^ byte) * 1099511628211ull;
     std::printf("alpha/depth probe=%u: %u GL draws, %u six-triangle draws, RGBA hash %016llx\n",
                 static_cast<unsigned>(probe), alphaDraws.load(), groupedAlphaDraws.load(), static_cast<unsigned long long>(hash));
-    const unsigned expectedGroups = alphaPhasesPaired() ? 1u : alphaBatchingEnabled() ? 2u : 0u;
-    require(groupedAlphaDraws == expectedGroups,
-            "six disjoint triangles share both phases, or share the depth phase with the next triangle");
+    // An opaque mesh's depth writes overwrite earlier colour, so with batching
+    // its seven triangles are one depth draw and one colour draw (as on
+    // desktop) and no six-triangle range is left to group.
+    const unsigned expectedWholeMesh = alphaBatchingEnabled() ? 2u : 0u;
+    require(groupedAlphaDraws == 0u && wholeMeshAlphaDraws == expectedWholeMesh,
+            "an opaque alpha-tested mesh takes one depth draw and one colour draw when batched");
 }
 
 void checkPairedAlphaDepth()
@@ -412,8 +514,14 @@ void checkPairedAlphaDepth()
             const auto grouped = render(true, probeDepth, pairedDraws);
             const auto ordered = render(false, probeDepth, orderedDraws);
             require(grouped == ordered, "pairing preserves every RGBA byte across overlapping triangles and the depth probe");
+            // Opaque depth writers overwrite earlier colour: batched, the
+            // grouped mesh is one depth draw and one colour draw (as on desktop),
+            // fewer than the separate triangles take.
+            const bool overwrites = blend == Blend::Opaque && alphaBatchingEnabled();
             const unsigned expectedSavings = alphaPhasesPaired() ? triangles.size() / 3u - 1u : 0u;
-            require(pairedDraws + expectedSavings == orderedDraws, "phase pairing combines GL ranges only when enabled");
+            require(overwrites ? orderedDraws > pairedDraws
+                               : pairedDraws + expectedSavings == orderedDraws,
+                    "phase pairing combines GL ranges only when enabled");
             std::printf("phase pairing blend=%u probe=%u: %u versus %u GL draws, identical RGBA\n",
                         static_cast<unsigned>(blend), static_cast<unsigned>(probeDepth), pairedDraws, orderedDraws);
         }
@@ -457,6 +565,109 @@ void checkMixedVertexAlphaDepth()
     pixelIs(grouped, kSide, 28, 40, {200, 0, 0, 255}, "the second uniform triangle writes depth");
     pixelIs(grouped, kSide, 48, 40, {0, 0, 220, 255}, "the final low-alpha triangle leaves depth available");
 }
+
+void checkKeptMeshes()
+{
+    // Kept meshes (on Android: ranges of shared vertex pages) draw their own
+    // vertices; a replaced mesh's old range is reused only after the frames
+    // that may still read it, and reusing it leaves the other meshes intact.
+    DrawState state;
+    state.blend = native_renderer::Blend::Opaque;
+    state.order = 2;
+    const Pixel green{0, 180, 0, 64}, blue{0, 0, 220, 64};
+    const auto band = [](float bottom, float top, Pixel colour) {
+        return std::array<Vertex, 6>{vertex(-1, bottom, 2, colour), vertex(1, bottom, 2, colour), vertex(1, top, 2, colour),
+                                     vertex(-1, bottom, 2, colour), vertex(1, top, 2, colour), vertex(-1, top, 2, colour)};
+    };
+    constexpr uint64_t lowerId = 1u << 20, upperId = lowerId + 1, spareId = lowerId + 2, lateId = lowerId + 3;
+    for (int frame = 0; frame < 8; ++frame)
+    {
+        native_renderer::beginFrame();
+        if (frame == 0)
+        {
+            const auto l = band(-1, 0, lower), u = band(0, 1, upper);
+            native_renderer::uploadMesh(lowerId, l.data(), 6);
+            native_renderer::uploadMesh(upperId, u.data(), 6);
+        }
+        if (frame == 2)
+        {
+            const auto l = band(-1, 0, green), spare = band(-1, 1, blue);
+            native_renderer::uploadMesh(lowerId, l.data(), 6);
+            native_renderer::uploadMesh(spareId, spare.data(), 6);
+        }
+        if (frame == 6)
+        {
+            const auto late = band(-1, -0.5f, blue); // may take the lower band's first range now
+            native_renderer::uploadMesh(lateId, late.data(), 6);
+        }
+        native_renderer::draw(lowerId, projection, state);
+        native_renderer::draw(upperId, projection, state);
+        if (frame >= 6)
+            native_renderer::draw(lateId, projection, state);
+        finish(kSide);
+        const auto pixels = diagnosticFrame(kSide);
+        pixelIs(pixels, kSide, 32, 0, {216, 48, 72, 126}, "a kept mesh keeps its vertices while others change");
+        pixelIs(pixels, kSide, 32, 40, frame < 2 ? Pixel{32, 104, 192, 193} : Pixel{0, 180, 0, 128},
+                "a replaced kept mesh draws its new vertices");
+        if (frame >= 6)
+            pixelIs(pixels, kSide, 32, kSide - 1, {0, 0, 220, 128}, "a reused range draws the new mesh");
+    }
+}
+
+void checkEffectTargets()
+{
+    const auto rectangle = [](float left, float bottom, float right, float top, float depth, Pixel color, const DrawState &state) {
+        const Vertex mesh[] = {
+            vertex(left, bottom, depth, color), vertex(right, bottom, depth, color), vertex(right, top, depth, color),
+            vertex(left, bottom, depth, color), vertex(right, top, depth, color), vertex(left, top, depth, color),
+        };
+        emit(mesh, std::size(mesh), state);
+    };
+    constexpr Pixel blue{0, 0, 160, 128}, red{200, 0, 0, 128}, green{0, 180, 0, 128};
+    DrawState backdrop, receiver, shadow, glowing;
+    backdrop.blend = receiver.blend = glowing.blend = native_renderer::Blend::Opaque;
+    backdrop.background = true;
+    backdrop.order = 1;
+    receiver.order = 2;
+    receiver.writeDepth = true;
+    shadow.order = 7;
+    shadow.shadowVolume = true;
+    glowing.order = 8;
+
+    const auto render = [&](uint32_t side, bool effects) {
+        native_renderer::beginFrame();
+        native_renderer::Fog fog;
+        fog.enabled = effects;
+        native_renderer::setFog(fog);
+        native_renderer::GlowComposite glow;
+        glow.enabled = effects;
+        glow.rounds = 3;
+        glow.amountA = 1.0f;
+        native_renderer::setGlowComposite(glow);
+        if (effects)
+            rectangle(-1, -1, 1, 1, 0.5f, blue, backdrop);
+        rectangle(0, -1, 1, 1, 2, red, receiver);
+        if (effects)
+        {
+            rectangle(0.5f, -1, 1, 1, 1, red, shadow);
+            rectangle(-1, 0, 1, 1, 3, green, glowing);
+        }
+        finish(side);
+        const auto pixels = diagnosticFrame(side);
+        pixelIs(pixels, side, side / 8, 3 * side / 4, effects ? Pixel{0, 0, 160, 255} : Pixel{0, 0, 0, 255},
+                "background copy survives later use of the full-size scratch");
+        pixelIs(pixels, side, side / 8, side / 4, effects ? Pixel{0, 180, 0, 255} : Pixel{0, 0, 0, 255},
+                "glow clears its scratch and keeps scene depth available");
+        pixelIs(pixels, side, 5 * side / 8, side / 4, {200, 0, 0, 255},
+                "the receiver occludes the glow and regular geometry ignores backdrop depth");
+        pixelIs(pixels, side, 7 * side / 8, side / 4, effects ? Pixel{100, 0, 0, 255} : Pixel{200, 0, 0, 255},
+                "the mask borrows the scene stencil and remains visible after glow");
+    };
+    render(kSide, true);
+    render(kSide, false);
+    render(kSide + 16, true);
+    render(kSide, true);
+}
 }
 
 extern "C" void __real_glDrawArrays(GLenum mode, GLint first, GLsizei count);
@@ -464,8 +675,13 @@ extern "C" void __wrap_glDrawArrays(GLenum mode, GLint first, GLsizei count)
 {
     if (countAlphaDraws && mode == GL_TRIANGLES)
     {
+        GLint program = 0, attachments = -1;
+        glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+        glGetProgramiv(static_cast<GLuint>(program), GL_ATTACHED_SHADERS, &attachments);
+        require(attachments == 0, "the linked draw program has released its shader objects");
         ++alphaDraws;
         if (count == kDisjointVertices) ++groupedAlphaDraws;
+        if (count == kWholeMeshVertices) ++wholeMeshAlphaDraws;
     }
     __real_glDrawArrays(mode, first, count);
 }
@@ -474,6 +690,10 @@ int main(int argc, char **argv)
 {
     const bool shared = argc == 1;
     require(shared || (argc == 2 && std::string_view(argv[1]) == "cpu"), "usage: shared_renderer_gles [cpu]");
+    setenv("SOTC_ANDROID_FRAME_STATS", "1", 1);
+    // These checks compare exact submission order; the phones' faster
+    // normal-blend alpha path is an approximation measured on the device.
+    setenv("SOTC_GL_ALPHA_FAST", "0", 0);
     EGLFixture egl(shared);
     native_renderer::updateTuning([](native_renderer::Tuning &tuning) {
         tuning.renderThread = true;
@@ -483,9 +703,12 @@ int main(int argc, char **argv)
         tuning.textureFilter = 1;
     });
     checkPresentation(shared);
+    checkGsCapture(shared);
     checkAlphaDepth(false);
     checkAlphaDepth(true);
     checkPairedAlphaDepth();
     checkMixedVertexAlphaDepth();
+    checkKeptMeshes();
+    checkEffectTargets();
     std::printf("PASS: native Android GLES renderer, %s presentation and alpha/depth ordering\n", shared ? "shared" : "CPU");
 }

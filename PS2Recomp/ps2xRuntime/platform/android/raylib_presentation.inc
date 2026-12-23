@@ -3,6 +3,7 @@
 
 static bool sotcEglWindowDetached;
 static bool sotcActivityResumed;
+static int sotcInputPollTimeout;
 static SotcAndroidPresentationCallback sotcPresentationCallback;
 
 ANativeWindow *sotcAndroidNativeWindow(void)
@@ -13,6 +14,26 @@ ANativeWindow *sotcAndroidNativeWindow(void)
 bool sotcAndroidActivityResumed(void)
 {
     return sotcActivityResumed;
+}
+
+bool sotcAndroidEglWindowDetached(void)
+{
+    return sotcEglWindowDetached;
+}
+
+static int sotcAndroidTakeInputPollTimeout(void)
+{
+    const int timeout = sotcInputPollTimeout;
+    sotcInputPollTimeout = 0;
+    return timeout;
+}
+
+void sotcAndroidWaitForInputEvents(void)
+{
+    // Wait for the first event, then drain queued events without blocking so
+    // the host can recheck pause/stop even when a wake also delivered an event.
+    sotcInputPollTimeout = -1;
+    PollInputEvents();
 }
 
 void sotcAndroidSetPresentationCallback(SotcAndroidPresentationCallback callback)

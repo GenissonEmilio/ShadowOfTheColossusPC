@@ -2,6 +2,9 @@ package com.genisson.sotc;
 
 import android.app.ActivityManager;
 import android.content.Context;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 import android.util.Log;
 import java.io.File;
 import java.io.IOException;
@@ -22,10 +25,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorCompletionService;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
 import java.util.zip.ZipInputStream;
@@ -51,9 +50,11 @@ final class OnDevicePreparation {
     private static final int BATCH_BYTES = 512 * 1024;
     static final String WORK_DIRECTORY = "work/o1";
     private static final String STATIC_WORK_DIRECTORY = "work/static-o1";
+    // -O1 keeps the one-time preparation short; -O2 made it longer for a
+    // small gain and preparation time must not regress.
     private static final String COMPILER_OPTIMIZATION = "-O1";
     private static final String SHARED_PREFIX = """
-            #include "ps2_runtime_macros.h"
+            #include "android_guest_memory.h"
             """;
     private static final String FULL_PREFIX = SHARED_PREFIX + """
             #include <ps2_recompiled_functions.h>
@@ -65,7 +66,8 @@ final class OnDevicePreparation {
             "--target=aarch64-linux-android28", "-std=c++20", "-fintegrated-cc1", "-fPIC", "-DNDEBUG",
             "-fno-strict-aliasing", "-ffunction-sections", "-fdata-sections", "-fvisibility=hidden",
             "-DUSE_SSE2NEON", "-DPLATFORM_ANDROID", "-DPS2_RUNTIME_LOGS=1",
-            "-DPS2X_ENABLE_IOP_RPC_TRACE=0", "-DPS2X_VU1_TRUST_FPU=1");
+            "-DPS2X_ENABLE_IOP_RPC_TRACE=0", "-DPS2X_VU1_TRUST_FPU=1",
+            "-DPS2X_ANDROID_GUEST_COMPILE=1");
     private static PublishedRunner checkedRunner;
     private static boolean checkedRunnerValid;
     private final Context context;
@@ -76,6 +78,10 @@ final class OnDevicePreparation {
     private final File disc;
     private final IntConsumer progress;
     private String compilerKey;
+    private String keyedCompilerRevision;
+    // Shared objects named by this build, and whether every stage was planned.
+    private final java.util.Set<Path> sharedObjects = new java.util.HashSet<>();
+    private boolean everyStagePlanned = true;
 
     private record PublishedRunner(Path path, String hash, Object identity, long size, FileTime modified) { }
 
@@ -122,6 +128,7 @@ final class OnDevicePreparation {
                 Files.deleteIfExists(directory.resolve(MANIFEST));
                 new OnDevicePreparation(context, directory, disc, progress).build(directory, runner);
             }
+            pruneEarlierPreparations(context, directory);
             progress.accept(100);
             return runner.toFile();
         } catch (OverlappingFileLockException error) {
@@ -130,6 +137,55 @@ final class OnDevicePreparation {
             Thread.currentThread().interrupt();
             throw new IOException("Preparation cancelled", error);
         }
+    }
+
+    /**
+     * Removes runners and work files of earlier preparation kits and compiler
+     * recipes once the current runner is ready. Each update otherwise kept a
+     * complete old build in the app's storage.
+     */
+    private static void pruneEarlierPreparations(Context context, Path current) {
+        Path root = context.getFilesDir().toPath().resolve("on-device");
+        if (!root.equals(current.getParent())) return;
+        List<Path> stale = new ArrayList<>();
+        try (var entries = Files.list(root)) {
+            entries.filter(entry -> !entry.equals(current)
+                            && entry.getFileName().toString().matches("[0-9a-f]{64}")
+                            && Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS))
+                    .forEach(stale::add);
+        } catch (IOException error) {
+            Log.w("SOTC", "Could not list earlier preparations", error);
+        }
+        // Test builds prepared at -O2 left these behind.
+        for (String name : new String[] {"work/o2", "work/static-o2"}) {
+            Path work = current.resolve(name);
+            if (Files.isDirectory(work, LinkOption.NOFOLLOW_LINKS)) stale.add(work);
+        }
+        for (Path directory : stale) {
+            try {
+                deleteTree(directory);
+            } catch (IOException error) {
+                Log.w("SOTC", "Could not remove " + directory.getFileName(), error);
+            }
+        }
+    }
+
+    private static void deleteTree(Path directory) throws IOException {
+        // Without FOLLOW_LINKS a link is removed and its target is never visited.
+        Files.walkFileTree(directory, new java.nio.file.SimpleFileVisitor<Path>() {
+            @Override public java.nio.file.FileVisitResult visitFile(Path file, BasicFileAttributes attrs)
+                    throws IOException {
+                Files.delete(file);
+                return java.nio.file.FileVisitResult.CONTINUE;
+            }
+
+            @Override public java.nio.file.FileVisitResult postVisitDirectory(Path dir, IOException error)
+                    throws IOException {
+                if (error != null) throw error;
+                Files.delete(dir);
+                return java.nio.file.FileVisitResult.CONTINUE;
+            }
+        });
     }
 
     private static Path versionDirectory(Context context) throws IOException {
@@ -229,6 +285,7 @@ final class OnDevicePreparation {
             }
         }
         publishRunner(directory, runner, ready);
+        if (everyStagePlanned) pruneSharedObjects();
         Log.i("SOTC", "Preparation published: total_ms=" + millisBetween(started, System.nanoTime()));
     }
 
@@ -242,6 +299,7 @@ final class OnDevicePreparation {
         long compiledAt = stageStarted;
         long linkedAt = stageStarted;
         boolean reused = isLibrary(runner);
+        everyStagePlanned &= !reused;
         if (!reused) {
             Path generated = generate(index, stage, staticModules);
             if (generated == null) return null;
@@ -347,15 +405,44 @@ final class OnDevicePreparation {
     private List<Path> compile(int index, Path stage, Path generated, boolean staticModules)
             throws IOException, InterruptedException {
         long started = System.nanoTime();
+        Path directory = stage.resolve("objects");
+        Files.createDirectories(directory);
+        Path clang = nativeDirectory.toPath().resolve("libSotcClang.so");
+        Path objectPlan = stage.resolve("objects.plan");
+        List<String> sharedFlags = compilerFlags();
+        int firstPercent = staticModules ? 4 : index * 25 + 4;
+        int compilePercent = staticModules ? 92 : 18;
+        String compilerRevision = null;
+        String revision = null;
+        try {
+            compilerRevision = StageObjectCache.compilerRevision(clang, kit, OnDevicePreparation::fileRevision);
+            String recipe = StageObjectCache.recipeKey(String.join("\n", sharedFlags), FULL_PREFIX);
+            revision = StageObjectCache.objectPlanRevision(generated, compilerRevision, recipe, index,
+                    BATCH_MEMBERS, BATCH_BYTES, OnDevicePreparation::fileRevision);
+            var cached = StageObjectCache.readObjectPlan(objectPlan, revision);
+            long plannedAt = System.nanoTime();
+            List<Path> objects = verifiedObjects(cached, directory);
+            if (!objects.isEmpty()) {
+                long verifiedAt = System.nanoTime();
+                progress.accept(firstPercent + compilePercent);
+                writeText(stage.resolve("compile.log"), "Batches: " + objects.size() + ", compiled: 0, reused: "
+                        + objects.size() + ", workers: 0, worker_limit: 0, optimization: " + COMPILER_OPTIMIZATION + "\n"
+                        + "plan_ms=" + millisBetween(started, plannedAt) + ", cache_check_ms="
+                        + millisBetween(plannedAt, verifiedAt) + ", pch_ms=0, workers_ms=0, source_bytes=0, isolated=0"
+                        + ", plan_reused=true\n");
+                return objects;
+            }
+        } catch (IOException unavailable) {
+            checkInterrupted();
+            Log.d("SOTC", "Will plan the stage from preparation inputs", unavailable);
+        }
         ArrayList<Path> sources = new ArrayList<>();
         try (var entries = Files.newDirectoryStream(generated, "*.cpp")) {
             for (Path entry : entries) sources.add(entry);
         }
-        Path directory = stage.resolve("objects");
-        Files.createDirectories(directory);
-        if (compilerKey == null) {
-            compilerKey = StageObjectCache.compilerKey(new File(nativeDirectory, "libSotcClang.so").toPath(),
-                    kit, COMPILER_OPTIONS, SHARED_PREFIX + "\n" + FULL_PREFIX);
+        if (compilerKey == null || compilerRevision == null || !compilerRevision.equals(keyedCompilerRevision)) {
+            compilerKey = StageObjectCache.compilerKey(clang, kit, COMPILER_OPTIONS, SHARED_PREFIX + "\n" + FULL_PREFIX);
+            keyedCompilerRevision = compilerRevision;
         }
         String recipeKey = StageObjectCache.recipeKey(compilerKey, COMPILER_OPTIMIZATION);
         List<StageObjectCache.PriorBatch> prior = new ArrayList<>();
@@ -380,8 +467,7 @@ final class OnDevicePreparation {
         for (int position = 0; position < batchCount; ++position) {
             checkInterrupted();
             StageObjectCache.Batch batch = batches.get(position);
-            Path bucket = batch.reusable() ? objectCache.resolve(batch.key().substring(0, 2)) : directory;
-            Path object = bucket.resolve(batch.key() + ".o");
+            Path object = objectPath(directory, batch.key(), batch.reusable());
             objects.add(object);
             if (StageObjectCache.hasArtifact(object)) {
                 hits++;
@@ -395,12 +481,10 @@ final class OnDevicePreparation {
         }
         long verifiedAt = System.nanoTime();
         long prefixAt = verifiedAt;
-        int firstPercent = staticModules ? 4 : index * 25 + 4;
-        int compilePercent = staticModules ? 92 : 18;
         progress.accept(firstPercent + compilePercent * hits / batchCount);
         int workers = 0;
+        int workerLimit = 0;
         if (hits < batchCount) {
-            List<String> sharedFlags = compilerFlags();
             List<String> stageFlags = new ArrayList<>(sharedFlags);
             stageFlags.add(0, "-I" + generated);
             stageFlags.add("-ffile-prefix-map=" + generated + "=/sotc/generated");
@@ -420,58 +504,122 @@ final class OnDevicePreparation {
                 sharedPch = precompile(stage.getParent().resolve("guest-prefix"), SHARED_PREFIX, sharedFlags, sharedKey);
             }
             prefixAt = System.nanoTime();
-            workers = compilerWorkers();
+            ActivityManager manager = context.getSystemService(ActivityManager.class);
+            ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+            if (manager != null) manager.getMemoryInfo(memory);
+            workerLimit = PreparationWorkers.compilerLimit(
+                    Runtime.getRuntime().availableProcessors(), memory.totalMem);
             Log.i("SOTC", "Preparation " + STAGES[index] + " compiler: optimization=" + COMPILER_OPTIMIZATION
-                    + ", workers=" + workers + ", pending=" + (batchCount - hits)
+                    + ", worker_limit=" + workerLimit + ", pending=" + (batchCount - hits)
                     + ", isolated=" + isolatedBatches + ", source_bytes=" + freshBytes);
-            ExecutorService pool = Executors.newFixedThreadPool(workers);
-            Semaphore compilerSlots = new Semaphore(workers, true);
-            var completed = new ExecutorCompletionService<Void>(pool);
+            List<PreparationWorkers.Batch> pending = new ArrayList<>(batchCount - hits);
+            for (int position : StageObjectCache.compilationOrder(batches)) {
+                if (!missing[position]) continue;
+                StageObjectCache.Batch batch = batches.get(position);
+                String name = String.format(Locale.ROOT, "batch-%05d", position);
+                Path object = objects.get(position);
+                Path pch = batch.reusable() ? sharedPch : fullPch;
+                List<String> flags = batch.reusable() ? sharedFlags : stageFlags;
+                // Registration and unusually large functions can consume all
+                // available compiler memory. Run each in isolation.
+                boolean isolate = batch.bytes() > BATCH_BYTES;
+                pending.add(new PreparationWorkers.Batch(isolate, () -> {
+                    long batchStarted = System.nanoTime();
+                    compileBatch(directory, name, object, batch, pch, flags, generated);
+                    if (isolate) {
+                        Log.i("SOTC", "Preparation " + STAGES[index] + " " + name + ": source_bytes="
+                                + batch.bytes() + ", elapsed_ms=" + millisBetween(batchStarted, System.nanoTime()));
+                    }
+                    return null;
+                }));
+            }
+            int reused = hits;
+            int limit = workerLimit;
             try {
-                for (int position : StageObjectCache.compilationOrder(batches)) {
-                    if (!missing[position]) continue;
-                    StageObjectCache.Batch batch = batches.get(position);
-                    String name = String.format(Locale.ROOT, "batch-%05d", position);
-                    Path object = objects.get(position);
-                    Path pch = batch.reusable() ? sharedPch : fullPch;
-                    List<String> flags = batch.reusable() ? sharedFlags : stageFlags;
-                    // Registration and unusually large functions can consume all
-                    // available compiler memory. Run each in isolation.
-                    boolean isolate = batch.bytes() > BATCH_BYTES;
-                    int slots = isolate ? workers : 1;
-                    completed.submit(() -> {
-                        compilerSlots.acquire(slots);
-                        try {
-                            long batchStarted = System.nanoTime();
-                            compileBatch(directory, name, object, batch, pch, flags, generated);
-                            if (isolate) {
-                                Log.i("SOTC", "Preparation " + STAGES[index] + " " + name + ": source_bytes="
-                                        + batch.bytes() + ", elapsed_ms=" + millisBetween(batchStarted, System.nanoTime()));
-                            }
-                            return null;
-                        } finally {
-                            compilerSlots.release(slots);
-                        }
-                    });
-                }
-                for (int count = hits + 1; count <= batchCount; ++count) {
-                    completed.take().get();
-                    progress.accept(firstPercent + compilePercent * count / batchCount);
-                }
+                workers = PreparationWorkers.compile(pending, limit, () -> {
+                    if (manager == null) return 1;
+                    manager.getMemoryInfo(memory);
+                    return PreparationWorkers.memoryAdmission(limit, memory.availMem, memory.threshold, memory.lowMemory);
+                }, count -> progress.accept(firstPercent + compilePercent * (reused + count) / batchCount));
             } catch (ExecutionException error) {
                 Throwable reason = error.getCause();
                 if (reason instanceof IOException ioException) throw ioException;
                 throw new IOException("Compiler worker failed", reason);
-            } finally {
-                PreparationWorkers.stop(pool);
+            }
+        }
+        checkInterrupted();
+        if (revision != null) {
+            try {
+                StageObjectCache.writeObjectPlan(objectPlan, revision, batches);
+            } catch (IOException unavailable) {
+                Log.d("SOTC", "Could not save the stage object plan", unavailable);
             }
         }
         writeText(stage.resolve("compile.log"), "Batches: " + batchCount + ", compiled: " + (batchCount - hits)
-                + ", reused: " + hits + ", workers: " + workers + ", optimization: " + COMPILER_OPTIMIZATION + "\n"
+                + ", reused: " + hits + ", workers: " + workers + ", worker_limit: " + workerLimit
+                + ", optimization: " + COMPILER_OPTIMIZATION + "\n"
                 + "plan_ms=" + millisBetween(started, plannedAt) + ", cache_check_ms="
                 + millisBetween(plannedAt, verifiedAt) + ", pch_ms=" + millisBetween(verifiedAt, prefixAt)
                 + ", workers_ms=" + (workers > 0 ? millisBetween(prefixAt, System.nanoTime()) : 0)
-                + ", source_bytes=" + freshBytes + ", isolated=" + isolatedBatches + "\n");
+                + ", source_bytes=" + freshBytes + ", isolated=" + isolatedBatches + ", plan_reused=false\n");
+        return objects;
+    }
+
+    private static StageObjectCache.FileRevision fileRevision(Path file) throws IOException {
+        try {
+            // The stage and unpacked kit are app-private and preparation holds
+            // the version lock. ctime detects edits even when mtime is restored.
+            var stat = Os.lstat(file.toString());
+            boolean directory = OsConstants.S_ISDIR(stat.st_mode);
+            if (!directory && !OsConstants.S_ISREG(stat.st_mode)) {
+                throw new IOException("Unexpected preparation input: " + file);
+            }
+            return new StageObjectCache.FileRevision(directory, stat.st_dev, stat.st_ino, stat.st_size,
+                    stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec, stat.st_ctim.tv_sec, stat.st_ctim.tv_nsec);
+        } catch (ErrnoException unavailable) {
+            throw new IOException("Could not inspect preparation input: " + file, unavailable);
+        }
+    }
+
+    private Path objectPath(Path directory, String key, boolean reusable) {
+        Path bucket = reusable ? objectCache.resolve(key.substring(0, 2)) : directory;
+        Path object = bucket.resolve(key + ".o");
+        if (reusable) sharedObjects.add(object);
+        return object;
+    }
+
+    /** Drops shared objects of earlier kits and compiler recipes that this build no longer names. */
+    private void pruneSharedObjects() {
+        if (sharedObjects.isEmpty() || !Files.isDirectory(objectCache, LinkOption.NOFOLLOW_LINKS)) return;
+        long removed = 0;
+        try (var buckets = Files.list(objectCache)) {
+            for (Path bucket : (Iterable<Path>) buckets::iterator) {
+                if (!Files.isDirectory(bucket, LinkOption.NOFOLLOW_LINKS)) continue;
+                try (var entries = Files.list(bucket)) {
+                    for (Path object : (Iterable<Path>) entries::iterator) {
+                        if (object.getFileName().toString().endsWith(".o") && !sharedObjects.contains(object)
+                                && Files.isRegularFile(object, LinkOption.NOFOLLOW_LINKS)) {
+                            removed += Files.size(object);
+                            Files.delete(object);
+                        }
+                    }
+                }
+            }
+        } catch (IOException error) {
+            Log.w("SOTC", "Could not prune shared objects", error);
+        }
+        Log.i("SOTC", "Preparation removed unused shared objects: bytes=" + removed);
+    }
+
+    private List<Path> verifiedObjects(List<StageObjectCache.ObjectBatch> cached, Path directory)
+            throws IOException, InterruptedException {
+        List<Path> objects = new ArrayList<>(cached.size());
+        for (StageObjectCache.ObjectBatch batch : cached) {
+            checkInterrupted();
+            Path object = objectPath(directory, batch.key(), batch.reusable());
+            if (!StageObjectCache.hasArtifact(object)) return List.of();
+            objects.add(object);
+        }
         return objects;
     }
 
@@ -509,17 +657,6 @@ final class OnDevicePreparation {
             }
         }
         return pch;
-    }
-
-    private int compilerWorkers() {
-        ActivityManager manager = context.getSystemService(ActivityManager.class);
-        int cores = Runtime.getRuntime().availableProcessors();
-        if (manager == null || cores < 2) return 1;
-        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
-        manager.getMemoryInfo(memory);
-        long gibibyte = 1024L * 1024 * 1024;
-        if (memory.lowMemory || memory.availMem < gibibyte) return 1;
-        return cores >= 6 && memory.totalMem >= 6 * gibibyte && memory.availMem >= 2 * gibibyte ? 4 : 2;
     }
 
     private void compileBatch(Path directory, String name, Path object, StageObjectCache.Batch batch,

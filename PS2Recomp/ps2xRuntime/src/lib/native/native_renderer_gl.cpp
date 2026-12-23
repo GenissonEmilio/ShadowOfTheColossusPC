@@ -20,9 +20,12 @@
 
 #if defined(__ANDROID__)
 #include <EGL/egl.h>
+#include "../android_performance_hint.h"
 #include <GLES3/gl3.h>
 #include <GLES2/gl2ext.h>
 #include <malloc.h>
+#include <unistd.h>
+#include "native_gl_memory_policy.h"
 #include "runtime/ps2_android_runtime.h"
 #elif defined(__APPLE__)
 #define GL_SILENCE_DEPRECATION
@@ -56,6 +59,21 @@ extern "C" unsigned int _newlib_heap_size_user;      // ps2_vita_runtime.cpp
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
 #define PS2X_NATIVE_GL_DESKTOP 1
 #include "../desktop_frame_pacing.h"
+#endif
+// Kept meshes get vertex array objects of their own (Android: the driver's
+// per-call cost dominated the render thread).
+#if defined(__ANDROID__)
+#define PS2X_GL_MESH_VAO 1
+#else
+#define PS2X_GL_MESH_VAO 0
+#endif
+// Kept plain meshes share large vertex buffers ("pages"), one vertex array
+// each: changing mesh no longer rebinds the vertex layout (~1,300 binds a
+// frame in SotC's shrine on Android).
+#if PS2X_GL_MESH_VAO
+#define PS2X_GL_MESH_POOL 1
+#else
+#define PS2X_GL_MESH_POOL 0
 #endif
 #if defined(PS2X_NATIVE_GL_DESKTOP) || defined(__ANDROID__)
 #define PS2X_NATIVE_GL_SHARED 1
@@ -151,6 +169,26 @@ void main()
         static const bool enabled = [] {
             const char *value = std::getenv("SOTC_GL_ALPHA_BATCH");
             return !value || std::strcmp(value, "0") != 0;
+        }();
+        return enabled;
+    }
+
+    // Phones: an alpha-tested mesh under the normal blend is drawn as one
+    // depth pass and one colour pass, as opaque ones already are, instead of
+    // per-triangle ranges. Exact where passing texels are opaque (the
+    // foliage's 0x80); where a later passing texel is translucent and in front
+    // of an earlier triangle of the same mesh, that earlier triangle is hidden
+    // there instead of showing through. SOTC_GL_ALPHA_FAST=0 keeps the exact
+    // order (=1 turns it on elsewhere).
+    bool alphaFastOrder()
+    {
+        static const bool enabled = [] {
+            const char *value = std::getenv("SOTC_GL_ALPHA_FAST");
+#if defined(__ANDROID__)
+            return !value || std::strcmp(value, "0") != 0;
+#else
+            return value && std::strcmp(value, "1") == 0;
+#endif
         }();
         return enabled;
     }
@@ -766,6 +804,16 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         uint32_t firstIndex = 0;
         GLuint indexBuffer = 0;
         bool skinned = false; // uploadSkinnedMesh: SkinVertex, posed by skinProgram
+#if PS2X_GL_MESH_VAO
+        // The vertex layout and index buffer of a kept mesh, made at its
+        // first draw: one bind per mesh change instead of 13 GL calls.
+        mutable GLuint vao = 0;
+#endif
+#if PS2X_GL_MESH_POOL
+        // 1 + the page holding a kept plain mesh's vertices from `first`
+        // (`buffer` is then the page's); 0: the mesh has its own buffer.
+        uint32_t page = 0;
+#endif
         uint64_t frame = 0;   // the arena it went into (debugging)
         uint64_t used = 0;    // the last frame that drew it (eviction)
         uint64_t bytes = 0;
@@ -851,6 +899,28 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         float nearClip;
         float clip[16];
     };
+
+#if defined(__ANDROID__)
+    // [gl-calls]: could b join a's GL draw if both meshes shared a buffer?
+    // Same matrix, texture and every state the draw loop sends.
+    bool sameDrawSetup(const Draw &a, const Draw &b)
+    {
+        const auto &x = a.state, &y = b.state;
+        const auto plain = [](const native_renderer::DrawState &s) {
+            return !s.shadowVolume && !s.reflectionSample && !s.refractionSample && !s.screenCopy && !s.previousFrame &&
+                   !s.fresnel && !s.debugColour && !s.skinPalette;
+        };
+        return plain(x) && plain(y) && x.texture == y.texture && x.clamp == y.clamp && x.blend == y.blend &&
+               x.opacity == y.opacity && x.uvOffset[0] == y.uvOffset[0] && x.uvOffset[1] == y.uvOffset[1] &&
+               x.lodK == y.lodK && x.lodScale == y.lodScale && x.maxLod == y.maxLod && x.background == y.background &&
+               x.fogged == y.fogged && x.writeDepth == y.writeDepth && x.framebufferOnlyAlphaFail == y.framebufferOnlyAlphaFail &&
+               x.alphaReference == y.alphaReference && x.noDepthWrite == y.noDepthWrite && x.overlay == y.overlay &&
+               x.screen == y.screen && x.screenDepthTest == y.screenDepthTest && x.lit == y.lit &&
+               x.backgroundVertexFog == y.backgroundVertexFog && x.reflectionSource == y.reflectionSource &&
+               a.nearClip == b.nearClip && std::memcmp(a.clip, b.clip, sizeof(a.clip)) == 0 &&
+               (!x.lit || std::memcmp(x.light, y.light, sizeof(x.light)) == 0);
+    }
+#endif
 
 #if !defined(PS2X_NATIVE_VITA)
     struct AlphaBounds
@@ -961,6 +1031,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
     {
         GLuint texture = 0, fbo = 0, depth = 0;
         uint32_t width = 0, height = 0;
+#if defined(__ANDROID__)
+        uint64_t retryFrame = 0;
+#endif
     };
 
     struct Renderer
@@ -980,6 +1053,128 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         GLuint quadPrograms[12] = {}; // by mode (8 and 11: the bloom mask's, see kQuadFragment)
 #endif
         GLuint quadBuffer = 0, blurBuffer = 0, vao = 0;
+#if defined(__ANDROID__)
+        // GL work per frame, logged every 5 s by the render thread.
+        struct CallCounts { uint64_t frames = 0, meshDraws = 0, quads = 0, targets = 0, vaos = 0, records = 0,
+                            alphaRanges = 0, alphaDepth = 0, alphaSplit = 0, joinable = 0, sameMatrix = 0, textures = 0; } calls;
+        uint64_t nextCallLogUs = 0;
+#endif
+#if PS2X_GL_MESH_VAO
+        GLuint boundVao = 0;
+        GLuint arenaVaos[3][2] = {}; // by arena buffer, plain or skinned
+        std::vector<GLuint> deadVaos;
+#endif
+#if PS2X_GL_MESH_POOL
+        struct MeshPage
+        {
+            GLuint buffer = 0, vao = 0;
+            uint32_t capacity = 0, top = 0;                      // in vertices
+            std::vector<std::pair<uint32_t, uint32_t>> free;     // (first, count), sorted, merged
+        };
+        struct DeadRange
+        {
+            uint64_t frame;
+            uint32_t page, first, count;
+        };
+        static constexpr uint32_t kPageVertices = 1u << 16;      // 2.4 MB of plain vertices: a driver that copies a page in use copies little
+        std::vector<MeshPage> meshPages;
+        std::vector<DeadRange> deadRanges; // reused once the GPU can no longer read them
+        bool poolAllocate(uint32_t count, uint32_t &page, uint32_t &first)
+        {
+            if (!count)
+                return false;
+            for (uint32_t i = 0; i < meshPages.size(); ++i)
+            {
+                MeshPage &p = meshPages[i];
+                for (auto it = p.free.begin(); it != p.free.end(); ++it)
+                {
+                    if (it->second < count)
+                        continue;
+                    page = i;
+                    first = it->first;
+                    it->first += count;
+                    it->second -= count;
+                    if (!it->second)
+                        p.free.erase(it);
+                    return true;
+                }
+                if (p.capacity - p.top >= count)
+                {
+                    page = i;
+                    first = p.top;
+                    p.top += count;
+                    return true;
+                }
+            }
+            MeshPage p;
+            p.capacity = std::max(kPageVertices, count);
+            glGenBuffers(1, &p.buffer);
+            if (!p.buffer)
+                return false;
+            glBindBuffer(GL_ARRAY_BUFFER, p.buffer);
+            glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(p.capacity) * sizeof(native_renderer::Vertex), nullptr, GL_STATIC_DRAW);
+            if (glGetError() != GL_NO_ERROR)
+            {
+                glDeleteBuffers(1, &p.buffer);
+                return false;
+            }
+            p.top = count;
+            page = static_cast<uint32_t>(meshPages.size());
+            first = 0;
+            meshPages.push_back(std::move(p));
+            return true;
+        }
+        void poolFree(uint32_t page, uint32_t first, uint32_t count)
+        {
+            MeshPage &p = meshPages[page];
+            if (first + count == p.top)
+            {
+                p.top = first;
+                // A free range now ending at the top joins it.
+                while (!p.free.empty() && p.free.back().first + p.free.back().second == p.top)
+                {
+                    p.top = p.free.back().first;
+                    p.free.pop_back();
+                }
+                return;
+            }
+            auto it = std::lower_bound(p.free.begin(), p.free.end(), std::make_pair(first, 0u));
+            it = p.free.insert(it, {first, count});
+            if (std::next(it) != p.free.end() && it->first + it->second == std::next(it)->first)
+            {
+                it->second += std::next(it)->second;
+                p.free.erase(std::next(it));
+            }
+            if (it != p.free.begin() && std::prev(it)->first + std::prev(it)->second == it->first)
+            {
+                std::prev(it)->second += it->second;
+                p.free.erase(it);
+            }
+        }
+        // The mesh's range goes back to its page three frames on (the arena's
+        // rotation): the frames in flight may still read it.
+        void releasePooled(Mesh &mesh)
+        {
+            if (!mesh.page)
+                return;
+            deadRanges.push_back({arenaFrame, mesh.page - 1u, mesh.first, mesh.count});
+            mesh.page = 0;
+            mesh.buffer = 0;
+            mesh.first = 0;
+        }
+        void freeDeadRanges()
+        {
+            size_t kept = 0;
+            for (const DeadRange &d : deadRanges)
+            {
+                if (d.frame + 3u <= arenaFrame)
+                    poolFree(d.page, d.first, d.count);
+                else
+                    deadRanges[kept++] = d;
+            }
+            deadRanges.resize(kept);
+        }
+#endif
         // Uniform locations by (program, name): the names are string literals,
         // so their address is the key (no string built per call: that was 41%
         // of the Vita's time).
@@ -995,7 +1190,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         };
         std::unordered_map<UniformKey, GLint, UniformKeyHash> uniforms;
         Target colorPlain; // the picture's colour alone (passes that read its depth)
-        Target color, background, backgroundSmall, reflection, refraction, refractionHalf, snapshot, shadowMask;
+        Target color, background, backgroundSmall, shadowMask, reflection, refraction, refractionHalf, snapshot;
+#if !defined(__ANDROID__)
+        Target glowLayer;
+#endif
 #if !defined(PS2X_NATIVE_VITA)
         Target waterRefraction, waterRefractionHalf; // higher-resolution copies for layer 9 only
 #endif
@@ -1007,7 +1205,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         Target prefix[3], hazeSmall[3]; // one reduced haze source per bounded prefix slot
         Target shownFrame[2]; // what the host shows, alternately (the GPU draws later: never the target being drawn)
         int shownIndex = 0;
-        Target glowLayer, glowSmall[4]; // bossDeathEffect: layer 8 apart (on the picture's depth); 256, 128, 64, 64
+        Target glowSmall[4]; // bossDeathEffect reduction: 256, 128, 64, 64
         Target bloomTex[3];
         bool bloomHistory = false;
         // The GS chain (as Metal): 0 mask 256, 1 128, 2 64, 3 64 lerped, 4 64 history, 5 128, 6 256.
@@ -1307,6 +1505,15 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         std::vector<Upload> uploads;
         std::vector<FrameMesh> frameMeshes;
         std::vector<GLuint> deadBuffers, deadTextures; // evicted (GlBackend::evictKept): deleted before the next frame
+#if PS2X_GL_MESH_VAO
+        void releaseVao(const Mesh &mesh)
+        {
+            if (!mesh.vao)
+                return;
+            deadVaos.push_back(mesh.vao);
+            mesh.vao = 0;
+        }
+#endif
         void applyUploads();
         void applyUploadList(std::vector<Upload> &list); // and empties it
         void uploadMesh(uint64_t id, const native_renderer::Vertex *vertices, uint32_t count);
@@ -1317,6 +1524,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         {
             uint64_t renderUs = 0, readbackUs = 0, presentUs = 0;
             uint32_t targets = 0;
+#if defined(__ANDROID__)
+            bool sharedPublishAttempted = false;
+#endif
         } stats;
         std::vector<native_renderer::ScreenBlur> blurs;
         native_renderer::Fog fog;
@@ -1378,7 +1588,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
 #endif
 #if defined(__ANDROID__)
-        uint64_t readbackUs = 0;
+        uint64_t readbacks = 0, readbackUs = 0;
 #endif
 
         static GLuint compile(GLenum type, const char *source)
@@ -1413,18 +1623,34 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 
         static GLuint program(const char *vertex, const char *fragment, std::initializer_list<const char *> attributes)
         {
-            GLuint p = glCreateProgram();
-            glAttachShader(p, compile(GL_VERTEX_SHADER, vertex));
-            glAttachShader(p, compile(GL_FRAGMENT_SHADER, fragment));
+            const GLuint p = glCreateProgram();
+            if (!p)
+                return 0;
+            const GLuint vertexShader = compile(GL_VERTEX_SHADER, vertex);
+            const GLuint fragmentShader = compile(GL_FRAGMENT_SHADER, fragment);
+            for (const GLuint shader : {vertexShader, fragmentShader})
+                if (shader)
+                    glAttachShader(p, shader);
             GLuint index = 0;
             for (const char *name : attributes)
                 glBindAttribLocation(p, index++, name);
             glLinkProgram(p);
             GLint ok = 0;
             glGetProgramiv(p, GL_LINK_STATUS, &ok);
+#if !defined(PS2X_NATIVE_VITA)
+            for (const GLuint shader : {vertexShader, fragmentShader})
+                if (shader)
+                {
+                    glDetachShader(p, shader);
+                    glDeleteShader(shader);
+                }
+#endif
             if (!ok)
             {
                 std::cerr << "[native:gl] link failed" << std::endl;
+#if !defined(PS2X_NATIVE_VITA)
+                glDeleteProgram(p);
+#endif
                 return 0;
             }
             return p;
@@ -1776,12 +2002,22 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         }
 #endif
 
-        static GLuint newTexture(uint32_t w, uint32_t h, bool linear)
+        static GLuint newTexture(uint32_t w, uint32_t h, bool linear, GLenum format = GL_RGBA)
         {
             GLuint t = 0;
             glGenTextures(1, &t);
             glBindTexture(GL_TEXTURE_2D, t);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, static_cast<GLsizei>(w), static_cast<GLsizei>(h), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+#if defined(__ANDROID__)
+            const GLenum internalFormat = format == GL_RED ? GL_R8 : GL_RGBA;
+            if (format == GL_RED)
+            {
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_RED);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+            }
+#else
+            constexpr GLenum internalFormat = GL_RGBA;
+#endif
+            glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, static_cast<GLsizei>(w), static_cast<GLsizei>(h), 0, format, GL_UNSIGNED_BYTE, nullptr);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, linear ? GL_LINEAR : GL_NEAREST);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, linear ? GL_LINEAR : GL_NEAREST);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -1800,13 +2036,17 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             t = Target{};
         }
 
-        static bool makeTarget(Target &t, uint32_t w, uint32_t h, bool depth)
+        static bool makeTarget(Target &t, uint32_t w, uint32_t h, bool depth, GLuint sharedDepth = 0, GLenum format = GL_RGBA)
         {
             destroyTarget(t);
             t.width = w;
             t.height = h;
-            t.texture = newTexture(w, h, true);
+            t.texture = newTexture(w, h, true, format);
             glGenFramebuffers(1, &t.fbo);
+#if defined(__ANDROID__)
+            if (!t.texture || !t.fbo)
+                return false;
+#endif
             glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t.texture, 0);
 #if !defined(PS2X_NATIVE_VITA)
@@ -1819,15 +2059,17 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                              GL_FLOAT_32_UNSIGNED_INT_24_8_REV, nullptr);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, t.depth, 0);
             }
-            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+            if (depth || sharedDepth)
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, depth ? t.depth : sharedDepth, 0);
+            if ((depth && !t.depth) || glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
             {
                 std::cerr << "[native:gl] incomplete framebuffer " << w << "x" << h << std::endl;
                 return false;
             }
 #else
             (void)depth; // vitaGL gives every framebuffer its depth and stencil
+            (void)sharedDepth;
 #endif
             return true;
         }
@@ -1849,10 +2091,52 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         }
 #endif
 
-        void ensureTargets(uint32_t w, uint32_t h)
+#if defined(__ANDROID__)
+        static constexpr uint64_t kTargetRetryFrames = 120;
+
+        bool ensureAndroidTarget(Target &t, uint32_t w, uint32_t h, bool depth = false, GLuint sharedDepth = 0, GLenum format = GL_RGBA)
+        {
+            if (t.fbo && t.width == w && t.height == h)
+                return true;
+            if (t.width == w && t.height == h && arenaFrame < t.retryFrame)
+                return false;
+            // Allocation changes the GL bindings even when the FBO is incomplete.
+            glActiveTexture(GL_TEXTURE0);
+            const bool allocated = makeTarget(t, w, h, depth, sharedDepth, format);
+            boundFbo = ~0u;
+            if (!allocated)
+            {
+                destroyTarget(t);
+                t.width = w;
+                t.height = h;
+                t.retryFrame = arenaFrame + kTargetRetryFrames;
+            }
+            return allocated;
+        }
+#endif
+
+        bool ensureTargets(uint32_t w, uint32_t h)
         {
             if (color.texture && width == w && height == h)
-                return;
+                return true;
+#if defined(__ANDROID__)
+            // Release FBOs that reference the old scene depth before replacing it.
+            destroyTarget(background);
+            destroyTarget(shadowMask);
+            destroyTarget(snapshot);
+            for (Target &t : prefix)
+                destroyTarget(t);
+            for (Target &t : bloomTex)
+                destroyTarget(t);
+            destroyTarget(previous);
+            previousReady = false;
+            if (colorPlain.fbo)
+                glDeleteFramebuffers(1, &colorPlain.fbo);
+            colorPlain = {};
+            if (!ensureAndroidTarget(color, w, h, true))
+                return false;
+            gsBloomHistory = false;
+#else
             // A size the GPU cannot hold (its memory) lowers the render
             // scale from the next frame on.
             if (!makeTarget(color, w, h, true) || !makeTarget(background, w, h, true))
@@ -1862,9 +2146,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             if (!makeTarget(previous, w, h, false))
                 destroyTarget(previous);
             previousReady = false;
+#endif
             if (native_renderer::detail::presentHook())
                 for (Target &t : shownFrame)
                     makeTarget(t, w, h, false);
+#if !defined(__ANDROID__)
             makeTarget(glowLayer, w, h, false);
             for (int i = 0; i < 4; ++i)
                 makeTarget(glowSmall[i], i == 0 ? 256u : (i == 1 ? 128u : 64u), i == 0 ? 256u : (i == 1 ? 128u : 64u), false);
@@ -1891,6 +2177,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             }
             gsBloomHistory = false;
 #endif
+#endif
             if (colorPlain.fbo)
                 glDeleteFramebuffers(1, &colorPlain.fbo);
             colorPlain = Target{};
@@ -1898,6 +2185,24 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             colorPlain.width = w;
             colorPlain.height = h;
             glGenFramebuffers(1, &colorPlain.fbo);
+#if defined(__ANDROID__)
+            if (colorPlain.fbo)
+            {
+                glBindFramebuffer(GL_FRAMEBUFFER, colorPlain.fbo);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color.texture, 0);
+            }
+            if (!colorPlain.fbo || glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+            {
+                if (colorPlain.fbo)
+                    glDeleteFramebuffers(1, &colorPlain.fbo);
+                colorPlain = {};
+                destroyTarget(color);
+                color.width = w;
+                color.height = h;
+                color.retryFrame = arenaFrame + kTargetRetryFrames;
+                return false;
+            }
+#else
             glBindFramebuffer(GL_FRAMEBUFFER, colorPlain.fbo);
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color.texture, 0);
 #if !defined(PS2X_NATIVE_VITA)
@@ -1908,14 +2213,23 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             glBindFramebuffer(GL_FRAMEBUFFER, glowLayer.fbo);
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, color.depth, 0);
 #endif
+#endif
             bloomHistory = false;
             width = w;
             height = h;
+            return true;
         }
 
 #ifdef PS2X_NATIVE_GL_SHARED
         bool publishShared(uint32_t w, uint32_t h)
         {
+#if defined(__ANDROID__) || (defined(_WIN32) && !defined(__linux__))
+            const auto reusable = [](GLsync sampled) {
+                if (!sampled) return true;
+                const GLenum status = glClientWaitSync(sampled, 0, 0);
+                return status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED;
+            };
+#endif
 #if defined(_WIN32) && !defined(__linux__)
             static const bool useSpare = [] {
                 const char *value = std::getenv("SOTC_GL_SHARED_SPARE");
@@ -1923,11 +2237,38 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             }();
             static const bool traceSpare = std::getenv("SOTC_PRESENT_STALL_TRACE") != nullptr;
             const bool inspectFence = (useSpare || traceSpare) && desktop_video::focusedOpenGlVsync();
-#elif defined(__ANDROID__)
-            constexpr bool useSpare = true;
-            constexpr bool inspectFence = true;
 #endif
             int index = -1;
+#if defined(__ANDROID__)
+            std::array<int, std::tuple_size_v<decltype(sharedSlots)>> available;
+            size_t availableCount = 0;
+            {
+                const std::lock_guard lock(output.mutex);
+                for (size_t i = 0; i < sharedSlots.size(); ++i)
+                    if (static_cast<int>(i) != sharedLatest && !sharedSlots[i].leased)
+                        available[availableCount++] = static_cast<int>(i);
+            }
+            if (availableCount == 0)
+                return false;
+
+            // Android only leases the latest picture. The remaining free
+            // slots belong to the producer until it publishes again, so a
+            // driver fence query need not hold up the window's next acquire.
+            index = available[0];
+            if (!reusable(sharedSlots[index].sampled))
+            {
+                for (size_t i = 1; i < availableCount; ++i)
+                {
+                    const auto &spare = sharedSlots[available[i]];
+                    if (reusable(spare.sampled))
+                    {
+                        index = available[i];
+                        if (spare.target.width == w && spare.target.height == h)
+                            break;
+                    }
+                }
+            }
+#else
 #if defined(_WIN32) && !defined(__linux__)
             bool preferredPending = false;
             bool keepLastFrame = false;
@@ -1943,24 +2284,16 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         if (!bufferPresentation)
                             break;
                     }
-#if defined(__ANDROID__) || (defined(_WIN32) && !defined(__linux__))
+#if defined(_WIN32) && !defined(__linux__)
                 // A pending sampling fence can serialize the next frame with
                 // the window context. Reuse a free slot only once its reader
                 // has finished.
-                const auto reusable = [](GLsync sampled) {
-                    if (!sampled) return true;
-                    const GLenum status = glClientWaitSync(sampled, 0, 0);
-                    return status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED;
-                };
                 if (inspectFence && index >= 0 && !reusable(sharedSlots[index].sampled))
                 {
                     const int spare = native_renderer::detail::readySharedSpare(sharedSlots, sharedLatest, index,
                                                                                w, h, reusable);
-#if defined(_WIN32) && !defined(__linux__)
                     preferredPending = true;
                     readySpare = spare;
-#endif
-#if defined(_WIN32) && !defined(__linux__)
                     if (useSpare)
                     {
                         index = spare;
@@ -1969,10 +2302,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         // and let the simulation submit its next frame.
                         keepLastFrame = index < 0 && sharedLatest >= 0;
                     }
-#else
-                    if (useSpare && spare >= 0)
-                        index = spare;
-#endif
                 }
 #endif
                 if (index >= 0)
@@ -1999,6 +2328,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
             if (index < 0)
                 return false;
+#endif
 
             auto &slot = sharedSlots[index];
             if (slot.ready)
@@ -2055,7 +2385,18 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             const Target &target = sharedSlots[sharedLatest].target;
             output.pixels.resize(static_cast<size_t>(target.width) * target.height * 4u);
             glBindFramebuffer(GL_FRAMEBUFFER, target.fbo);
+#if defined(__ANDROID__)
+            const bool measureReadback = native_renderer::detail::androidFrameStatsEnabled();
+            const uint64_t start = measureReadback ? native_renderer::nowUs() : 0u;
+#endif
             glReadPixels(0, 0, target.width, target.height, GL_RGBA, GL_UNSIGNED_BYTE, output.pixels.data());
+#if defined(__ANDROID__)
+            if (measureReadback)
+            {
+                ++readbacks;
+                readbackUs += native_renderer::nowUs() - start;
+            }
+#endif
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             boundFbo = ~0u;
             pixelRevision = output.revision;
@@ -2186,8 +2527,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 boundFbo = boundProgram = ~0u;
                 cache = {};
             }
-            ensureTargets(state.width, state.height);
-            if (glGetError() != GL_NO_ERROR) { error = "Cannot prepare native state dimensions."; return false; }
+            if (!ensureTargets(state.width, state.height) || glGetError() != GL_NO_ERROR)
+            { error = "Cannot prepare native state dimensions."; return false; }
             std::swap(previous, staged[0]);
             previousReady = true;
             if (state.bloom) std::swap(bloomTex[2], staged[1]);
@@ -2260,7 +2601,19 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             glViewport(0, 0, static_cast<GLsizei>(t.width), static_cast<GLsizei>(t.height));
             boundFbo = t.fbo;
             ++stats.targets;
+#if defined(__ANDROID__)
+            ++calls.targets;
+#endif
         }
+
+#if defined(__ANDROID__)
+        void discardDepthStencil(const Target &target)
+        {
+            bindTarget(target);
+            constexpr GLenum attachment = GL_DEPTH_STENCIL_ATTACHMENT;
+            glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &attachment);
+        }
+#endif
 
         static void bindTexture(int unit, GLuint texture)
         {
@@ -2314,12 +2667,18 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             glUniform4fv(uniform(false, "uA"), 1, a ? a : zero);
             glUniform4fv(uniform(false, "uB"), 1, b ? b : zero);
             glUniform4fv(uniform(false, "uQuad"), 1, quadParams ? quadParams : zero);
+#if PS2X_GL_MESH_VAO
+            bindGlobalVao();
+#endif
             glBindBuffer(GL_ARRAY_BUFFER, corners ? blurBuffer : quadBuffer);
             glEnableVertexAttribArray(0);
             glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
             for (GLuint i = 1; i < 4; ++i)
                 glDisableVertexAttribArray(i);
             glDrawArrays(GL_TRIANGLES, 0, corners ? 6 : 3);
+#if defined(__ANDROID__)
+            ++calls.quads;
+#endif
         }
 
 #if defined(PS2X_NATIVE_GL_DESKTOP)
@@ -2455,7 +2814,15 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             quad(to, 0, QuadBlend::None);
         }
 
-        void snapshotColor() { copy(color, snapshot); }
+        bool snapshotColor()
+        {
+#if defined(__ANDROID__)
+            if (!ensureAndroidTarget(snapshot, width, height))
+                return false;
+#endif
+            copy(color, snapshot);
+            return true;
+        }
 
         void blur(int rounds, float spreadGrow = 0.0f)
         {
@@ -2540,10 +2907,89 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         // A mesh's triangles: the list as it is, or the indexed one's
         // indices (the frame's index buffer, bound with the frame's
         // vertices: the indices count from the start of the arena).
+#if PS2X_GL_MESH_VAO
+        void bindVao(GLuint v)
+        {
+            if (v == boundVao)
+                return;
+            glBindVertexArray(v);
+            boundVao = v;
+#if defined(__ANDROID__)
+            ++calls.vaos;
+#endif
+        }
+        // Quads, uploads and other passes use the shared vertex array.
+        void bindGlobalVao() { bindVao(vao); }
+        static void setMeshAttributes(bool skinned)
+        {
+            const GLsizei stride = skinned ? sizeof(native_renderer::SkinVertex) : sizeof(native_renderer::Vertex);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void *>(offsetof(native_renderer::Vertex, x)));
+            glEnableVertexAttribArray(1);
+            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void *>(offsetof(native_renderer::Vertex, nx)));
+            glEnableVertexAttribArray(2);
+            glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_FALSE, stride, reinterpret_cast<const void *>(offsetof(native_renderer::Vertex, r)));
+            glEnableVertexAttribArray(3);
+            glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void *>(offsetof(native_renderer::Vertex, u)));
+            for (GLuint i = 4; i < 6; ++i)
+            {
+                if (!skinned)
+                {
+                    glDisableVertexAttribArray(i);
+                    continue;
+                }
+                glEnableVertexAttribArray(i);
+                glVertexAttribPointer(i, 3, GL_FLOAT, GL_FALSE, stride,
+                                      reinterpret_cast<const void *>(i == 4 ? offsetof(native_renderer::SkinVertex, bone) : offsetof(native_renderer::SkinVertex, weight)));
+            }
+        }
+        // The mesh's vertex array: its own for a kept mesh, the frame
+        // arena's for a dynamic one. Made the first time it is drawn.
+        void bindMeshVertices(const Mesh &mesh)
+        {
+#if PS2X_GL_MESH_POOL
+            if (mesh.page)
+            {
+                MeshPage &p = meshPages[mesh.page - 1u];
+                if (!p.vao)
+                {
+                    glGenVertexArrays(1, &p.vao);
+                    bindVao(p.vao);
+                    glBindBuffer(GL_ARRAY_BUFFER, p.buffer);
+                    setMeshAttributes(false);
+                }
+                bindVao(p.vao);
+                return;
+            }
+#endif
+            GLuint &v = mesh.dynamic ? arenaVaos[arenaIndex][mesh.skinned ? 1 : 0] : mesh.vao;
+            if (v)
+            {
+                bindVao(v);
+                return;
+            }
+            if (mesh.dynamic && !arenaBuffers[arenaIndex])
+                glGenBuffers(1, &arenaBuffers[arenaIndex]); // the array keeps this buffer's name
+            glGenVertexArrays(1, &v);
+            bindVao(v);
+            glBindBuffer(GL_ARRAY_BUFFER, mesh.dynamic ? arenaBuffers[arenaIndex] : mesh.buffer);
+            setMeshAttributes(mesh.skinned);
+            if (!mesh.dynamic && mesh.indexed)
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh.indexBuffer);
+        }
+#endif
+
         void bindMeshIndices(const Mesh &mesh)
         {
+#if PS2X_GL_MESH_VAO
+            bindMeshVertices(mesh);
+            // A kept mesh's vertex array holds its index buffer.
+            if (mesh.indexed && mesh.dynamic)
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indexBuffers[arenaIndex]);
+#else
             if (mesh.indexed)
                 glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh.dynamic ? indexBuffers[arenaIndex] : mesh.indexBuffer);
+#endif
         }
 
         void drawMesh(const Mesh &mesh, GLint firstVertex)
@@ -2556,6 +3002,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         // uniforms/masks do not change that binding.
         void drawMeshRange(const Mesh &mesh, GLint firstVertex, uint32_t from, uint32_t count)
         {
+#if PS2X_GL_MESH_VAO
+            bindMeshVertices(mesh); // a quad between may have bound the shared array
+#endif
+#if defined(__ANDROID__)
+            ++calls.meshDraws;
+#endif
             if (!mesh.indexed)
             {
                 glDrawArrays(GL_TRIANGLES, firstVertex + static_cast<GLint>(from), static_cast<GLsizei>(count));
@@ -2615,6 +3067,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     glDeleteBuffers(1, &m.buffer);
                 if (m.indexBuffer)
                     glDeleteBuffers(1, &m.indexBuffer);
+#if PS2X_GL_MESH_VAO
+                releaseVao(m);
+#endif
                 forget(m);
                 it = meshes.erase(it);
             }
@@ -2627,12 +3082,37 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
     {
         Mesh &mesh = meshes[id];
         forget(mesh);
+#if PS2X_GL_MESH_VAO
+        bindGlobalVao();
+        releaseVao(mesh); // the layout may change (plain or skinned)
+#endif
         mesh.used = arenaFrame;
         mesh.dynamic = mesh.indexed = mesh.skinned = false;
-        if (!mesh.buffer)
-            glGenBuffers(1, &mesh.buffer);
-        glBindBuffer(GL_ARRAY_BUFFER, mesh.buffer);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(count * sizeof(native_renderer::Vertex)), vertices, GL_STATIC_DRAW);
+#if PS2X_GL_MESH_POOL
+        releasePooled(mesh);
+        uint32_t page = 0, first = 0;
+        if (poolAllocate(count, page, first))
+        {
+            if (mesh.buffer)
+                deadBuffers.push_back(mesh.buffer); // its own buffer from before
+            if (mesh.indexBuffer)
+                deadBuffers.push_back(mesh.indexBuffer);
+            mesh.indexBuffer = 0;
+            mesh.page = page + 1u;
+            mesh.first = first;
+            mesh.buffer = meshPages[page].buffer;
+            glBindBuffer(GL_ARRAY_BUFFER, mesh.buffer);
+            glBufferSubData(GL_ARRAY_BUFFER, static_cast<GLintptr>(first) * sizeof(native_renderer::Vertex),
+                            static_cast<GLsizeiptr>(count) * sizeof(native_renderer::Vertex), vertices);
+        }
+        else
+#endif
+        {
+            if (!mesh.buffer)
+                glGenBuffers(1, &mesh.buffer);
+            glBindBuffer(GL_ARRAY_BUFFER, mesh.buffer);
+            glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(count * sizeof(native_renderer::Vertex)), vertices, GL_STATIC_DRAW);
+        }
         mesh.count = count;
         meshAlphaBounds(mesh, count, [&](uint32_t i) {
             return std::array<uint8_t, 2>{vertices[i].a, vertices[i].a};
@@ -2665,7 +3145,14 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
     {
         Mesh &mesh = meshes[id];
         forget(mesh);
+#if PS2X_GL_MESH_VAO
+        bindGlobalVao();
+        releaseVao(mesh); // the layout may change (plain or skinned)
+#endif
         mesh.used = arenaFrame;
+#if PS2X_GL_MESH_POOL
+        releasePooled(mesh); // its own buffers below
+#endif
         mesh.dynamic = false;
         mesh.skinned = true;
         mesh.indexed = true;
@@ -2716,18 +3203,25 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         forget(t);
         ++texStats.uploads;
         t.used = arenaFrame;
+#if defined(__ANDROID__)
+        t.bytes = 0;
+#else
         t.bytes = static_cast<uint64_t>(width) * height * 4u * (levels > 1u ? 4u : 3u) / 3u;
+#endif
         if (!t.name)
             glGenTextures(1, &t.name);
-        t.alphaMin = 255;
-        t.alphaMax = 0;
+        // Locals: through the texture's fields the compiler has to store both
+        // after every pixel, and cannot take sixteen at a time.
+        uint8_t alphaMin = 255, alphaMax = 0;
         glBindTexture(GL_TEXTURE_2D, t.name);
         for (uint32_t level = 0, w = width, h = height; level < levels; ++level)
         {
-            for (size_t i = 3u, n = static_cast<size_t>(w) * h * 4u; i < n; i += 4u)
+            const size_t levelBytes = static_cast<size_t>(w) * h * 4u;
+            for (size_t i = 0u; i < levelBytes; i += 4u)
             {
-                t.alphaMin = std::min(t.alphaMin, rgba[i]);
-                t.alphaMax = std::max(t.alphaMax, rgba[i]);
+                const uint8_t alpha = rgba[i + 3u];
+                alphaMin = alpha < alphaMin ? alpha : alphaMin;
+                alphaMax = alpha > alphaMax ? alpha : alphaMax;
             }
             glTexImage2D(GL_TEXTURE_2D, static_cast<GLint>(level), GL_RGBA, static_cast<GLsizei>(w), static_cast<GLsizei>(h), 0, GL_RGBA,
                          GL_UNSIGNED_BYTE, rgba);
@@ -2736,10 +3230,15 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 ++texStats.errors;
                 texStats.lastError = e;
             }
-            rgba += static_cast<size_t>(w) * h * 4u;
+            rgba += levelBytes;
+#if defined(__ANDROID__)
+            t.bytes += levelBytes;
+#endif
             w = std::max(1u, w / 2u);
             h = std::max(1u, h / 2u);
         }
+        t.alphaMin = alphaMin;
+        t.alphaMax = alphaMax;
         textureBytes += t.bytes;
 #if !defined(PS2X_NATIVE_VITA)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(levels - 1u));
@@ -2786,8 +3285,19 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
     // asked for it: what eviction let go, the uploads, the per-frame meshes.
     void Renderer::applyUploads()
     {
+#if PS2X_GL_MESH_VAO
+        bindGlobalVao(); // index buffer binds below must not land in a mesh's array
+        if (!deadVaos.empty())
+        {
+            glDeleteVertexArrays(static_cast<GLsizei>(deadVaos.size()), deadVaos.data());
+            deadVaos.clear();
+        }
+#endif
         if (!deadBuffers.empty())
             glDeleteBuffers(static_cast<GLsizei>(deadBuffers.size()), deadBuffers.data());
+#if PS2X_GL_MESH_POOL
+        freeDeadRanges();
+#endif
         if (!deadTextures.empty())
             glDeleteTextures(static_cast<GLsizei>(deadTextures.size()), deadTextures.data());
         deadBuffers.clear();
@@ -2796,6 +3306,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         for (const FrameMesh &f : frameMeshes)
         {
             Mesh &mesh = meshes[f.id];
+#if PS2X_GL_MESH_VAO
+            releaseVao(mesh);
+#endif
+#if PS2X_GL_MESH_POOL
+            releasePooled(mesh); // its vertices are in the arena now
+#endif
             mesh.dynamic = true;
             mesh.frame = arenaFrame;
             mesh.first = f.first;
@@ -2829,7 +3345,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 
     void Renderer::render(uint32_t w, uint32_t h, bool timed)
     {
-        ensureTargets(w, h);
+        if (!ensureTargets(w, h))
+            return;
         uint32_t alphaSplitTriangles = 0, alphaRangeDraws = 0, alphaDepthDraws = 0, alphaCulledTriangles = 0;
         boundFbo = boundProgram = ~0u;
 #if defined(PS2X_NATIVE_GL_DESKTOP)
@@ -2848,6 +3365,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             std::any_of(draws.begin(), draws.end(), [](const Draw &d) { return d.state.screenCopy && d.state.order == 19u; });
         waterCopyTraceDraws = 0;
         if (waterCopyTraceActive) ++waterCopyTraceFrames;
+#endif
+#if PS2X_GL_MESH_VAO
+        bindGlobalVao();
 #endif
         if (!arena.empty())
         {
@@ -2871,7 +3391,17 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         for (size_t i = 0; i < draws.size(); ++i)
             drawOrder.push_back((static_cast<uint64_t>(draws[i].state.order) << 32) | i);
         std::sort(drawOrder.begin(), drawOrder.end());
+#if defined(__ANDROID__)
+        // Only the separate glow layer requires full-size RGBA scratch
+        // during geometry.
+        const auto ensureLayerScratch = [&] { return ensureAndroidTarget(background, w, h, false, color.depth); };
+        Target &glowTarget = background;
+        const bool fogOn = fog.enabled && fog.width > 0.0f && ensureAndroidTarget(backgroundSmall, 256u, 256u);
+#else
+        Target &glowTarget = glowLayer;
+        Target &shadowTarget = shadowMask;
         const bool fogOn = fog.enabled && fog.width > 0.0f;
+#endif
 #if defined(PS2X_NATIVE_VITA)
         constexpr float kMaxFilter = 2.0f;
 #else
@@ -2904,10 +3434,19 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         const uint32_t effectSize = 256u << detail;
         if (haveMirror && !resizeEffectTarget(reflection, effectSize, true))
             haveMirror = resizeEffectTarget(reflection, 256u, true);
+#if defined(__ANDROID__)
+        if (detail > 0 && haveRefraction && waterFrom == 0)
+            enhancedWater = ensureAndroidTarget(waterRefraction, effectSize, effectSize) &&
+                            ensureAndroidTarget(waterRefractionHalf, effectSize / 2u, effectSize / 2u);
+        // Keep a successful half of the chain if the other attachment failed.
+        // The reduced path is used until both targets are complete.
+        if (detail == 0 || waterFrom != 0)
+#else
         if (detail > 0 && haveRefraction && waterFrom == 0)
             enhancedWater = resizeEffectTarget(waterRefraction, effectSize, false) &&
                             resizeEffectTarget(waterRefractionHalf, effectSize / 2u, false);
         if ((!enhancedWater && haveRefraction) || detail == 0 || waterFrom != 0)
+#endif
         {
             destroyTarget(waterRefraction);
             destroyTarget(waterRefractionHalf);
@@ -2934,7 +3473,34 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     softOrder = std::max(softOrder, d.state.order + 1u);
                     softAmount = d.state.shadow;
                 }
+        static const char *legacyBlur = std::getenv("SOTC_SHADOW_BLUR");
+#if defined(__ANDROID__)
+        const auto ensureGlowScratch = [&](size_t count) {
+            constexpr uint32_t sizes[] = {256u, 128u, 64u, 64u};
+            for (size_t i = 0; i < count; ++i)
+                if (!ensureAndroidTarget(glowSmall[i], sizes[i], sizes[i]))
+                    return false;
+            return true;
+        };
+        const auto ensureLegacyBloom = [&](size_t count) {
+            for (size_t i = 0; i < count; ++i)
+                if (!ensureAndroidTarget(bloomTex[i], std::max(w / 4u, 1u), std::max(h / 4u, 1u)))
+                    return false;
+            return true;
+        };
+        const bool glowOn = glow.enabled && ensureLayerScratch() &&
+            ensureGlowScratch(1u + static_cast<size_t>(std::clamp(glow.rounds, 0, 3)));
+        // The shadow pass writes a binary mask. Reuse RGBA if glow has
+        // already needed it, or store only the mask's red channel.
+        const bool softShadows = softOrder != 0 && (legacyBlur ? ensureLegacyBloom(2) : ensureGlowScratch(2)) &&
+            (background.fbo || ensureAndroidTarget(shadowMask, w, h, false, color.depth, GL_RED) || ensureLayerScratch());
+        if (background.fbo && shadowMask.texture)
+            destroyTarget(shadowMask);
+        const Target &shadowTarget = background.fbo ? background : shadowMask;
+#else
         const bool softShadows = softOrder != 0;
+        [[maybe_unused]] const bool glowOn = glow.enabled;
+#endif
         static const bool bgFog = std::getenv("SOTC_NATIVE_BGFOG") != nullptr;
 #if defined(PS2X_NATIVE_VITA) || defined(__ANDROID__)
         const bool backdropPass = fogOn;
@@ -2949,12 +3515,22 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
         const bool reuseBackdrop = showBackdrop;
 #endif
+#if defined(__ANDROID__)
+        // Use the existing scratch when available so the backdrop reduction
+        // reads a separate texture from the one the main pass clears.
+        Target &backdropTarget = background.fbo ? background : color;
+#else
         Target &backdropTarget = reuseBackdrop ? color : background;
+#endif
 
         auto pass = [&](Target &target, bool backgroundOnly, uint32_t fromOrder = 0, uint32_t toOrder = ~0u, bool load = false, bool mirror = false,
                         bool apart = false)
         {
             bindTarget(target);
+#if defined(__ANDROID__)
+            if (&target == &background || (&target == &color && !load))
+                bindTexture(0, 0); // the last pass may have sampled the output texture
+#endif
             if (apart) // a layer of its own over the picture's depth: colour cleared to nothing
             {
                 glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
@@ -3046,6 +3622,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             // this pass's layers while preserving the original order within each layer.
             auto first = std::lower_bound(drawOrder.begin(), drawOrder.end(), uint64_t{fromOrder} << 32);
             const auto last = std::lower_bound(first, drawOrder.end(), uint64_t{toOrder} << 32);
+#if defined(__ANDROID__)
+            const Draw *previousDraw = nullptr;
+#endif
             for (; first != last; ++first)
             {
                 const uint64_t key = *first;
@@ -3066,6 +3645,15 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 if (mesh == meshes.end() || mesh->second.count == 0)
                     continue;
                 mesh->second.used = arenaFrame;
+#if defined(__ANDROID__)
+                ++calls.records;
+                if (previousDraw)
+                {
+                    calls.joinable += sameDrawSetup(*previousDraw, d);
+                    calls.sameMatrix += std::memcmp(previousDraw->clip, d.clip, sizeof(d.clip)) == 0;
+                }
+                previousDraw = &d;
+#endif
                 bindTarget(target);
                 const bool skinned = mesh->second.skinned;
                 if (skinned && (!skinProgram || !d.state.skinPalette))
@@ -3100,8 +3688,18 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 // to glDrawArrays (vitaGL keeps a pointer offset in GXM's 16-bit
                 // attribute offset: past 64 KB it read garbage).
                 const size_t base = 0u;
+#if PS2X_GL_MESH_POOL
+                const GLint firstVertex = mesh->second.dynamic || mesh->second.page ? static_cast<GLint>(mesh->second.first) : 0;
+#else
                 const GLint firstVertex = mesh->second.dynamic ? static_cast<GLint>(mesh->second.first) : 0;
+#endif
                 const GLuint vertexBuffer = mesh->second.dynamic ? arenaBuffers[arenaIndex] : mesh->second.buffer;
+#if PS2X_GL_MESH_VAO
+                (void)base;
+                (void)stride;
+                bindMeshVertices(mesh->second);
+                cache.buffer = vertexBuffer;
+#else
                 if (vertexBuffer != cache.buffer) // the frame's dynamic meshes share one buffer: set once
                 {
                     cache.buffer = vertexBuffer;
@@ -3126,6 +3724,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                                               reinterpret_cast<const void *>(i == 4 ? offsetof(native_renderer::SkinVertex, bone) : offsetof(native_renderer::SkinVertex, weight)));
                     }
                 }
+#endif
                 if (stencilOnly)
                     glUniform4fv(shadowClipLocation, 4, d.clip);
                 else
@@ -3254,24 +3853,18 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     const int source = textured == 4 ? hazeFrom : waterFrom;
                     const auto hazeSource = hazeSourceTextures.find(d.state.order);
                     const GLuint redrawn = textured == 4 ? (hazeSource == hazeSourceTextures.end() ? 0u : hazeSource->second) : waterSource;
-                    bindTexture(3, redrawn && source != 2 ? redrawn : (source == 2 ? previous.texture : (source == 1 ? snapshot.texture : refraction.texture)));
+                    const GLuint sampled = redrawn && source != 2 ? redrawn :
+                        (source == 2 ? previous.texture : (source == 1 ? snapshot.texture : refraction.texture));
+#if defined(__ANDROID__)
+                    if (!sampled)
+                        continue;
+#endif
+                    bindTexture(3, sampled);
                 }
                 float maxLod = std::max(d.state.maxLod, 0.0f);
                 if (textured == 1)
                 {
                     tex->second.used = arenaFrame;
-                    if (cache.texture != tex->second.name)
-                    {
-                        bindTexture(0, tex->second.name);
-                        cache.texture = tex->second.name;
-                    }
-                    if (tex->second.clamp != (d.state.clamp & 3u)) // a texture's wrap is its own state: set when it changes
-                    {
-                        tex->second.clamp = d.state.clamp & 3u;
-                        bindTexture(0, tex->second.name); // unit 0 active (a refraction draw may have left unit 3)
-                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (d.state.clamp & 1u) ? GL_CLAMP_TO_EDGE : GL_REPEAT);
-                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (d.state.clamp & 2u) ? GL_CLAMP_TO_EDGE : GL_REPEAT);
-                    }
                     uint32_t filter = d.state.screen ? 2u : frameFilter;
 #if !defined(PS2X_NATIVE_VITA)
                     if (filter >= 3u)
@@ -3287,10 +3880,28 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                             filter = 2u;
                     }
 #endif
-                    if (tex->second.filter != filter)
+                    const uint32_t clamp = d.state.clamp & 3u;
+                    const bool setWrap = tex->second.clamp != clamp;
+                    const bool setFilter = tex->second.filter != filter;
+                    if (cache.texture != tex->second.name || setWrap || setFilter)
+                    {
+                        // A refraction draw may leave unit 3 active. One bind
+                        // also selects unit 0 for both parameter updates.
+                        bindTexture(0, tex->second.name);
+                        cache.texture = tex->second.name;
+#if defined(__ANDROID__)
+                        ++calls.textures;
+#endif
+                    }
+                    if (setWrap)
+                    {
+                        tex->second.clamp = clamp;
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (clamp & 1u) ? GL_CLAMP_TO_EDGE : GL_REPEAT);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (clamp & 2u) ? GL_CLAMP_TO_EDGE : GL_REPEAT);
+                    }
+                    if (setFilter)
                     {
                         tex->second.filter = filter;
-                        bindTexture(0, tex->second.name);
                         const bool mipped = tex->second.levels > 1u;
                         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
                                         filter == 0 ? (mipped ? GL_NEAREST_MIPMAP_NEAREST : GL_NEAREST)
@@ -3409,7 +4020,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         };
                         const uint32_t triangles = m.count / 3u;
                         const int meshKind = classify({m.alphaMin, m.alphaMax});
-#if !defined(__ANDROID__)
+                        // Android too: these single and paired draws replace
+                        // per-triangle ranges, and the driver's per-draw cost
+                        // dominated its render thread.
                         if (meshKind < 0 && alphaBatching())
                         {
                             // Every fragment takes FB_ONLY. Keep the depth test and colour
@@ -3425,12 +4038,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                             }
                             continue;
                         }
-#endif
                         setDepthMask(1);
                         uniform4(uAlphaTest, alphaTest, 1);
-#if !defined(__ANDROID__)
                         const bool depthWritersOverwrite = d.state.blend == native_renderer::Blend::Opaque ||
-                            (d.state.blend == native_renderer::Blend::Normal && d.state.alphaReference >= 128u);
+                            (d.state.blend == native_renderer::Blend::Normal && (d.state.alphaReference >= 128u || alphaFastOrder()));
                         if (!meshKind && triangles > 1u && depthWritersOverwrite && alphaBatching())
                         {
                             // A closer depth write can only remove earlier colour
@@ -3453,7 +4064,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                             // Refractive/screen-copy draws never take this path.
                             continue;
                         }
-#endif
                         if (triangles)
                             bindMeshIndices(m);
                         const bool batch = !meshKind && alphaBatching() && target.width && target.height &&
@@ -3633,15 +4243,26 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             }
             if (!writeAlpha)
                 glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+#if PS2X_GL_MESH_VAO
+            bindGlobalVao(); // the attributes below belong to the shared array, not a mesh's
+#endif
             for (GLuint i = 1; i < 6; ++i)
                 glDisableVertexAttribArray(i);
         };
 
         if (haveMirror)
+        {
             pass(reflection, false, 0, ~0u, false, true);
+#if defined(__ANDROID__)
+            discardDepthStencil(reflection);
+#endif
+        }
         if (backdropPass)
         {
             pass(backdropTarget, true);
+#if defined(__ANDROID__)
+            discardDepthStencil(backdropTarget);
+#endif
             if (fogOn)
             {
                 // bgEnd keeps a 256 x 256 copy. A single bilinear sample can
@@ -3665,7 +4286,19 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         const bool vitaBloom = bloom.enabled && bloom.color[3] > 0.0f;
         const bool dofOn = false;
 #else
+        static const bool oldBloom = std::getenv("SOTC_BLOOM_OLD") != nullptr;
+#if defined(__ANDROID__)
+        const auto ensureGsBloom = [&] {
+            constexpr uint32_t sizes[] = {256u, 128u, 64u, 64u, 64u, 128u, 256u};
+            for (size_t i = 0; i < std::size(sizes); ++i)
+                if (!ensureAndroidTarget(gsBloom[i], sizes[i], sizes[i]))
+                    return false;
+            return true;
+        };
+        const bool bloomOn = bloom.enabled && (oldBloom ? ensureLegacyBloom(3) : ensureGsBloom());
+#else
         const bool bloomOn = bloom.enabled;
+#endif
         const bool dofOn = dof.enabled && dof.slices > 0;
 #endif
         auto doBloom = [&]
@@ -3674,7 +4307,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             const float maskColour[4] = {bloom.maskColor[0], bloom.maskColor[1], bloom.maskColor[2], 1};
             bindTexture(2, color.depth);
 #if !defined(PS2X_NATIVE_VITA)
-            static const bool oldBloom = std::getenv("SOTC_BLOOM_OLD") != nullptr;
             if (!oldBloom)
             {
                 // The GS chain, as the Metal renderer does it (see there).
@@ -3688,7 +4320,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 if (temporal)
                 {
                     const float alpha[4] = {gsBloomHistory ? bloom.temporal : 0.0f, 0, 0, 0};
-                    bindTexture(1, gsBloom[4].texture);
+                    bindTexture(1, gsBloomHistory ? gsBloom[4].texture : gsBloom[2].texture);
                     quad(gsBloom[3], 17, QuadBlend::None, alpha);
                     const auto r64 = native_renderer::detail::gsBloomBlurParameters(64.0f, bloom.temporal);
                     bindTexture(0, gsBloom[3].texture);
@@ -3714,7 +4346,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             // Last frame's bloom over this one's with alpha `temporal` (98% history).
             const float amount[4] = {bloomHistory ? 1.0f - bloom.temporal : 1.0f, 0, 0, 0};
             bindTexture(0, bloomTex[0].texture);
-            bindTexture(1, bloomTex[2].texture);
+            bindTexture(1, bloomHistory ? bloomTex[2].texture : bloomTex[0].texture);
             quad(bloomTex[1], 2, QuadBlend::None, amount);
             std::swap(bloomTex[1], bloomTex[2]);
             bloomHistory = true;
@@ -3726,8 +4358,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         {
             if (b.steps <= 0)
                 return;
-            if (!redrawn)
-                snapshotColor();
+            if (!redrawn && !snapshotColor())
+                return;
             bindTexture(0, redrawn ? redrawn->texture : snapshot.texture);
             for (int i = 0; i < b.steps; ++i)
             {
@@ -3743,14 +4375,14 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         // over the picture sharp (amountA) and blurred (amountB), in the tint.
         auto doGlow = [&]
         {
-            pass(glowLayer, false, glow.order, glow.order + 1u, true, false, true);
+            pass(glowTarget, false, glow.order, glow.order + 1u, true, false, true);
             auto reduce = [&](const Target &from, const Target &to, float shift)
             {
                 const float offset[4] = {shift / static_cast<float>(from.width), shift / static_cast<float>(from.height), 0, 0};
                 bindTexture(0, from.texture);
                 quad(to, 13, QuadBlend::None, offset);
             };
-            reduce(glowLayer, glowSmall[0], 0.0f);
+            reduce(glowTarget, glowSmall[0], 0.0f);
             if (glow.rounds > 0)
             {
                 reduce(glowSmall[0], glowSmall[1], 0.0f);
@@ -3767,7 +4399,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 }
                 reduce(glowSmall[1], glowSmall[0], 0.0f);
             }
-            const std::pair<const Target *, float> layers[2] = {{&glowLayer, glow.amountA}, {&glowSmall[0], glow.amountB}};
+            const std::pair<const Target *, float> layers[2] = {{&glowTarget, glow.amountA}, {&glowSmall[0], glow.amountB}};
             for (const auto &[source, amount] : layers)
             {
                 if (!(amount > 0.0f))
@@ -3780,7 +4412,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         auto doShadow = [&]
         {
             // Extract the nonzero count against the main picture's stencil.
-            bindTarget(shadowMask);
+            bindTarget(shadowTarget);
+#if defined(__ANDROID__)
+            bindTexture(0, 0);
+#endif
             glClearColor(0, 0, 0, 0);
             glClear(GL_COLOR_BUFFER_BIT);
             glEnable(GL_STENCIL_TEST);
@@ -3794,7 +4429,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             return;
 #endif
             {
-                bindTarget(shadowMask);
+                bindTarget(shadowTarget);
                 useQuad(6);
                 glDisable(GL_DEPTH_TEST);
                 glDisable(GL_BLEND);
@@ -3805,36 +4440,37 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
                 const float zero[4] = {0, 0, 0, 0};
                 glUniform4fv(uniform(false, "uQuad"), 1, zero);
+#if PS2X_GL_MESH_VAO
+                bindGlobalVao();
+#endif
                 glBindBuffer(GL_ARRAY_BUFFER, quadBuffer);
                 glEnableVertexAttribArray(0);
                 glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
             }
             glDisable(GL_STENCIL_TEST);
-            static const char *legacyBlur = std::getenv("SOTC_SHADOW_BLUR");
             const Target *filtered = &glowSmall[0];
             if (legacyBlur)
             {
-                bindTexture(0, shadowMask.texture);
+                bindTexture(0, shadowTarget.texture);
                 quad(bloomTex[0], 7, QuadBlend::None);
                 blur(std::atoi(legacyBlur));
                 filtered = &bloomTex[0];
             }
             else
             {
-                // The layer 8 glow has not used these targets yet. Keep the
-                // GS's 256 -> 128 -> 256 footprint at every render scale.
-                if (shadowMask.width >= 2u * filtered->width && shadowMask.height >= 2u * filtered->height)
+                // Keep the GS's 256 -> 128 -> 256 footprint at every render scale.
+                if (shadowTarget.width >= 2u * filtered->width && shadowTarget.height >= 2u * filtered->height)
                 {
                     // Two bilinear samples can skip coverage once either axis spans more than four source pixels.
-                    const bool wideFootprint = shadowMask.width > 4u * filtered->width ||
-                                               shadowMask.height > 4u * filtered->height;
+                    const bool wideFootprint = shadowTarget.width > 4u * filtered->width ||
+                                               shadowTarget.height > 4u * filtered->height;
                     const float offsets[4] = {1.0f / filtered->width, 1.0f / filtered->height, wideFootprint ? 4.0f : 2.0f, 0.0f};
-                    bindTexture(0, shadowMask.texture);
+                    bindTexture(0, shadowTarget.texture);
                     quad(glowSmall[0], 19, QuadBlend::None, offsets);
                 }
                 else
-                    copy(shadowMask, glowSmall[0]);
+                    copy(shadowTarget, glowSmall[0]);
                 copy(glowSmall[0], glowSmall[1]);
                 copy(glowSmall[1], glowSmall[0]);
             }
@@ -3875,23 +4511,35 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #if defined(__linux__) && !defined(__ANDROID__)
             traceWaterCopy("screen-source", color, nullptr, order);
 #endif
-            if (usesFullSizeEffectSource)
-                snapshotColor();
+            const bool haveSnapshot = usesFullSizeEffectSource && snapshotColor();
 #if defined(__linux__) && !defined(__ANDROID__)
-            if (usesFullSizeEffectSource)
+            if (haveSnapshot)
                 traceWaterCopy("screen-snapshot", snapshot, &color, order);
 #endif
-            const Target &source = usesFullSizeEffectSource ? snapshot : colorPlain;
+            const Target &source = haveSnapshot ? snapshot : colorPlain;
             if (enhancedWater && order == 9u)
                 copyWaterRefraction(source);
+#if defined(__ANDROID__)
+            const bool legacyCopy = (haveRefraction && order == 9u && waterFrom == 0 && !enhancedWater) ||
+                (hazeFrom == 0 && std::binary_search(screenCopyOrders.begin(), screenCopyOrders.end(), order));
+#else
             const bool legacyCopy = enhancedWater
                 ? hazeFrom == 0 && std::binary_search(screenCopyOrders.begin(), screenCopyOrders.end(), order)
                 : hazeFrom == 0 || waterFrom == 0;
+#endif
             if (legacyCopy)
             {
+#if defined(__ANDROID__)
+                if (!ensureAndroidTarget(refraction, 256u, 256u))
+                    return;
+#endif
                 copy(source, refraction);
 #if defined(__linux__) && !defined(__ANDROID__)
                 traceWaterCopy("screen-256", refraction, &source, order);
+#endif
+#if defined(__ANDROID__)
+                if (!ensureAndroidTarget(refractionHalf, 128u, 128u))
+                    return;
 #endif
                 copy(refraction, refractionHalf);
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -3913,11 +4561,16 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         };
         auto doDof = [&]
         {
+#if defined(__ANDROID__)
+            if (!ensureAndroidTarget(refraction, 256u, 256u) ||
+                (dof.rounds > 0 && !ensureAndroidTarget(refractionHalf, 128u, 128u)) ||
+                (dof.rounds > 1 && !ensureAndroidTarget(glowSmall[2], 64u, 64u)))
+                return;
+#endif
             // These targets are separate from the main picture. Downsample the
             // live color directly unless a later draw reads the full-size snapshot.
-            if (usesFullSizeEffectSource)
-                snapshotColor();
-            const Target &source = usesFullSizeEffectSource ? snapshot : colorPlain;
+            const bool haveSnapshot = usesFullSizeEffectSource && snapshotColor();
+            const Target &source = haveSnapshot ? snapshot : colorPlain;
 #if !defined(PS2X_NATIVE_VITA) && !defined(__ANDROID__)
             // Keep the PS2-sized copy and cover its wider texel footprint
             // when the game is rendered at higher resolutions.
@@ -3978,6 +4631,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             glDisable(GL_CULL_FACE);
             glDisable(GL_STENCIL_TEST);
             glDepthMask(GL_FALSE);
+#if PS2X_GL_MESH_VAO
+            bindGlobalVao();
+#endif
             glBindBuffer(GL_ARRAY_BUFFER, quadBuffer);
             glEnableVertexAttribArray(0);
             glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
@@ -4018,7 +4674,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         for (uint32_t order : copyOrders)
             events.push_back({order, -4}); // water and haze at the same layer share one capture
 #if !defined(PS2X_NATIVE_VITA) // vitaGL framebuffers cannot share the picture's depth
-        if (glow.enabled)
+        if (glowOn)
             events.push_back({glow.order, -2});
 #endif
         if (bloomOn)
@@ -4086,16 +4742,30 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     if (k >= 3)
                         continue;
                     Target &pre = prefix[k];
+#if defined(__ANDROID__)
+                    // Every replay clears depth/stencil and only its colour
+                    // survives. The main scene clears the shared image again.
+                    if (!ensureAndroidTarget(pre, w, h, false, color.depth))
+                        continue;
+#else
                     if (!pre.texture)
                         makeTarget(pre, w, h, true);
+#endif
                     boundFbo = ~0u;
                     pass(pre, false, 0, ev.order, false);
+#if defined(__ANDROID__)
+                    discardDepthStencil(pre);
+#endif
                     ev.prefix = last = k++;
                     lastOrder = ev.order;
                 }
                 Target &pre = prefix[ev.prefix];
                 auto small = [&](Target &to) // the PS2's: 256 x 256, blurred once through 128 x 128
                 {
+#if defined(__ANDROID__)
+                    if (!ensureAndroidTarget(to, 256u, 256u) || !ensureAndroidTarget(refractionHalf, 128u, 128u))
+                        return false;
+#endif
 #if defined(__linux__) && !defined(__ANDROID__)
                     traceWaterCopy("prefix-source", pre, nullptr, ev.order);
 #endif
@@ -4111,6 +4781,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #if defined(__linux__) && !defined(__ANDROID__)
                     traceWaterCopy("prefix-restored-256", to, &refractionHalf, ev.order);
 #endif
+                    return true;
                 };
                 if (water)
                 {
@@ -4118,7 +4789,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         copyWaterRefraction(pre);
                     else if (waterFrom == 0)
                     {
-                        small(refraction);
+                        if (!small(refraction))
+                        {
+                            ev.prefix = -1; // the live capture can still use an unfiltered copy
+                            continue;
+                        }
                         waterSource = refraction.texture;
                     }
                     else
@@ -4129,8 +4804,14 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     if (hazeFrom == 0)
                     {
                         Target &to = hazeSmall[ev.prefix];
+#if !defined(__ANDROID__)
                         if (!to.texture) makeTarget(to, 256, 256, false);
-                        small(to);
+#endif
+                        if (!small(to))
+                        {
+                            ev.prefix = -1;
+                            continue;
+                        }
                     }
                     hazeSourceTextures[ev.order] = hazeFrom == 0 ? hazeSmall[ev.prefix].texture : pre.texture;
                 }
@@ -4173,9 +4854,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #if defined(__ANDROID__)
         // Geometry and depth-based effects are complete. The remaining passes
         // only sample colour; the next frame clears depth and stencil.
-        bindTarget(color);
-        constexpr GLenum discardedAttachment = GL_DEPTH_STENCIL_ATTACHMENT;
-        glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &discardedAttachment);
+        discardDepthStencil(color);
 #endif
         const bool bloomAdd = keepAlpha;
         keepAlpha = false;
@@ -4199,7 +4878,13 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             std::swap(bloomTex[1], bloomTex[2]);
             bloomHistory = true;
         }
+#if defined(__ANDROID__)
+        // Feedback draws can appear without warning on the next frame, and
+        // save states also need this image even when no draw sampled it.
+        if (ensureAndroidTarget(previous, w, h))
+#else
         if (previous.fbo)
+#endif
         {
             copy(colorPlain, previous);
             previousReady = true;
@@ -4209,6 +4894,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         if (alphaTrace && arenaFrame % 60u == 0u && alphaTraceRows++ < 120u)
             std::fprintf(stderr, "[alpha-depth] frame=%llu mixed_triangles=%u range_draws=%u extra_depth_draws=%u offscreen_mixed_triangles=%u\n",
                          static_cast<unsigned long long>(arenaFrame), alphaSplitTriangles, alphaRangeDraws, alphaDepthDraws, alphaCulledTriangles);
+#if defined(__ANDROID__)
+        calls.alphaRanges += alphaRangeDraws;
+        calls.alphaDepth += alphaDepthDraws;
+        calls.alphaSplit += alphaSplitTriangles;
+#endif
         if (const auto &hook = native_renderer::detail::presentHook())
         {
             // The host shows a copy of its own: the next frame starts drawing
@@ -4229,7 +4919,12 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             const uint64_t start = timed ? native_renderer::nowUs() : 0;
             const bool published = publishShared(w, h);
             if (timed)
+            {
                 stats.presentUs += native_renderer::nowUs() - start;
+#if defined(__ANDROID__)
+                stats.sharedPublishAttempted = true;
+#endif
+            }
             if (published)
                 return;
         }
@@ -4261,7 +4956,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         ++output.revision;
 #if defined(__ANDROID__)
         if (measureReadback)
+        {
+            ++readbacks;
             readbackUs += readback;
+        }
 #endif
     }
 
@@ -4293,6 +4991,16 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             m_heapLimit = static_cast<uint64_t>(_newlib_heap_size_user) - mb("SOTC_GL_HEAP_RESERVE_MB", 12.0);
             m_flushBytes = mb("SOTC_GL_UPLOAD_FLUSH_MB", 8.0);
             m_memLog = true;
+#elif defined(__ANDROID__)
+            const long pages = sysconf(_SC_PHYS_PAGES), pageBytes = sysconf(_SC_PAGESIZE);
+            const uint64_t physicalBytes = pages > 0 && pageBytes > 0 ? static_cast<uint64_t>(pages) * pageBytes : 0u;
+            const auto policy = native_renderer::detail::androidGlMemoryPolicy(
+                physicalBytes, std::getenv("SOTC_GL_CACHE_MB"), std::getenv("SOTC_GL_UPLOAD_FLUSH_MB"));
+            m_cacheBudget = policy.cacheBudget;
+            m_flushBytes = policy.uploadBatchBytes;
+            m_uploadLimit = policy.uploadLimit;
+            m_heapHigh = mb("SOTC_GL_HEAP_MB", 0.0);
+            m_memLog = std::getenv("SOTC_GL_MEM_LOG") || std::getenv("SOTC_GL_CACHE_LOG");
 #else
             m_cacheBudget = mb("SOTC_GL_CACHE_MB", 0.0);
             if (!m_cacheBudget)
@@ -4415,8 +5123,13 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             }
             catch (const std::bad_alloc &)
             {
-                m_recUploadBytes -= u->bytes.size() + indexCount * 4u;
+                const uint64_t uploadBytes = u->bytes.size() + indexCount * 4u;
+                m_recUploadBytes -= uploadBytes;
                 m_rec.uploads.pop_back();
+#if defined(__ANDROID__)
+                const std::lock_guard lock(m_mutex);
+                m_stagedUploadBytes -= uploadBytes;
+#endif
                 ++m_skipped;
                 return;
             }
@@ -4482,14 +5195,14 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             constexpr bool logSlowWorker = false;
 #endif
             const bool measureWorker = timed || logSlowWorker;
-#if defined(__ANDROID__)
-            const bool diagnostic = native_renderer::detail::androidFrameStatsEnabled();
-#else
-            constexpr bool diagnostic = false;
-#endif
-            const uint64_t start = (measureWorker || diagnostic) ? native_renderer::nowUs() : 0u;
+            const uint64_t start = (measureWorker || m_measureAndroidFrames) ? native_renderer::nowUs() : 0u;
             std::unique_lock<std::mutex> lock(m_mutex);
-            waitIdle(lock);
+            {
+#if defined(__ANDROID__)
+                ps2x::android::hint::IdleScope hintIdle;
+#endif
+                waitIdle(lock);
+            }
             const uint64_t waitEnd = measureWorker ? native_renderer::nowUs() : 0u;
             const uint64_t waitedPrevious = waitEnd ? waitEnd - start : 0u;
             const auto previous = r->stats;
@@ -4531,6 +5244,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             clearFrame();
             m_rec.uploads.clear();
             m_uploadPeak = std::max(m_uploadPeak, m_frameUploadBytes + m_recUploadBytes);
+#if defined(__ANDROID__)
+            m_submittedUploadBytes = m_recUploadBytes;
+#endif
             m_frameUploadBytes = m_recUploadBytes = 0;
             evictKept();
             trimRecording();
@@ -4568,11 +5284,14 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                              previous.presentUs / 1000.0, previous.readbackUs / 1000.0);
             }
 #if defined(__ANDROID__)
-            if (diagnostic)
+            if (m_measureAndroidFrames)
             {
                 ++m_androidFrameStats.submitted;
                 m_androidFrameStats.handoffUs += native_renderer::nowUs() - start;
             }
+            if (lock.owns_lock())
+                lock.unlock();
+            ps2x::android::hint::reportFrame(); // the game thread's frame
 #endif
         }
         bool resetStateFrame() override
@@ -4580,6 +5299,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             std::unique_lock<std::mutex> lock(m_mutex);
             waitIdle(lock);
             clearFrame(); m_rec.uploads.clear();
+#if defined(__ANDROID__)
+            m_stagedUploadBytes -= m_recUploadBytes;
+#endif
             m_recUploadBytes = m_frameUploadBytes = 0;
             m_knownMeshes = {}; m_knownTextures = {};
             m_keepMeshes.clear(); m_keepTextures.clear();
@@ -4657,16 +5379,18 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             const bool useBuffer = r->bufferPresentation && waitForFreshFrame &&
                                    (!r->bufferAt30 || native_renderer::tuning().frameCap30);
 #else
-            (void)waitForFreshFrame;
+            constexpr bool allowWait = true;
+            const auto acquireStarted = m_measureAndroidFrames ? native_renderer::nowUs() : 0u;
 #endif
             GLsync ready = nullptr;
             {
                 std::unique_lock lock(r->output.mutex);
                 frame = {};
+                // A short wait lets an imminent publication replace a repeat.
+                if (allowWait && waitForFreshFrame &&
 #if !defined(__ANDROID__)
-                // Both loops can run at 60 Hz with slightly different phases.
-                // Give an imminent frame time to arrive before repeating one.
-                if (allowWait && (!r->bufferPresentation || r->bufferAt30) && waitForFreshFrame &&
+                    (!r->bufferPresentation || r->bufferAt30) &&
+#endif
                     r->sharedLatest >= 0 && r->output.revision == revision)
                 {
                     const auto start = native_renderer::nowUs();
@@ -4677,7 +5401,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     frame.wait = arrived ? native_renderer::PresentationWait::FrameArrived
                                          : native_renderer::PresentationWait::TimedOut;
                 }
-#endif
                 if (r->sharedLatest < 0)
                     return r->output.readLocked(rgba, frame.width, frame.height, &revision);
                 auto *slot = &r->sharedSlots[r->sharedLatest];
@@ -4709,12 +5432,38 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 ready = std::exchange(slot->ready, nullptr);
                 revision = slot->revision;
             }
+#if defined(__ANDROID__)
+            const auto acquired = m_measureAndroidFrames ? native_renderer::nowUs() : 0u;
+            const bool hadReadyFence = ready != nullptr;
+#endif
             if (ready)
             {
                 glWaitSync(ready, 0, GL_TIMEOUT_IGNORED);
                 glDeleteSync(ready);
             }
+#if defined(__ANDROID__)
+            if (m_measureAndroidFrames)
+            {
+                const auto fenceSubmitUs = hadReadyFence ? native_renderer::nowUs() - acquired : 0u;
+                const std::lock_guard lock(m_mutex);
+                ++m_androidFrameStats.sharedAcquires;
+                m_androidFrameStats.sharedAcquireUs += acquired - acquireStarted;
+                if (hadReadyFence)
+                {
+                    ++m_androidFrameStats.readyFenceSubmissions;
+                    m_androidFrameStats.readyFenceSubmitUs += fenceSubmitUs;
+                }
+            }
+#endif
             return FrameRead::Updated;
+        }
+
+        bool waitPresentationFrame(uint64_t revision, uint32_t timeoutUs) override
+        {
+            std::unique_lock lock(r->output.mutex);
+            return r->sharedFramePublished.wait_for(lock, std::chrono::microseconds(timeoutUs), [&] {
+                return r->sharedLatest >= 0 && r->output.revision != revision;
+            });
         }
 
         void releasePresentationFrame(uint32_t texture) override
@@ -4755,6 +5504,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             std::scoped_lock lock(m_mutex, r->output.mutex);
             auto stats = m_androidFrameStats;
             stats.published = r->output.revision;
+            stats.readbacks = r->readbacks;
             stats.readbackUs = r->readbackUs;
             return stats;
         }
@@ -4831,6 +5581,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                     return nullptr;
                 }
             }
+            const uint64_t uploadBytes = static_cast<uint64_t>(bytes) + extra;
+#if defined(__ANDROID__)
+            reserveUploadBytes(uploadBytes);
+#endif
             bool added = false;
             try
             {
@@ -4846,22 +5600,52 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             {
                 if (added)
                     m_rec.uploads.pop_back();
+#if defined(__ANDROID__)
+                const std::lock_guard lock(m_mutex);
+                m_stagedUploadBytes -= uploadBytes;
+#endif
                 ++m_skipped;
                 return nullptr;
             }
-            m_recUploadBytes += bytes + extra;
+            m_recUploadBytes += uploadBytes;
             return &m_rec.uploads.back();
         }
+
+#if defined(__ANDROID__)
+        void reserveUploadBytes(uint64_t bytes)
+        {
+            using native_renderer::detail::androidGlCanStageUpload;
+            std::unique_lock lock(m_mutex);
+            if (!androidGlCanStageUpload(m_stagedUploadBytes, bytes, m_uploadLimit))
+            {
+                // Submit the recording before waiting for bytes the worker cannot
+                // free yet. Reserve the next payload before making its CPU copy.
+                if (m_recUploadBytes)
+                {
+                    lock.unlock();
+                    flushUploads();
+                    lock.lock();
+                }
+                if (!androidGlCanStageUpload(m_stagedUploadBytes, bytes, m_uploadLimit))
+                {
+                    ++m_uploadCapWaits;
+                    m_idle.wait(lock, [&] { return androidGlCanStageUpload(m_stagedUploadBytes, bytes, m_uploadLimit); });
+                }
+            }
+            m_stagedUploadBytes += bytes;
+            m_stagedUploadPeak = std::max(m_stagedUploadPeak, m_stagedUploadBytes);
+        }
+#endif
 
         // A scene load asks for hundreds of textures in one frame: each
         // copy waited in the queue until the hand-over (the frame being
         // recorded and the one drawn held up to ~2 x 30 MB). Past
         // m_flushBytes what is queued goes to the render thread at once, on
         // a list of its own (m_side) that it applies as soon as it is free
-        // (before the next frame's draws), and the copies go. The game thread
-        // goes on (it used to wait for the frame being drawn, then for the
-        // uploads); it waits only while 4 x m_flushBytes are still on that
-        // list. SOTC_GL_FLUSH_WAIT=1: the earlier way.
+        // (before the next frame's draws), and the copies go. Android bounds
+        // the payload across all lists and uses a single waiting side batch.
+        // Elsewhere, backpressure starts above 4 x m_flushBytes on m_side.
+        // SOTC_GL_FLUSH_WAIT=1 makes the submission synchronous.
         void flushIfLarge()
         {
             if (m_recUploadBytes >= m_flushBytes)
@@ -4878,6 +5662,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 // upload list empty.
                 r->uploads.swap(m_rec.uploads);
                 m_rec.uploads.clear();
+#if defined(__ANDROID__)
+                m_submittedUploadBytes = m_recUploadBytes;
+#endif
                 m_uploadsOnly = true;
                 m_queued = true;
                 m_work.notify_one();
@@ -4885,11 +5672,18 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             }
             else
             {
+#if defined(__ANDROID__)
+                // One side batch can wait while the worker handles the previous
+                // batch or frame. Swapping keeps all payloads on a single list.
+                m_idle.wait(lock, [&] { return m_side.empty(); });
+                m_rec.uploads.swap(m_side);
+#else
                 while (m_sideBytes > 4u * m_flushBytes)
                     waitForSignal(m_idle, lock);
                 for (Renderer::Upload &u : m_rec.uploads)
                     m_side.push_back(std::move(u));
                 m_rec.uploads.clear();
+#endif
                 m_sideBytes += m_recUploadBytes;
                 m_work.notify_one();
             }
@@ -4960,15 +5754,27 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             m_heap = heapUsed();
             std::fprintf(stderr,
                          "[gl:mem] t=%.0f heap %.1f MB | textures %u %.1f MB (in heap %.1f) | meshes %u %.1f MB (skinned %.1f) | drawn in 120 frames %.1f MB, budget %.0f MB | "
-                         "uploads peak %.1f MB a frame, flushes %u | arenas %.1f MB, draw lists %.1f MB | hooks' skinned packets %.1f MB | "
+                         "uploads peak %.1f MB a frame, flushes %u | "
+#if defined(__ANDROID__)
+                         "staged peak %.1f MB, batch %.1f MB, limit %.1f MB, cap waits %u | "
+#endif
+                         "arenas %.1f MB, draw lists %.1f MB | hooks' skinned packets %.1f MB | "
                          "evicted aged %u, budget %u (%.1f MB), pressure %u (%.1f MB) | skipped %u\n",
                          (native_renderer::nowUs() - m_startUs) / 1e6, m_heap / MB, static_cast<unsigned>(r->textures.size()), r->textureBytes / MB,
                          r->textureHeapBytes / MB, kept, r->meshBytes / MB, r->skinnedBytes / MB, recentBytes / MB, m_cacheBudget == ~0ull ? 0.0 : m_cacheBudget / MB,
-                         m_uploadPeak / MB, m_flushes, arenas / MB, lists / MB, skinnedPackets / MB, m_evictedAged, m_evictedBudget,
+                         m_uploadPeak / MB, m_flushes,
+#if defined(__ANDROID__)
+                         m_stagedUploadPeak / MB, m_flushBytes / MB, m_uploadLimit / MB, m_uploadCapWaits,
+#endif
+                         arenas / MB, lists / MB, skinnedPackets / MB, m_evictedAged, m_evictedBudget,
                          m_evictedBudgetBytes / MB, m_evictedPressure, m_evictedPressureBytes / MB, m_skipped);
             m_uploadPeak = 0;
             m_flushes = m_evictedAged = m_evictedBudget = m_evictedPressure = m_skipped = 0;
             m_evictedBudgetBytes = m_evictedPressureBytes = 0;
+#if defined(__ANDROID__)
+            m_stagedUploadPeak = m_stagedUploadBytes;
+            m_uploadCapWaits = 0;
+#endif
         }
 
         // Ids hash a model's or a texture's content: when the game loads another
@@ -4995,7 +5801,13 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 m_heap = heapUsed();
             const bool aging = frame % kEvery == 0 && frame >= kUnused;
             const bool pressure = m_heapHigh && m_heap > m_heapHigh && frame >= m_nextPressure;
-            const bool overBudget = r->textureBytes + r->meshBytes > m_cacheBudget && frame >= m_nextBudget;
+            uint64_t cached = r->textureBytes + r->meshBytes;
+#if defined(__ANDROID__)
+            // Plan for this frame's uploads before the worker allocates them.
+            // The draw and upload sets below keep their live resources safe.
+            cached += m_submittedUploadBytes;
+#endif
+            const bool overBudget = cached > m_cacheBudget && frame >= m_nextBudget;
             if (!aging && !pressure && !overBudget)
                 return;
             m_keepMeshes.clear();
@@ -5025,7 +5837,6 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             // budget pass stops at a byte target and needs oldest-first order.
             if (budgetBefore)
                 std::sort(m_candidates.begin(), m_candidates.end(), [](const Candidate &a, const Candidate &b) { return a.used < b.used; });
-            uint64_t cached = r->textureBytes + r->meshBytes;
             const uint64_t target = m_cacheBudget - m_cacheBudget / 8u;
             for (const Candidate &c : m_candidates)
             {
@@ -5057,10 +5868,16 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 else
                 {
                     auto it = r->meshes.find(c.id);
+#if PS2X_GL_MESH_POOL
+                    r->releasePooled(it->second);
+#endif
                     if (it->second.buffer)
                         r->deadBuffers.push_back(it->second.buffer);
                     if (it->second.indexBuffer)
                         r->deadBuffers.push_back(it->second.indexBuffer);
+#if PS2X_GL_MESH_VAO
+                    r->releaseVao(it->second);
+#endif
                     r->forget(it->second);
                     r->meshes.erase(it);
                     m_knownMeshes.erase(c.id);
@@ -5143,8 +5960,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 if (!m_side.empty())
                 {
                     m_sideApplying.swap(m_side);
-                    const uint64_t bytes = m_sideBytes;
-                    m_sideBytes = 0;
+                    [[maybe_unused]] const uint64_t bytes = std::exchange(m_sideBytes, 0u);
                     m_busy = true;
 #if defined(PS2X_NATIVE_GL_SHARED)
                     // The queue has room again while these uploads are applied.
@@ -5156,7 +5972,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                         r->applyUploadList(m_sideApplying);
                     }
                     lock.lock();
-                    (void)bytes;
+#if defined(__ANDROID__)
+                    m_stagedUploadBytes -= bytes;
+                    m_idle.notify_all();
+#endif
                     if (!m_queued)
                     {
                         m_busy = false;
@@ -5170,40 +5989,76 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 const bool timed = m_timed;
                 const bool uploadsOnly = m_uploadsOnly; // flushUploads (SOTC_GL_FLUSH_WAIT)
                 m_uploadsOnly = false;
+#if defined(__ANDROID__)
+                const uint64_t submittedUploadBytes = std::exchange(m_submittedUploadBytes, 0u);
+#endif
                 lock.unlock();
+                const bool measure = timed || m_measureAndroidFrames;
+                uint64_t elapsed = 0;
 #if defined(__ANDROID__)
-                const bool diagnostic = native_renderer::detail::androidFrameStatsEnabled();
-                uint64_t renderUs = 0;
-#else
-                constexpr bool diagnostic = false;
+                const int64_t hintStart = uploadsOnly ? 0 : ps2x::android::hint::nowNs();
 #endif
-                if (uploadsOnly)
                 {
                     Lock gl;
+                    const uint64_t start = !uploadsOnly && measure ? native_renderer::nowUs() : 0u;
+                    if (!uploadsOnly)
+                        ++r->arenaFrame;
                     r->applyUploads();
-                }
-                else
-                {
-                    Lock gl;
-                    const uint64_t start = (timed || diagnostic) ? native_renderer::nowUs() : 0u;
-                    ++r->arenaFrame;
-                    r->applyUploads();
-                    if (!r->hold) // held: the last picture stays on screen
-                        r->render(width, height, timed);
-                    r->evictUnused();
-                    if (timed)
-                        r->stats.renderUs += native_renderer::nowUs() - start - r->stats.presentUs - r->stats.readbackUs;
 #if defined(__ANDROID__)
-                    if (diagnostic)
-                        renderUs = native_renderer::nowUs() - start - r->stats.presentUs;
+                    if (submittedUploadBytes)
+                    {
+                        const std::lock_guard uploadLock(m_mutex);
+                        m_stagedUploadBytes -= submittedUploadBytes;
+                        m_idle.notify_all();
+                    }
 #endif
+                    if (!uploadsOnly)
+                    {
+                        if (!r->hold) // held: the last picture stays on screen
+                            r->render(width, height, measure);
+                        r->evictUnused();
+                        if (measure)
+                            elapsed = native_renderer::nowUs() - start;
+                        if (timed)
+                            r->stats.renderUs += elapsed - r->stats.presentUs - r->stats.readbackUs;
+                    }
                 }
+#if defined(__ANDROID__)
+                if (hintStart)
+                {
+                    ps2x::android::hint::reportWork(ps2x::android::hint::nowNs() - hintStart);
+                    auto &calls = r->calls;
+                    ++calls.frames;
+                    const uint64_t now = native_renderer::nowUs();
+                    if (!r->nextCallLogUs)
+                        r->nextCallLogUs = now + 5000000u;
+                    else if (now >= r->nextCallLogUs)
+                    {
+                        const double frames = static_cast<double>(std::max<uint64_t>(calls.frames, 1u));
+                        std::fprintf(stderr, "[gl-calls] frames=%llu per_frame: mesh_draws=%.0f quads=%.0f targets=%.0f vao_binds=%.0f "
+                                     "records=%.0f alpha_ranges=%.0f alpha_depth=%.0f alpha_split_tris=%.0f fast_alpha=%d "
+                                     "joinable=%.0f same_matrix=%.0f texture_binds=%.0f\n",
+                                     static_cast<unsigned long long>(calls.frames), calls.meshDraws / frames, calls.quads / frames,
+                                     calls.targets / frames, calls.vaos / frames, calls.records / frames, calls.alphaRanges / frames,
+                                     calls.alphaDepth / frames, calls.alphaSplit / frames, alphaFastOrder() ? 1 : 0,
+                                     calls.joinable / frames, calls.sameMatrix / frames, calls.textures / frames);
+                        calls = {};
+                        r->nextCallLogUs = now + 5000000u;
+                    }
+                }
+#endif
                 lock.lock();
 #if defined(__ANDROID__)
-                if (!uploadsOnly && native_renderer::detail::androidFrameStatsEnabled())
+                if (!uploadsOnly && m_measureAndroidFrames)
                 {
                     ++m_androidFrameStats.rendered;
-                    m_androidFrameStats.renderUs += renderUs;
+                    m_androidFrameStats.renderUs += elapsed - (timed ? r->stats.presentUs : 0u);
+                    m_androidFrameStats.producerWorkUs += elapsed - r->stats.presentUs - r->stats.readbackUs;
+                    if (r->stats.sharedPublishAttempted)
+                    {
+                        ++m_androidFrameStats.sharedPublishAttempts;
+                        m_androidFrameStats.sharedPublishUs += r->stats.presentUs;
+                    }
                 }
 #endif
                 m_busy = false;
@@ -5240,7 +6095,14 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         std::mutex m_mutex;
         std::condition_variable m_work, m_idle; // a frame handed over; the render thread idle
 #if defined(__ANDROID__)
+        uint64_t m_uploadLimit = 0;
+        // Payload held by the recording, side queue, and worker, with m_mutex held.
+        uint64_t m_stagedUploadBytes = 0, m_stagedUploadPeak = 0, m_submittedUploadBytes = 0;
+        uint32_t m_uploadCapWaits = 0;
+        const bool m_measureAndroidFrames = native_renderer::detail::androidFrameStatsEnabled();
         native_renderer::detail::AndroidFrameStats m_androidFrameStats;
+#else
+        static constexpr bool m_measureAndroidFrames = false;
 #endif
         static void waitForSignal(std::condition_variable &signal, std::unique_lock<std::mutex> &lock)
         {

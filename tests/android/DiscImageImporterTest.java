@@ -1,12 +1,16 @@
 package com.genisson.sotc;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
 public final class DiscImageImporterTest {
+    private static final String BOOT_HASH = "3bdbb4fe8397cd2b842430b39ccff01a8663c751945ef5e9a09e267fb8b1d359";
     private static int checks;
     public static void main(String[] args) throws Exception {
         Path scratch = Files.createTempDirectory("sotc-disc-tests-");
@@ -33,10 +37,56 @@ public final class DiscImageImporterTest {
         Thread.currentThread().interrupt();
         fail(() -> DiscImageImporter.extract(iso, scratch.resolve("cancel").toFile(), "", null), "Cancellation stops extraction");
         Thread.interrupted();
+        verifyDescriptorRange(scratch, valid);
+        verifyStaging(scratch, valid);
         System.out.println("DiscImageImporter: " + checks + " checks passed");
     }
-    private interface Operation { void run() throws Exception; }
-    private static void fail(Operation task, String reason) throws Exception {
+
+    private static void verifyDescriptorRange(Path scratch, byte[] valid) throws IOException {
+        Path padded = scratch.resolve("asset.bin");
+        int offset = 39;
+        byte[] bytes = new byte[offset + valid.length + 8192];
+        System.arraycopy(valid, 0, bytes, offset, valid.length);
+        Files.write(padded, bytes);
+        try (FileChannel channel = FileChannel.open(padded)) {
+            channel.position(5);
+            check(DiscImageImporter.canReadDirectly(channel, valid.length), "Known-length file is seekable");
+            check(!DiscImageImporter.canReadDirectly(channel, -1), "Unknown length uses bounded staging");
+            File direct = scratch.resolve("direct").toFile();
+            DiscImageImporter.extract(channel, offset, valid.length, direct, BOOT_HASH, 16, null);
+            check(channel.isOpen() && channel.position() == 5, "Caller retains channel ownership and position");
+            check(Files.size(direct.toPath().resolve("GAMECORE.XFF")) == 4, "Asset range extracted");
+            fail(() -> DiscImageImporter.extract(channel, offset, 24 * 2048L,
+                    scratch.resolve("range").toFile(), BOOT_HASH, 16, null), "Extent outside asset rejected");
+            fail(() -> DiscImageImporter.extract(channel, offset, valid.length,
+                    scratch.resolve("direct-hash").toFile(), "00", 16, null), "Direct extraction verifies hash");
+            fail(() -> DiscImageImporter.extract(channel, offset, valid.length,
+                    scratch.resolve("direct-space").toFile(), BOOT_HASH, 15, null), "Output capped by available space");
+            fail(() -> DiscImageImporter.extract(channel, offset, DiscImageImporter.MAX_IMAGE_BYTES + 1,
+                    scratch.resolve("direct-large").toFile(), BOOT_HASH, 16, null), "Oversized descriptor rejected");
+        }
+    }
+
+    private static void verifyStaging(Path scratch, byte[] valid) throws IOException {
+        File copy = scratch.resolve("stream.iso").toFile();
+        try (var input = Channels.newChannel(new ByteArrayInputStream(valid))) {
+            DiscImageImporter.stage(input, -1, valid.length, copy, null);
+            check(input.isOpen(), "Staging leaves the caller's stream open");
+        }
+        check(Files.size(copy.toPath()) == valid.length, "Unknown-length stream copied in full");
+        DiscImageImporter.extract(copy, scratch.resolve("stream").toFile(), BOOT_HASH, 16, null);
+        try (var input = Channels.newChannel(new ByteArrayInputStream(valid))) {
+            File tooLarge = scratch.resolve("large-stream.iso").toFile();
+            fail(() -> DiscImageImporter.stage(input, -1, valid.length - 1, tooLarge, null), "Stream bounded by copy limit");
+            check(Files.size(tooLarge.toPath()) < valid.length, "No bytes over the copy limit were written");
+        }
+        try (var input = Channels.newChannel(new ByteArrayInputStream(valid))) {
+            fail(() -> DiscImageImporter.stage(input, valid.length + 1, valid.length + 1,
+                    scratch.resolve("short-stream.iso").toFile(), null), "Truncated declared stream rejected");
+        }
+    }
+    private interface Operation { void run() throws IOException; }
+    private static void fail(Operation task, String reason) throws IOException {
         try { task.run(); throw new AssertionError(reason); }
         catch (IOException expected) { checks++; }
     }

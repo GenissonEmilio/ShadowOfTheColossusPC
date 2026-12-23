@@ -13,6 +13,8 @@
 #if defined(__ANDROID__)
 #include "native/native_backend.h"
 #include "runtime/ps2_android_runtime.h"
+#include "android_hud_status.h"
+#include "../../platform/android/raylib_presentation.h"
 #include <EGL/egl.h>
 #endif
 #include <filesystem>
@@ -74,6 +76,9 @@
 #if defined(__vita__) && defined(PS2X_VITA_SDL2_SHIM)
 #include <psp2/kernel/cpu.h>
 #include <psp2/kernel/threadmgr.h>
+#endif
+#if defined(__ANDROID__)
+extern "C" unsigned int sotcAndroidSurfaceGeneration(void);
 #endif
 #include <cstdio>
 #include <cstdlib>
@@ -2547,8 +2552,21 @@ void PS2Runtime::handleSyscall(uint8_t *rdram, R5900Context *ctx, uint32_t encod
                   << std::dec << std::endl;
     }
 
+    // A thread switch in here returns (EeClock::unwinding) instead of
+    // throwing: generated code returns after a syscall when it is set.
     if (ps2_syscalls::dispatchNumericSyscall(syscallId, rdram, ctx, this))
     {
+        if (!m_eeClock.unwinding)
+            return;
+        // ctx->pc is the instruction after the syscall. Every libkernel
+        // wrapper has `jr $ra; nop` there: resume in its caller at once.
+        constexpr uint32_t kJrRa = 0x03E00008u, kNop = 0u;
+        uint32_t after[2] = {};
+        const uint32_t resume = ctx->pc & 0x1FFFFFFFu;
+        if (rdram && resume <= PS2_RAM_SIZE - sizeof(after))
+            std::memcpy(after, rdram + resume, sizeof(after));
+        if (after[0] == kJrRa && after[1] == kNop)
+            ctx->pc = getRegU32(ctx, 31);
         return;
     }
 
@@ -3289,6 +3307,9 @@ void PS2Runtime::kickGifDmaChainFromMMIO(uint8_t *rdram,
 void PS2Runtime::requestStop()
 {
     m_stopRequested.store(true, std::memory_order_relaxed);
+#if defined(__ANDROID__)
+    ps2x::android::wakeHost();
+#endif
     if (m_eeScheduler)
     {
         m_eeScheduler->requestStop();
@@ -3522,6 +3543,7 @@ void PS2Runtime::run()
     uint64_t lastFpsSubmissions = ps2_stats::vif1Submissions.load(std::memory_order_relaxed);
     int gameFps = 0;
     bool sampledGameFrame = false;
+    bool drewOverMessage = false; // the last host frame had a save state message on top
 #ifdef PS2X_DESKTOP_VIDEO
     desktop_video::FrameCounts presentation;
     desktop_video::FrameCounts lastFpsPresentation;
@@ -3559,12 +3581,24 @@ void PS2Runtime::run()
     std::function<void(const Texture2D &, uint32_t, uint32_t)> drawHostFrame = [&](const Texture2D &shown, uint32_t presentWidth, uint32_t presentHeight)
     {
             BeginDrawing();
+#if defined(__ANDROID__) && defined(PS2X_HAVE_VULKAN)
+            // Native scenes and fallback movies both present through Vulkan
+            // when the EGL window is detached. Keep raylib timing and input
+            // polling without running filters and UI draws on its pbuffer.
+            if (sotcAndroidEglWindowDetached())
+            {
+                EndDrawing();
+                return;
+            }
+#endif
             ClearBackground(BLACK);
             auto &video = hostmenu::settings();
             int screenMode = video.screenMode.load(std::memory_order_relaxed);
+#if !defined(__ANDROID__)
             if (screenMode == hostmenu::kScreenWidescreen &&
                 (!video.widescreenActive.load(std::memory_order_relaxed) || ps2_stubs::mpegPlaybackActive()))
                 screenMode = hostmenu::kScreenFit;
+#endif
 #ifdef PS2X_DESKTOP_VIDEO
             const auto filterStart = tracePresentation(nullptr, 0);
 #if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
@@ -3588,17 +3622,8 @@ void PS2Runtime::run()
             const float screenWidth = static_cast<float>(GetScreenWidth());
             const float screenHeight = static_cast<float>(GetScreenHeight());
             // The guest framebuffer dimensions are independent of its display aspect.
-            float aspect = screenMode == hostmenu::kScreenWidescreen ? hostmenu::kWidescreenAspect : hostmenu::kOriginalAspect;
-#if defined(__ANDROID__)
-            if (const float widescreen = ps2x::android::activeWidescreenAspect(); widescreen > 0.0f)
-            {
-                // PSS movies use the original display aspect. The camera and
-                // 2D coordinates determine the aspect of the live picture.
-                if (!ps2_stubs::mpegPlaybackActive())
-                    aspect = widescreen;
-                screenMode = hostmenu::kScreenFit;
-            }
-#endif
+            const float aspect = screenMode == hostmenu::kScreenWidescreen
+                ? hostmenu::kWidescreenAspect : hostmenu::kOriginalAspect;
             float dstWidth = std::min(screenWidth, screenHeight * aspect);
             float dstHeight = dstWidth / aspect;
             if (screenMode == hostmenu::kScreenStretch)
@@ -3641,7 +3666,20 @@ void PS2Runtime::run()
 #endif
                 fpsWindowStart = now;
             }
-            if (sampledGameFrame && video.showFps.load(std::memory_order_relaxed))
+            const bool showCounter = sampledGameFrame && video.showFps.load(std::memory_order_relaxed);
+#if defined(__ANDROID__)
+            const bool appShowsStatus = ps2x::android::hudStatus().shownByApp();
+            std::string appCounter, appMessage;
+            if (appShowsStatus && showCounter)
+            {
+                appCounter = std::to_string(realFps);
+                if (video.frameGeneration.load(std::memory_order_relaxed) && native_renderer::shown())
+                    appCounter += " + " + std::to_string(generatedFps);
+            }
+#else
+            constexpr bool appShowsStatus = false;
+#endif
+            if (showCounter && !appShowsStatus)
             {
 #ifdef PS2X_DESKTOP_VIDEO
                 std::string fpsText = "new " + std::to_string(realFps) + " fps";
@@ -3661,18 +3699,31 @@ void PS2Runtime::run()
             }
             hostmenu::draw(GetScreenWidth(), GetScreenHeight());
             ps2x::achievements::draw(hostmenu::isOpen());
+            drewOverMessage = false;
             if (!hostmenu::isOpen()) {
                 static std::string stateMessage;
                 static double stateMessageAt = 0;
                 const std::string current = savestates::status();
                 if (current != stateMessage) { stateMessage = current; stateMessageAt = GetTime(); }
                 if (!stateMessage.empty() && (savestates::busy() || GetTime()-stateMessageAt < 8.0)) {
+#if defined(__ANDROID__)
+                    if (appShowsStatus)
+                        appMessage = stateMessage;
+                    else
+#endif
+                    {
+                    drewOverMessage = true;
                     const int size=18;
                     const int width=std::min(GetScreenWidth()-32,MeasureText(stateMessage.c_str(),size)+24);
                     DrawRectangle(16,16,width,38,Color{12,18,16,235});
                     DrawText(stateMessage.c_str(),28,26,size,Color{235,217,165,255});
+                    }
                 }
             }
+#if defined(__ANDROID__)
+            if (appShowsStatus)
+                ps2x::android::hudStatus().publish(appCounter, appMessage);
+#endif
 #ifdef PS2X_DESKTOP_VIDEO
             static bool presentationCaptured = false;
             if (!presentationCaptured && GetTime() >= 12.0
@@ -3801,6 +3852,9 @@ void PS2Runtime::run()
     {
         runGuest();
         gameThreadFinished.store(true, std::memory_order_release);
+#if defined(__ANDROID__)
+        ps2x::android::wakeHost();
+#endif
     });
 #if defined(PLATFORM_VITA)
     _pthread_stack_default_user = threadStackDefault;
@@ -3867,6 +3921,14 @@ void PS2Runtime::run()
 #endif
     float audioVolumeBeforePause = 1.0f;
     const bool reuseNativeFrame = androidReusesNativeFrame();
+    const char *sharedFrameWait = std::getenv("SOTC_ANDROID_SHARED_WAIT");
+    const bool waitForAndroidFrame = sharedFrameWait && std::strcmp(sharedFrameWait, "1") == 0;
+    // SOTC_ANDROID_HOLD_REPEATS=0: draw and swap an unchanged picture again at
+    // every turn of this loop, as before (to compare).
+    const char *holdRepeats = std::getenv("SOTC_ANDROID_HOLD_REPEATS");
+    const bool holdRepeatedPictures = !holdRepeats || std::strcmp(holdRepeats, "0") != 0;
+    desktop_video::HeldPicture heldPicture;
+    uint64_t androidHeldTurns = 0;
     const bool logAndroidFrames = native_renderer::detail::androidFrameStatsEnabled();
     native_renderer::detail::AndroidFrameStats lastAndroidFrameStats;
     desktop_video::FrameCounts lastAndroidPresentation;
@@ -3875,6 +3937,7 @@ void PS2Runtime::run()
     uint64_t androidFrameWindowVBlank = 0;
     std::vector<double> androidRealFrameGaps;
     uint64_t androidUploads = 0, androidSharedFrames = 0, androidReusedFrames = 0;
+    uint64_t androidFreshWaits = 0, androidFreshHits = 0;
 #endif
     while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
     {
@@ -3889,11 +3952,14 @@ void PS2Runtime::run()
         }
         if (paused || eglGetCurrentContext() == EGL_NO_CONTEXT)
         {
+            ps2x::android::setSharedGlesFrameVisible(false);
             androidFrameWindowActive = false;
-            PollInputEvents();
+            heldPicture.reset();
             if (WindowShouldClose())
                 break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            sotcAndroidWaitForInputEvents();
+            if (WindowShouldClose())
+                break;
             continue;
         }
         if (logAndroidFrames && !androidFrameWindowActive)
@@ -3905,7 +3971,8 @@ void PS2Runtime::run()
             lastAndroidPresentation = presentation;
             lastAndroidRealTime = -1.0;
             androidRealFrameGaps.clear();
-            androidUploads = androidSharedFrames = androidReusedFrames = 0;
+            androidUploads = androidSharedFrames = androidReusedFrames = androidHeldTurns = 0;
+            androidFreshWaits = androidFreshHits = 0;
             androidFrameWindowActive = true;
         }
 #endif
@@ -3996,7 +4063,15 @@ void PS2Runtime::run()
                                      desktop_video::frameGenerationAvailable();
         const bool interpolationEnabled = frameGeneration && !hostmenu::isOpen() && !savestates::busy();
         const bool frameCap30 = native_renderer::tuning().frameCap30;
-        desktop_video::updatePresentation(hostmenu::settings().vsync, frameCap30, frameGeneration, visible);
+#if defined(__ANDROID__)
+        // Here the option makes the game itself start a frame every other
+        // VBlank. Showing them at 30 a second by the display's clock too made
+        // the two clocks beat: a frame shown late, the next one skipped.
+        constexpr bool presentCap30 = false;
+#else
+        const bool presentCap30 = frameCap30;
+#endif
+        desktop_video::updatePresentation(hostmenu::settings().vsync, presentCap30, frameGeneration, visible);
 #else
         {
             // Renderer setting 'Cap at 30 fps': the picture shown every other
@@ -4140,7 +4215,9 @@ void PS2Runtime::run()
                         nativeRevision = readRevision;
                 }
                 else
-                    frameRead = native_renderer::readPresentationFrame(frame, nativePixels, nativeRevision);
+                    frameRead = native_renderer::readPresentationFrame(frame, nativePixels, nativeRevision,
+                        waitForAndroidFrame && hostmenu::settings().vsync && !presentCap30 && !frameGeneration &&
+                        !hostmenu::isOpen() && !savestates::busy() && !ps2_stubs::mpegPlaybackActive());
 #else
                 frameRead = native_renderer::readPresentationFrame(frame, nativePixels, nativeRevision,
                     !frameGeneration && !hostmenu::isOpen() && !savestates::busy());
@@ -4165,6 +4242,13 @@ void PS2Runtime::run()
 #endif
             }
             tracePresentation("read", readStart);
+#if defined(__ANDROID__)
+            if (logAndroidFrames && frame.wait != native_renderer::PresentationWait::NotRequested)
+            {
+                ++androidFreshWaits;
+                androidFreshHits += frame.wait == native_renderer::PresentationWait::FrameArrived;
+            }
+#endif
             if (logStats && frame.wait != native_renderer::PresentationWait::NotRequested)
             {
                 ++displayTiming.sharedWaits;
@@ -4745,6 +4829,29 @@ void PS2Runtime::run()
         hostFrame = nativeOnScreen ? desktop_video::PresentedFrame{
             midpoint.id ? desktop_video::FrameSource::Generated : desktop_video::FrameSource::Native, nativeRevision}
             : gsPresentation;
+#if defined(__ANDROID__)
+        const auto &panelVideo = hostmenu::settings();
+        const desktop_video::PanelPicture panelPicture{
+            hostFrame, sotcAndroidSurfaceGeneration(), GetScreenWidth(), GetScreenHeight(),
+            panelVideo.screenMode.load(std::memory_order_relaxed), panelVideo.upscaleFsr, native_renderer::tuning().fxaa,
+            panelVideo.showFps.load(std::memory_order_relaxed)};
+        // What drawHostFrame puts over the picture, and what may change
+        // without a new one.
+        const bool panelOverlay = hostmenu::isOpen() || savestates::busy() || ps2x::achievements::drawsToast() ||
+                                  m_debugUiInitialized || coop::role() != coop::Role::Off;
+        // The counter in the corner counts whole seconds while it is drawn.
+        const bool heldTurn = holdRepeatedPictures && nativeOnScreen && sharedNative.texture != 0 && !frameGeneration &&
+                              GetTime() - fpsWindowStart < 1.0 && heldPicture.hold(panelPicture, panelOverlay);
+        if (heldTurn)
+        {
+            ++androidHeldTurns;
+            // Up to one refresh, ending as soon as the game's next picture is
+            // there: it no longer waits for the repeat of the old one.
+            native_renderer::waitPresentationFrame(nativeRevision, 16000u);
+            PollInputEvents(); // EndDrawing's
+        }
+        else
+#endif
         if (midpoint.id)
         {
             hostFrameFlipY = true; // The midpoint comes from an OpenGL framebuffer.
@@ -4755,12 +4862,19 @@ void PS2Runtime::run()
 #endif
             drawHostFrame(shownTex, presentWidth, presentHeight);
 #endif
+#if defined(__ANDROID__)
+        ps2x::android::setSharedGlesFrameVisible(nativeOnScreen && sharedNative.texture != 0);
+        if (!heldTurn)
+            heldPicture.presented(panelPicture, panelOverlay || drewOverMessage);
+#endif
 #ifdef PS2X_DESKTOP_VIDEO
         // Count the picture submitted by EndDrawing. A held picture can be
         // swapped several times while the window and overlay keep updating.
         const uint64_t previousRealFrames = presentation.real;
 #if defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)
         if (!directOutputVisible)
+#elif defined(__ANDROID__)
+        if (!heldTurn)
 #endif
             presentation.submit(hostFrame);
 #if !defined(__ANDROID__)
@@ -4780,7 +4894,7 @@ void PS2Runtime::run()
             }
             androidUploads += uploadedNativeFrame;
             androidSharedFrames += acquiredSharedFrame;
-            androidReusedFrames += nativeOnScreen && !uploadedNativeFrame && !acquiredSharedFrame;
+            androidReusedFrames += nativeOnScreen && !uploadedNativeFrame && !acquiredSharedFrame && !heldTurn;
             const double window = now - androidFrameWindowStart;
             if (window >= 5.0)
             {
@@ -4800,7 +4914,9 @@ void PS2Runtime::run()
                              "uploads %llu shared %llu reused %llu | "
                              "render %.2f ms readback %.2f ms handoff %.2f ms | "
                              "realFps=%.1f generatedFps=%.1f repeatedFps=%.1f "
-                             "realGapSamples=%zu realGapP95Ms=%.2f realGapP99Ms=%.2f vblankStart=%llu vblank=%llu\n",
+                             "realGapSamples=%zu realGapP95Ms=%.2f realGapP99Ms=%.2f vblankStart=%llu vblank=%llu readbacks=%llu "
+                             "producerWorkMs=%.3f sharedPublishMs=%.3f sharedAcquireMs=%.3f readyFenceSubmitMs=%.3f "
+                             "freshWaits=%llu freshHits=%llu heldTurns=%llu\n",
                              window, native_renderer::tuning().renderThread, reuseNativeFrame,
                              (real + generated + repeated) / window, published / window,
                              static_cast<unsigned long long>(androidUploads), static_cast<unsigned long long>(androidSharedFrames),
@@ -4812,10 +4928,23 @@ void PS2Runtime::run()
                              androidRealFrameGaps.size(), frameGapPercentileMs(androidRealFrameGaps, 95),
                              frameGapPercentileMs(androidRealFrameGaps, 99),
                              static_cast<unsigned long long>(androidFrameWindowVBlank),
-                             static_cast<unsigned long long>(currentVBlank));
+                             static_cast<unsigned long long>(currentVBlank),
+                             static_cast<unsigned long long>(stats.readbacks - lastAndroidFrameStats.readbacks),
+                             averageMs(stats.producerWorkUs - lastAndroidFrameStats.producerWorkUs,
+                                       stats.rendered - lastAndroidFrameStats.rendered),
+                             averageMs(stats.sharedPublishUs - lastAndroidFrameStats.sharedPublishUs,
+                                       stats.sharedPublishAttempts - lastAndroidFrameStats.sharedPublishAttempts),
+                             averageMs(stats.sharedAcquireUs - lastAndroidFrameStats.sharedAcquireUs,
+                                       stats.sharedAcquires - lastAndroidFrameStats.sharedAcquires),
+                             averageMs(stats.readyFenceSubmitUs - lastAndroidFrameStats.readyFenceSubmitUs,
+                                       stats.readyFenceSubmissions - lastAndroidFrameStats.readyFenceSubmissions),
+                             static_cast<unsigned long long>(androidFreshWaits),
+                             static_cast<unsigned long long>(androidFreshHits),
+                             static_cast<unsigned long long>(androidHeldTurns));
                 androidFrameWindowStart = now;
                 androidFrameWindowVBlank = currentVBlank;
-                androidUploads = androidSharedFrames = androidReusedFrames = 0;
+                androidUploads = androidSharedFrames = androidReusedFrames = androidHeldTurns = 0;
+                androidFreshWaits = androidFreshHits = 0;
                 lastAndroidFrameStats = stats;
                 lastAndroidPresentation = presentation;
                 androidRealFrameGaps.clear();
@@ -4918,6 +5047,9 @@ void PS2Runtime::run()
 #if defined(__vita__) && defined(PS2X_VITA_SDL2_SHIM)
     GSHwBackend::setPresentHook(nullptr); // drawHostFrame goes out of scope
     native_renderer::setPresentHook(nullptr);
+#endif
+#if defined(__ANDROID__)
+    ps2x::android::setSharedGlesFrameVisible(false);
 #endif
     requestStop();
 #if defined(PS2X_DESKTOP_VIDEO) && defined(PS2X_HAVE_VULKAN) && !defined(__ANDROID__)

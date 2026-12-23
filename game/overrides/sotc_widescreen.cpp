@@ -1,174 +1,11 @@
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
-
-namespace sotc_widescreen
-{
-namespace
-{
-    constexpr uint32_t kGlVertex2f = 0x0108EA20u;
-
-    template <uint32_t Address>
-    PS2Runtime::RecompiledFunction original = nullptr;
-
-    void mapTrailVertex(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
-}
-}
-
 #if defined(__ANDROID__)
-
 #include "runtime/ps2_android_runtime.h"
-
-#include <cmath>
-#include <cstring>
-
-namespace sotc_widescreen
-{
-namespace
-{
-    constexpr uint32_t kSetScreenWide = 0x01164468u; // set_screen_wide_and_progressive
-    constexpr uint32_t kWideRatio = 0x0118FE64u;
-    constexpr uint32_t kGetOption = 0x0134EF80u; // _optionWorkChk
-    constexpr uint32_t kWideOptionIndex = 2;
-    constexpr uint32_t kProgressiveOption = 0x011DF760u;
-    constexpr uint32_t kGsReg = 0x001C5B00u;
-    constexpr uint32_t kFtoi4 = 0x001BE700u; // iosFTOI4Vector
-    constexpr uint32_t kReleaseFrame = 0x001C8078u;
-    bool projectionReady = false;
-
-    void refreshProjection(uint8_t *rdram, float aspect)
-    {
-        uint32_t progressive = 0;
-        std::memcpy(&progressive, rdram + kProgressiveOption, sizeof(progressive));
-        // Keep the game's vertical projection and expand its horizontal frustum.
-        // The guest's progressive mode uses a different base ratio.
-        const float baseRatio = progressive ? 0.75f : 1.0f;
-        const float ratio = aspect > 0.0f ? baseRatio * (aspect / ps2x::android::kOriginalAspect) : baseRatio;
-        std::memcpy(rdram + kWideRatio, &ratio, sizeof(ratio));
-        projectionReady = true;
-        ps2x::android::setActiveWidescreenAspect(aspect);
-    }
-
-    template <uint32_t Address>
-    void cameraHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        if (ctx->pc == Address)
-            refreshProjection(rdram, ps2x::android::requestedWidescreenAspect());
-        original<Address>(rdram, ctx, runtime);
-    }
-
-    void releaseFrame(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        // The title and static menus can draw frames without rebuilding a camera.
-        const float aspect = ps2x::android::requestedWidescreenAspect();
-        if (projectionReady && aspect != ps2x::android::activeWidescreenAspect())
-            refreshProjection(rdram, aspect);
-        original<kReleaseFrame>(rdram, ctx, runtime);
-    }
-
-    void setScreenWide(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        const float aspect = ps2x::android::requestedWidescreenAspect();
-        SET_GPR_U32(ctx, 4, aspect > 0.0f ? 1u : 0u);
-        original<kSetScreenWide>(rdram, ctx, runtime);
-        refreshProjection(rdram, aspect);
-    }
-
-    void getOption(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        const bool wideOption = GPR_U32(ctx, 4) == kWideOptionIndex;
-        original<kGetOption>(rdram, ctx, runtime);
-        if (wideOption)
-            SET_GPR_U32(ctx, 2, ps2x::android::requestedWidescreenAspect() > 0.0f ? 1u : 0u);
-    }
-
-    int32_t uiX(int32_t x, float aspect)
-    {
-        // Keep the original 4:3 layout centered in the expanded picture.
-        const double scale = static_cast<double>(ps2x::android::kOriginalAspect) / aspect;
-        return static_cast<int32_t>(std::lround(x * scale));
-    }
-
-    bool isUiCoordinate(uint32_t caller)
-    {
-        // Full-frame fades, cinema bars and screen copies fill the expanded picture.
-        return (caller >= 0x010A24C0u && caller < 0x010A5270u) || // menu and map sprites
-               (caller >= 0x0134B490u && caller < 0x0134B6F8u) || // subtitles
-               (caller >= 0x013F6B20u && caller < 0x013F8AA0u) || // HUD gauges
-               (caller >= 0x0114FD00u && caller < 0x011500F8u) || // spriteDraw and variants
-               (caller >= 0x01155B98u && caller < 0x01155ED8u);   // window sprites
-    }
-
-    void gsReg(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        const uint32_t reg = GPR_U32(ctx, 4);
-        const float aspect = ps2x::android::activeWidescreenAspect();
-        if (aspect <= 0.0f || (reg != 0x4u && reg != 0x5u && reg != 0xCu && reg != 0xDu) || !isUiCoordinate(GPR_U32(ctx, 31)))
-            return original<kGsReg>(rdram, ctx, runtime);
-
-        const uint64_t value = GPR_U64(ctx, 5);
-        constexpr int32_t center = 2048 * 16; // GS 12.4
-        const auto x = static_cast<int32_t>(value & 0xFFFFu) - center;
-        SET_GPR_U64(ctx, 5, (value & ~uint64_t{0xFFFFu}) | static_cast<uint64_t>(center + uiX(x, aspect)));
-        original<kGsReg>(rdram, ctx, runtime);
-        SET_GPR_U64(ctx, 5, value);
-    }
-
-    void fontCoordinates(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        const uint32_t caller = GPR_U32(ctx, 31);
-        const uint32_t output = GPR_U32(ctx, 4) & PS2_RAM_MASK & ~0xFu;
-        original<kFtoi4>(rdram, ctx, runtime);
-        const float aspect = ps2x::android::activeWidescreenAspect();
-        if (aspect <= 0.0f || caller < 0x0108FF60u || caller >= 0x010905A0u)
-            return;
-
-        // The font packs its two relative X coordinates as (x0, y0, x1, y1).
-        for (const uint32_t offset : {0u, 8u})
-        {
-            int32_t x;
-            std::memcpy(&x, rdram + output + offset, sizeof(x));
-            x = uiX(x, aspect);
-            std::memcpy(rdram + output + offset, &x, sizeof(x));
-        }
-    }
-
-    template <uint32_t Address>
-    void hook(PS2Runtime &runtime, PS2Runtime::RecompiledFunction replacement)
-    {
-        if (runtime.hasFunction(Address))
-        {
-            original<Address> = runtime.lookupFunction(Address);
-            runtime.registerFunction(Address, replacement);
-        }
-    }
-}
-
-    void install(PS2Runtime &runtime)
-    {
-        projectionReady = false;
-        ps2x::android::setActiveWidescreenAspect(0.0f);
-        if (!runtime.hasFunction(kSetScreenWide))
-            return;
-        hook<kReleaseFrame>(runtime, releaseFrame);
-        hook<kSetScreenWide>(runtime, setScreenWide);
-        hook<kGetOption>(runtime, getOption);
-        // The game builds separate draw, clip and culling matrices.
-        hook<0x01162E30u>(runtime, cameraHook<0x01162E30u>); // update_camera_obj
-        hook<0x01164500u>(runtime, cameraHook<0x01164500u>); // get_aspect_ratio
-        hook<0x011645B0u>(runtime, cameraHook<0x011645B0u>); // create_original_clip_matrix
-        hook<0x01164710u>(runtime, cameraHook<0x01164710u>); // update_clip_screen
-        hook<0x01164858u>(runtime, cameraHook<0x01164858u>); // distance to screen
-        hook<0x01164AC0u>(runtime, cameraHook<0x01164AC0u>); // enlarged frustum
-        // Installed after the native renderer so both renderers see the corrected GS coordinates.
-        hook<kGsReg>(runtime, gsReg);
-        hook<kFtoi4>(runtime, fontCoordinates);
-        hook<kGlVertex2f>(runtime, mapTrailVertex);
-    }
-}
-
+#include "runtime/host_menu.h"
 #else
-
 #include "../../PS2Recomp/ps2xRuntime/src/lib/desktop_widescreen.h"
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -185,6 +22,7 @@ namespace
     constexpr uint32_t kGetOption = 0x0134EF80u; // _optionWorkChk
     constexpr uint32_t kWideOptionIndex = 2;
     constexpr uint32_t kProgressiveOption = 0x011DF760u; // option 6
+    constexpr uint32_t kGlVertex2f = 0x0108EA20u;
     constexpr uint32_t kGsReg = 0x001C5B00u;
     constexpr uint32_t kTexTransRequest = 0x010AAD48u;
     constexpr uint32_t kFtoi4 = 0x001BE700u; // iosFTOI4Vector
@@ -213,60 +51,88 @@ namespace
     constexpr int32_t kGripBottom = 35680;   // 3 pixels above the life bar
     constexpr int32_t kGripHeight = 54 * 16; // a little taller than the weapon icon
 
-    bool selected()
+    template <uint32_t Address>
+    PS2Runtime::RecompiledFunction original = nullptr;
+
+    float requestedAspect()
     {
-        return hostmenu::settings().screenMode.load(std::memory_order_relaxed) == hostmenu::kScreenWidescreen;
+#if defined(__ANDROID__)
+        return ps2x::android::requestedWidescreenAspect();
+#else
+        if (hostmenu::settings().screenMode.load(std::memory_order_relaxed) == hostmenu::kScreenWidescreen)
+            return desktop_video::widescreenTargetAspect.load(std::memory_order_relaxed);
+        return 0.0f;
+#endif
     }
 
-    bool active()
+    float appliedAspect()
     {
-        return hostmenu::settings().widescreenActive.load(std::memory_order_relaxed);
+#if defined(__ANDROID__)
+        return ps2x::android::activeWidescreenAspect();
+#else
+        if (hostmenu::settings().widescreenActive.load(std::memory_order_relaxed))
+            return desktop_video::widescreenAppliedAspect.load(std::memory_order_relaxed);
+        return 0.0f;
+#endif
     }
 
-    float targetAspect(bool wide)
+    void publishAspect(float aspect)
     {
-        return wide ? desktop_video::widescreenTargetAspect.load(std::memory_order_relaxed)
-                    : hostmenu::kOriginalAspect;
+#if defined(__ANDROID__)
+        ps2x::android::setActiveWidescreenAspect(aspect);
+#else
+        const bool wide = aspect > 0.0f;
+        desktop_video::widescreenAppliedAspect.store(wide ? aspect : hostmenu::kOriginalAspect, std::memory_order_relaxed);
+        hostmenu::settings().widescreenActive.store(wide, std::memory_order_relaxed);
+#endif
     }
 
-    void applyProjection(uint8_t *rdram, bool wide, bool progressive)
+    bool guestProgressiveMode(const uint8_t *rdram)
     {
-        auto &settings = hostmenu::settings();
-        const float aspect = targetAspect(wide);
+        uint32_t progressive;
+        std::memcpy(&progressive, rdram + kProgressiveOption, sizeof(progressive));
+        return progressive != 0;
+    }
+
+    float projectionRatio(float aspect, bool progressive)
+    {
         const float baseRatio = progressive ? 0.75f : 1.0f;
         constexpr float wideInterlaced = std::bit_cast<float>(0x3FAAAAAAu);
-        const float ratio = aspect == hostmenu::kWidescreenAspect ? (progressive ? 1.0f : wideInterlaced)
-                                                                  : baseRatio * (aspect / hostmenu::kOriginalAspect);
-        std::memcpy(rdram + kWideRatio, &ratio, sizeof(ratio));
-        projectionReady = true;
-        desktop_video::widescreenAppliedAspect.store(aspect, std::memory_order_relaxed);
-        settings.widescreenActive.store(wide, std::memory_order_relaxed);
+        const float pictureAspect = aspect > 0.0f ? aspect : hostmenu::kOriginalAspect;
+        return pictureAspect == hostmenu::kWidescreenAspect ? (progressive ? 1.0f : wideInterlaced)
+            : baseRatio * (pictureAspect / hostmenu::kOriginalAspect);
     }
 
-    void refreshProjection(uint8_t *rdram)
+    void applyProjection(uint8_t *rdram, float aspect, bool progressive)
     {
-        uint32_t progressive = 0;
-        std::memcpy(&progressive, rdram + kProgressiveOption, sizeof(progressive));
+        const float ratio = projectionRatio(aspect, progressive);
+        std::memcpy(rdram + kWideRatio, &ratio, sizeof(ratio));
+        projectionReady = true;
+        publishAspect(aspect);
+    }
+
+    void refreshProjection(uint8_t *rdram, float aspect)
+    {
         // Refresh before building camera matrices so a save state never
         // overrides the host's current aspect selection.
-        applyProjection(rdram, selected(), progressive != 0);
+        applyProjection(rdram, aspect, guestProgressiveMode(rdram));
     }
 
     template <uint32_t Address>
     void cameraHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         if (ctx->pc == Address)
-            refreshProjection(rdram);
+            refreshProjection(rdram, requestedAspect());
         original<Address>(rdram, ctx, runtime);
     }
 
     void setScreenWide(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        const bool wide = selected();
+        const float aspect = requestedAspect();
         const bool progressive = GPR_U32(ctx, 5) != 0;
-        SET_GPR_U32(ctx, 4, wide ? 1u : 0u);
+        SET_GPR_U32(ctx, 4, aspect > 0.0f ? 1u : 0u);
         original<kSetScreenWide>(rdram, ctx, runtime);
-        applyProjection(rdram, wide, progressive);
+        applyProjection(rdram, aspect, progressive);
     }
 
     void releaseFrame(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -274,10 +140,22 @@ namespace
         gripLast = gripDrawn;
         gripDrawn = {};
         // Static menus can draw again without rebuilding a camera.
-        const bool wide = selected();
-        if (projectionReady && (wide != active() ||
-            targetAspect(wide) != desktop_video::widescreenAppliedAspect.load(std::memory_order_relaxed)))
-            refreshProjection(rdram);
+        if (projectionReady)
+        {
+            const float aspect = requestedAspect();
+#if defined(__ANDROID__)
+            // A quick load can restore the game's ratio and progressive option
+            // while the host's aspect selection stays the same.
+            const bool progressive = guestProgressiveMode(rdram);
+            float guestRatio;
+            std::memcpy(&guestRatio, rdram + kWideRatio, sizeof(guestRatio));
+            if (aspect != appliedAspect() || guestRatio != projectionRatio(aspect, progressive))
+                applyProjection(rdram, aspect, progressive);
+#else
+            if (aspect != appliedAspect())
+                refreshProjection(rdram, aspect);
+#endif
+        }
         original<kReleaseFrame>(rdram, ctx, runtime);
     }
 
@@ -286,12 +164,7 @@ namespace
         const bool wideOption = GPR_U32(ctx, 4) == kWideOptionIndex;
         original<kGetOption>(rdram, ctx, runtime);
         if (wideOption)
-            SET_GPR_U32(ctx, 2, selected() ? 1u : 0u);
-    }
-
-    float uiScale()
-    {
-        return hostmenu::kOriginalAspect / desktop_video::widescreenAppliedAspect.load(std::memory_order_relaxed);
+            SET_GPR_U32(ctx, 2, requestedAspect() > 0.0f ? 1u : 0u);
     }
 
     int32_t uiX(int32_t x, float scale)
@@ -420,7 +293,7 @@ namespace
     void texTransRequest(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         if (ctx->pc == kTexTransRequest)
-            widescreenBackdropTexture = active() && isSpriteCoordinate(GPR_U32(ctx, 31)) &&
+            widescreenBackdropTexture = isSpriteCoordinate(GPR_U32(ctx, 31)) && appliedAspect() > 0.0f &&
                                         isWidescreenBackdrop(rdram, GPR_U32(ctx, 4));
         original<kTexTransRequest>(rdram, ctx, runtime);
     }
@@ -460,8 +333,10 @@ namespace
             spriteBeyondFrame = false;
         }
         const bool loading = isLoadingCoordinate(caller);
-        if (!active() || (reg != 0x4u && reg != 0x5u && reg != 0xCu && reg != 0xDu) ||
-            !(loading || isUiCoordinate(caller)))
+        if ((reg != 0x4u && reg != 0x5u && reg != 0xCu && reg != 0xDu) || !(loading || isUiCoordinate(caller)))
+            return original<kGsReg>(rdram, ctx, runtime);
+        const float aspect = appliedAspect();
+        if (aspect <= hostmenu::kOriginalAspect)
             return original<kGsReg>(rdram, ctx, runtime);
 
         const uint64_t value = GPR_U64(ctx, 5);
@@ -487,7 +362,8 @@ namespace
                 return original<kGsReg>(rdram, ctx, runtime);
         }
         const auto x = static_cast<int32_t>(placed & 0xFFFFu) - anchor;
-        SET_GPR_U64(ctx, 5, (placed & ~uint64_t{0xFFFFu}) | static_cast<uint64_t>(anchor + uiX(x, uiScale())));
+        const float scale = hostmenu::kOriginalAspect / aspect;
+        SET_GPR_U64(ctx, 5, (placed & ~uint64_t{0xFFFFu}) | static_cast<uint64_t>(anchor + uiX(x, scale)));
         original<kGsReg>(rdram, ctx, runtime);
         SET_GPR_U64(ctx, 5, value);
     }
@@ -497,11 +373,14 @@ namespace
         const uint32_t caller = GPR_U32(ctx, 31);
         const uint32_t output = GPR_U32(ctx, 4) & PS2_RAM_MASK & ~0xFu;
         original<kFtoi4>(rdram, ctx, runtime);
-        if (!active() || caller < 0x0108FF60u || caller >= 0x010905A0u)
+        if (caller < 0x0108FF60u || caller >= 0x010905A0u)
+            return;
+        const float aspect = appliedAspect();
+        if (aspect <= hostmenu::kOriginalAspect)
             return;
 
         // Two relative X values in the font's packed (x0, y0, x1, y1).
-        const float scale = uiScale();
+        const float scale = hostmenu::kOriginalAspect / aspect;
         for (const uint32_t offset : {0u, 8u})
         {
             int32_t x;
@@ -509,6 +388,27 @@ namespace
             x = uiX(x, scale);
             std::memcpy(rdram + output + offset, &x, sizeof(x));
         }
+    }
+
+    void mapTrailVertex(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        // SCUS pause-map trail vertices use centered screen coordinates. Apply
+        // the same horizontal scale as the map and cursor's GS sprites before
+        // glVertex2f packs the points for both the native and guest renderers.
+        const uint32_t caller = GPR_U32(ctx, 31);
+        if (ctx->pc != kGlVertex2f ||
+            (caller != 0x01407850u && caller != 0x01407A30u &&
+             caller != 0x01407C40u && caller != 0x01407C6Cu))
+            return original<kGlVertex2f>(rdram, ctx, runtime);
+
+        const float aspect = appliedAspect();
+        if (aspect <= hostmenu::kOriginalAspect)
+            return original<kGlVertex2f>(rdram, ctx, runtime);
+
+        const float x = ctx->f[12];
+        ctx->f[12] = x * (hostmenu::kOriginalAspect / aspect);
+        original<kGlVertex2f>(rdram, ctx, runtime);
+        ctx->f[12] = x;
     }
 
     template <uint32_t Address>
@@ -524,13 +424,12 @@ namespace
 
     void install(PS2Runtime &runtime)
     {
-        if (!runtime.hasFunction(kSetScreenWide))
-            return;
         projectionReady = false;
         widescreenBackdropTexture = false;
         texturedSprite = false;
-        desktop_video::widescreenAppliedAspect.store(hostmenu::kOriginalAspect, std::memory_order_relaxed);
-        hostmenu::settings().widescreenActive.store(false, std::memory_order_relaxed);
+        publishAspect(0.0f);
+        if (!runtime.hasFunction(kSetScreenWide))
+            return;
         hook<kReleaseFrame>(runtime, releaseFrame);
         hook<kSetScreenWide>(runtime, setScreenWide);
         hook<kGetOption>(runtime, getOption);
@@ -552,38 +451,4 @@ namespace
         hostmenu::enableWidescreen();
 #endif
     }
-}
-
-#endif
-
-namespace sotc_widescreen
-{
-namespace
-{
-    void mapTrailVertex(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        // SCUS pause-map trail vertices use centered screen coordinates. Apply
-        // the same horizontal scale as the map and cursor's GS sprites before
-        // glVertex2f packs the points for both the native and guest renderers.
-        const uint32_t caller = GPR_U32(ctx, 31);
-        if (ctx->pc != kGlVertex2f ||
-            (caller != 0x01407850u && caller != 0x01407A30u &&
-             caller != 0x01407C40u && caller != 0x01407C6Cu))
-            return original<kGlVertex2f>(rdram, ctx, runtime);
-
-#if defined(__ANDROID__)
-        const float aspect = ps2x::android::activeWidescreenAspect();
-        const float scale = aspect > 0.0f ? ps2x::android::kOriginalAspect / aspect : 1.0f;
-#else
-        const float scale = active() ? uiScale() : 1.0f;
-#endif
-        if (scale == 1.0f)
-            return original<kGlVertex2f>(rdram, ctx, runtime);
-
-        const float x = ctx->f[12];
-        ctx->f[12] = x * scale;
-        original<kGlVertex2f>(rdram, ctx, runtime);
-        ctx->f[12] = x;
-    }
-}
 }

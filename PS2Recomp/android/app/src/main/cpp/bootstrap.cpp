@@ -35,7 +35,9 @@ Java_com_genisson_sotc_NativeGameActivity_nativeAttachRunner(JNIEnv *env, jclass
         {"nativeHasGame", "()Z"},
         {"nativeConfigure", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)V"},
         {"nativeSetInput", "(IFFFF)V"},
+        {"nativeSetPromptStyle", "(I)V", true},
         {"nativeReleaseInput", "()V"},
+        {"nativeConfigureTexturePack", "(Ljava/lang/String;Ljava/lang/String;)Z", true},
         {"nativePause", "(Z)V"},
         {"nativeSetWidescreen", "(ZF)V"},
         {"nativeSetRefreshRate", "(F)V", true},
@@ -43,11 +45,16 @@ Java_com_genisson_sotc_NativeGameActivity_nativeAttachRunner(JNIEnv *env, jclass
         {"nativeRendererBackend", "()I", true},
         {"nativeSetAchievementSession", "(Ljava/lang/String;)V", true},
         {"nativeAchievementToast", "()Ljava/lang/String;", true},
+        {"nativeHudStatus", "()Ljava/lang/String;", true},
         {"nativeOptionValues", "()[F", true},
         {"nativeApplyOptions", "([F)V", true},
         {"nativeOptionCapabilities", "()I", true},
         {"nativeStateSlots", "()[Ljava/lang/String;", true},
         {"nativeRequestState", "(II)Z", true},
+        {"nativeCoopStatus", "()I", true},
+        {"nativeCoopDetail", "()Ljava/lang/String;", true},
+        {"nativeCoopLeave", "()V", true},
+        {"nativeTitleMenuVisible", "()Z", true},
     };
     JNINativeMethod bindings[sizeof(methods) / sizeof(methods[0])]{};
     unsigned bindingCount = 0;

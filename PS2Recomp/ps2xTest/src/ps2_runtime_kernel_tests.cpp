@@ -443,6 +443,8 @@ namespace
         gSchedulerTrace->push_back(31);
         setRegU32(*ctx, 4, static_cast<uint32_t>(gSchedulerSemaphoreId));
         SignalSema(rdram, ctx, runtime);
+        if (runtime->m_eeClock.unwinding)
+            return; // switched away: generated code returns too
         ctx->pc = 0u;
         runtime->requestStop();
     }
