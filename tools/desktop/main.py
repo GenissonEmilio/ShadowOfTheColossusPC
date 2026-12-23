@@ -1445,8 +1445,7 @@ class Launcher:
             self.window_resolution.set_active(window)
             self.fsr.set_active(fsr)
             self.show_fps.set_active(self.graphics.fps_enabled())
-            native = not pal or selected_preferences["pal_renderer"] == "native" or (
-                selected_preferences["pal_renderer"] == "auto" and sys.platform.startswith("linux"))
+            native = not pal or selected_preferences["pal_renderer"] != "gs"
             values = self.graphics.game_settings()
             for key, widget in self.game_option_widgets.items():
                 self.sync_game_option(key, values[key])

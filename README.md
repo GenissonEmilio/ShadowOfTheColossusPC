@@ -419,8 +419,8 @@ sends its picture and sound to the guest, whose controller drives the second
 Wander. [How to play and current limits](docs/MULTIPLAYER.md)
 
 The **European PAL edition (SCES-53326)** has its own recompilation cache.
-**PAL renderer → Automatic** uses native rendering on Linux and GS compatibility
-on Windows. Select either renderer manually in the launcher. Save progress on
+**PAL renderer → Automatic** uses native rendering on Linux and Windows. Select
+either renderer manually in the launcher. Save progress on
 the memory card.
 [PAL support](docs/PAL-SUPPORT.md)
 

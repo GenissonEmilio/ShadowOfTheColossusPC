@@ -550,7 +550,7 @@ class Library:
                 environment.pop("PS2X_HIDDEN_WINDOW", None)
             pal_renderer = selected_preferences["pal_renderer"]
             if pal_renderer == "auto":
-                pal_renderer = "native" if sys.platform == "linux" else "gs"
+                pal_renderer = "native"
             if pal_renderer == "native":
                 environment.update(SOTC_PAL_NATIVE_PREVIEW="play", PS2X_GS_NODRAW="1")
         campaign_options = self.campaign_language_options()
