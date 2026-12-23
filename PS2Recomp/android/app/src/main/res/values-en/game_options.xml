@@ -11,7 +11,11 @@
     <string name="hud_action">Action</string>
     <string name="hud_agro">Agro</string>
     <string name="hud_map">Map</string>
-    <string name="hud_editor_drag">Drag controls to move them</string>
+    <string name="hud_editor_drag">Drag to move. Pinch with two fingers to resize</string>
+    <string name="hud_movement">Stick</string>
+    <string name="hud_dpad">D-pad</string>
+    <string name="hud_confirm">Confirm</string>
+    <string name="hud_back">Back</string>
     <string name="hud_editor_finish">Tap Menu to finish</string>
     <string name="game_options">Game options</string>
     <string name="game_quality">Graphics quality</string>

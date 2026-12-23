@@ -11,7 +11,11 @@
     <string name="hud_action">アクション</string>
     <string name="hud_agro">アグロ</string>
     <string name="hud_map">マップ</string>
-    <string name="hud_editor_drag">ドラッグしてボタンを移動</string>
+    <string name="hud_editor_drag">ドラッグで移動、2本指でサイズ変更</string>
+    <string name="hud_movement">スティック</string>
+    <string name="hud_dpad">十字キー</string>
+    <string name="hud_confirm">決定</string>
+    <string name="hud_back">戻る</string>
     <string name="hud_editor_finish">メニューをタップして完了</string>
     <string name="game_options">ゲーム設定</string>
     <string name="game_quality">グラフィック品質</string>

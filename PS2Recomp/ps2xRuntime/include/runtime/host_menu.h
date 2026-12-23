@@ -27,6 +27,9 @@ namespace hostmenu
         std::atomic<bool> showFps{true};
         std::atomic<int> screenMode{kScreenFit};
         std::atomic<bool> widescreenActive{false}; // the game has applied its wide projection
+        // Host steady-clock milliseconds of the game's last title-menu update
+        // (0 = never). The Android touch HUD switches to menu buttons then.
+        std::atomic<long long> titleMenuSeenMs{0};
         std::atomic<bool> fullscreen{false};
         std::atomic<int> volume{10};   // 0..10
         std::atomic<int> language{0};  // 0 auto, 1 Portuguese, 2 English
