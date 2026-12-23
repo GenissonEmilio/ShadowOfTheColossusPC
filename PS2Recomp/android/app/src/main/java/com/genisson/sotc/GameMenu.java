@@ -318,6 +318,11 @@ final class GameMenu {
             if (options.available(FRAME_GENERATION, capabilities)) note(R.string.game_frame_generation_help);
             optionToggle(R.string.game_cap30, values, CAP_30);
             optionToggle(R.string.game_show_fps, values, SHOW_FPS);
+            if (activity.canMoveFps()) {
+                String[] positions = strings(R.array.game_fps_positions);
+                choice(R.string.game_fps_position, positions, GameOptions.fpsPosition(activity).ordinal(),
+                        positions.length, index -> activity.moveFps(FpsPosition.values()[index]));
+            }
             slider(R.string.game_volume, R.string.game_percent, values[VOLUME.ordinal()] / 10,
                     0f, 1f, .1f, value -> options.set(VOLUME, Math.round(value * 10)));
         }

@@ -196,7 +196,14 @@ final class LauncherGraphicsSettings {
         optionToggle(R.string.game_fsr, UPSCALE_FSR);
         optionToggle(R.string.game_frame_generation, FRAME_GENERATION);
         note(R.string.game_frame_generation_help, false);
-        optionToggle(R.string.game_show_fps, SHOW_FPS);
+        // The game shows the counter until it is turned off, so there is no separate default to offer.
+        choice(R.string.game_show_fps, new String[] {text(R.string.launcher_graphics_off), text(R.string.launcher_graphics_on)},
+                () -> requested[SHOW_FPS.ordinal()] == 0 ? 0 : 1, index -> store(SHOW_FPS, index));
+        choice(R.string.game_fps_position, strings(R.array.game_fps_positions),
+                () -> GameOptions.fpsPosition(activity).ordinal(), index -> {
+                    GameOptions.storeFpsPosition(activity, FpsPosition.values()[index]);
+                    refreshVisiblePages();
+                });
         String[] volumeLevels = new String[11];
         for (int i = 0; i < volumeLevels.length; ++i) volumeLevels[i] = text(R.string.game_percent, i * 10);
         optionChoice(R.string.game_volume, VOLUME, volumeLevels);
@@ -348,6 +355,10 @@ final class LauncherGraphicsSettings {
         String[] choices = new String[items.length + 1];
         choices[0] = text(R.string.launcher_graphics_default);
         System.arraycopy(items, 0, choices, 1, items.length);
+        choice(title, choices, selected, change);
+    }
+
+    private void choice(int title, String[] choices, IntSupplier selected, IntConsumer change) {
         Button button = row("", false);
         refresh(() -> button.setText(LauncherScreen.optionValue(labels, text(title),
                 choices[Math.max(0, Math.min(choices.length - 1, selected.getAsInt()))])));

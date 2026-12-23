@@ -83,6 +83,7 @@
     </string-array>
     <string name="game_cap30">Limitar a 30 FPS</string>
     <string name="game_show_fps">Mostrar FPS</string>
+    <string name="game_fps_position">Posição do FPS</string>
     <string name="game_volume">Volume</string>
     <string name="game_menu_language">Idioma do menu</string>
     <string name="game_follow_launcher">Seguir o aplicativo</string>
@@ -132,6 +133,13 @@
         <item>PS2</item>
         <item>Alta</item>
         <item>Muito alta</item>
+    </string-array>
+    <string-array name="game_fps_positions">
+        <item>Superior esquerda</item>
+        <item>Superior direita</item>
+        <item>Inferior esquerda</item>
+        <item>Inferior centro</item>
+        <item>Inferior direita</item>
     </string-array>
     <string-array name="game_screen_modes">
         <item>Tela cheia adaptada</item>

@@ -11,6 +11,8 @@ import android.text.TextUtils;
 
 /** Keeps the launcher and the separate game process on the same preferences instance. */
 public final class GameOptionsProvider extends ContentProvider {
+    private static final String FPS_POSITION = "fps_position";
+
     @Override public boolean onCreate() { return true; }
 
     @Override public Bundle call(String method, String key, Bundle arguments) {
@@ -22,10 +24,14 @@ public final class GameOptionsProvider extends ContentProvider {
             case "read": {
                 Bundle settings = new Bundle();
                 settings.putFloatArray("options", GameOptions.readPreferences(preferences));
+                settings.putString("fpsPosition", preferences.getString(FPS_POSITION, null));
                 return settings;
             }
             case "write":
                 GameOptions.writePreference(preferences, GameOptions.Option.valueOf(key), arguments.getFloat("value"));
+                return Bundle.EMPTY;
+            case "write-fps-position":
+                preferences.edit().putString(FPS_POSITION, key).apply();
                 return Bundle.EMPTY;
             default:
                 throw new UnsupportedOperationException(method);

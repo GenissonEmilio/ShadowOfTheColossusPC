@@ -155,6 +155,7 @@ public final class NativeGameActivity extends NativeActivity {
         try {
             nativeHudStatus(); // Opt in before native startup, so the runtime does not draw this text too.
             hudStatus = new HudStatusView(this);
+            hudStatus.setCounterPosition(GameOptions.fpsPosition(this));
         } catch (UnsatisfiedLinkError legacyRunner) {
             // A previous runner draws its own counter and messages.
         }
@@ -252,13 +253,12 @@ public final class NativeGameActivity extends NativeActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         noticeHost = new FrameLayout(this);
         if (hudStatus != null) noticeHost.addView(hudStatus, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.LEFT));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (achievementToast != null) noticeHost.addView(achievementToast, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         overlay.addView(noticeHost, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         return overlay;
     }
 
@@ -272,7 +272,8 @@ public final class NativeGameActivity extends NativeActivity {
             int margin = LauncherScreen.dp(this, 14);
             int sideMargin = Math.min(margin, safe.width() / 2);
             noticeHost.setPadding(safe.left + sideMargin, safe.top + margin,
-                    width - safe.right + sideMargin, 0);
+                    width - safe.right + sideMargin,
+                    height - safe.bottom + LauncherScreen.dp(this, 6));
         }
         menu.onViewportChanged();
     }
@@ -287,6 +288,14 @@ public final class NativeGameActivity extends NativeActivity {
         hudStatus.removeCallbacks(refreshStatus);
         hudStatus.display(nativeHudStatus());
         if (resumed) hudStatus.postDelayed(refreshStatus, 500);
+    }
+
+    /** Older prepared runners draw the counter themselves, always in the same place. */
+    boolean canMoveFps() { return hudStatus != null; }
+
+    void moveFps(FpsPosition position) {
+        GameOptions.storeFpsPosition(this, position);
+        hudStatus.setCounterPosition(position);
     }
 
     private void updateAchievementToast(boolean paused) {
