@@ -3765,7 +3765,15 @@ void PS2Runtime::run()
                                      desktop_video::frameGenerationAvailable();
         const bool interpolationEnabled = frameGeneration && !hostmenu::isOpen() && !savestates::busy();
         const bool frameCap30 = native_renderer::tuning().frameCap30;
-        desktop_video::updatePresentation(hostmenu::settings().vsync, frameCap30, frameGeneration, visible);
+#if defined(__ANDROID__)
+        // Here the option makes the game itself start a frame every other
+        // VBlank. Showing them at 30 a second by the display's clock too made
+        // the two clocks beat: a frame shown late, the next one skipped.
+        constexpr bool presentCap30 = false;
+#else
+        const bool presentCap30 = frameCap30;
+#endif
+        desktop_video::updatePresentation(hostmenu::settings().vsync, presentCap30, frameGeneration, visible);
 #else
         {
             // Renderer setting 'Cap at 30 fps': the picture shown every other
@@ -3910,7 +3918,7 @@ void PS2Runtime::run()
                 }
                 else
                     frameRead = native_renderer::readPresentationFrame(frame, nativePixels, nativeRevision,
-                        waitForAndroidFrame && hostmenu::settings().vsync && !frameCap30 && !frameGeneration &&
+                        waitForAndroidFrame && hostmenu::settings().vsync && !presentCap30 && !frameGeneration &&
                         !hostmenu::isOpen() && !savestates::busy() && !ps2_stubs::mpegPlaybackActive());
 #else
                 frameRead = native_renderer::readPresentationFrame(frame, nativePixels, nativeRevision,
