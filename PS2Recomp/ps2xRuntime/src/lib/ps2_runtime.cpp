@@ -2298,6 +2298,14 @@ void PS2Runtime::handleSyscall(uint8_t *rdram, R5900Context *ctx, uint32_t encod
                   << std::dec << std::endl;
     }
 
+    // ctx->pc is the instruction after the syscall.
+    constexpr uint32_t kJrRa = 0x03E00008u, kNop = 0u;
+    uint32_t after[2] = {};
+    const uint32_t resume = ctx->pc & 0x1FFFFFFFu;
+    if (rdram && resume <= PS2_RAM_SIZE - sizeof(after))
+        std::memcpy(after, rdram + resume, sizeof(after));
+    const EeScheduler::ReturnTransferScope transfer(*m_eeScheduler, after[0] == kJrRa && after[1] == kNop);
+
     if (ps2_syscalls::dispatchNumericSyscall(syscallId, rdram, ctx, this))
     {
         return;

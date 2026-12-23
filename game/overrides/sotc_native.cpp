@@ -4777,12 +4777,14 @@ namespace sotc_native
         // modelDisp to its return (it can leave on a continuation).
         const uint32_t ra = GPR_U32(ctx, 31), sp = GPR_U32(ctx, 29);
         g_modelDisp(rdram, ctx, runtime);
+        runtime->eeScheduler().leaveIfTransferred();
         while (!(ctx->pc == ra && GPR_U32(ctx, 29) == sp))
         {
             PS2Runtime::RecompiledFunction next = runtime->hasFunction(ctx->pc) ? runtime->lookupFunction(ctx->pc) : nullptr;
             if (!next)
                 break;
             next(rdram, ctx, runtime);
+            runtime->eeScheduler().leaveIfTransferred();
         }
         ++checks;
         if ((ctx->vu0_clip_flags & 0xFFFFFFu) != (clipMine & 0xFFFFFFu))

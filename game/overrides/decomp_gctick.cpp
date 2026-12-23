@@ -24,6 +24,7 @@
 #include "sotc_decomp.h"
 
 #include "ps2_runtime_macros.h"
+#include "runtime/ee_scheduler.h"
 #include "runtime/ps2_memory.h"
 
 #include <cstring>
@@ -82,6 +83,7 @@ namespace decomp_gctick
         ctx->pc = sotc_decomp::jalTarget(rdram, 0x001C81E0u);
         PS2Runtime::RecompiledFunction count = runtime->guestFunctionAt(ctx->pc);
         (count ? count : runtime->lookupFunction(ctx->pc))(rdram, ctx, runtime);
+        runtime->eeScheduler().leaveIfTransferred();
         const uint64_t now = GPR_U64(ctx, 2);
         const uint64_t elapsed = now - ram.u64(0x0026D990u);
         const int64_t e = static_cast<int64_t>(elapsed);

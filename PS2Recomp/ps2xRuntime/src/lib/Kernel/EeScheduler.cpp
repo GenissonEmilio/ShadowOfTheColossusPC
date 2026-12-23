@@ -143,6 +143,9 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
         m_gateEnabled = !(gate && gate[0] == '0');
         const char *direct = std::getenv("PS2X_DIRECT_DISPATCH");
         m_runtime.m_directDispatch = !(direct && direct[0] == '0');
+        const char *returns = std::getenv("PS2X_EE_RETURN_TRANSFER");
+        m_returnTransferEnabled = !(returns && returns[0] == '0');
+        m_returnTransfer = false;
     }
     m_runtime.memory().setEeClockSync([](void *self)
                                       { static_cast<EeScheduler *>(self)->syncAccounting(); },
@@ -161,6 +164,9 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
     m_eventSequence = 0;
     m_invocationSequence = 0;
     m_vsyncTick = 0;
+    m_vblankWoken.clear();
+    m_vblankFirstInvocation = 1u;
+    m_vblankLastInvocation = 0u;
     m_palVideoMode.store(false, std::memory_order_relaxed);
     m_vsyncFlagAddress = 0;
     m_vsyncTickAddress = 0;
@@ -819,7 +825,7 @@ void EeScheduler::sleepCurrent()
         setReturnS32(&self->activeContext(), KE_OK);
         return;
     }
-    blockCurrent(EeWaitState{EeWaitReason::Sleep, std::monostate{}});
+    blockCurrentAtSyscallEnd(EeWaitState{EeWaitReason::Sleep, std::monostate{}});
 }
 
 int EeScheduler::wakeupThread(int id, bool interruptSafe)
@@ -986,7 +992,7 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
     m_rescheduleRequested = false;
     m_timeSliceExpired = false;
     publishSnapshot();
-    throw EeDispatcherTransfer{};
+    leaveToDispatcher();
 }
 
 int EeScheduler::createSemaphore(int initCount, int maxCount, uint32_t attr, uint32_t option)
@@ -1101,7 +1107,7 @@ void EeScheduler::waitSemaphore(int id)
     GuestThread *self = currentThread();
     assert(self != nullptr);
     object->waiters.push_back(self->id);
-    blockCurrent(EeWaitState{EeWaitReason::Semaphore, EeSemaphoreWait{id}});
+    blockCurrentAtSyscallEnd(EeWaitState{EeWaitReason::Semaphore, EeSemaphoreWait{id}});
 }
 
 int EeScheduler::createEventFlag(uint32_t initialBits, uint32_t attr, uint32_t option)
@@ -1224,8 +1230,8 @@ void EeScheduler::waitEventFlag(int id, uint32_t bits, uint32_t mode, uint32_t r
         return;
     }
     flag->waiters.push_back(self->id);
-    blockCurrent(EeWaitState{EeWaitReason::EventFlag,
-                             EeEventFlagWait{id, bits, mode, resultAddress}});
+    blockCurrentAtSyscallEnd(EeWaitState{EeWaitReason::EventFlag,
+                                         EeEventFlagWait{id, bits, mode, resultAddress}});
 }
 
 int EeScheduler::setAlarm(uint16_t ticks,
@@ -1913,7 +1919,7 @@ static bool traceScheduler()
     return enabled;
 }
 
-void EeScheduler::blockCurrent(EeWaitState wait)
+void EeScheduler::parkCurrent(EeWaitState wait)
 {
     GuestThread *self = currentThread();
     assert(self != nullptr);
@@ -1930,7 +1936,27 @@ void EeScheduler::blockCurrent(EeWaitState wait)
     self->status = self->suspendCount == 0 ? EeThreadStatus::Waiting : EeThreadStatus::WaitingSuspended;
     m_currentThreadId = 0;
     publishSnapshot();
+}
+
+void EeScheduler::blockCurrent(EeWaitState wait)
+{
+    parkCurrent(std::move(wait));
     throw EeDispatcherTransfer{};
+}
+
+void EeScheduler::blockCurrentAtSyscallEnd(EeWaitState wait)
+{
+    parkCurrent(std::move(wait));
+    leaveToDispatcher();
+}
+
+void EeScheduler::leaveToDispatcher()
+{
+    if (!m_returnTransfer)
+        throw EeDispatcherTransfer{};
+    // The generated callers see it as they do after a checkpoint
+    // (PS2Runtime::callGuest) and return to run().
+    m_unwinding = true;
 }
 
 void EeScheduler::makeReady(GuestThread &item, int result, bool interruptSafe)
@@ -1954,6 +1980,12 @@ void EeScheduler::makeReady(GuestThread &item, int result, bool interruptSafe)
     {
         item.status = EeThreadStatus::Suspended;
         return;
+    }
+    if (const GuestThread *waker = currentThread(); waker && !waker->invocations.empty())
+    {
+        const uint64_t sequence = waker->invocations.back().sequence;
+        if (sequence >= m_vblankFirstInvocation && sequence <= m_vblankLastInvocation)
+            m_vblankWoken.push_back(item.id);
     }
     enqueueReady(item);
     requestPreemptionIfHigher(item, interruptSafe);
@@ -2138,6 +2170,9 @@ void EeScheduler::processEvent(const EeEvent &event)
         break;
     case EeEventType::VBlankStart:
         ++m_vsyncTick;
+        m_vblankHostTime = std::chrono::steady_clock::now();
+        m_vblankWoken.clear();
+        m_vblankFirstInvocation = m_invocationSequence + 1u;
         m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
         ps2_stats::vblanks.store(m_vsyncTick, std::memory_order_relaxed);
         // The frame the game shows now: queue its capture after every GS
@@ -2177,6 +2212,7 @@ void EeScheduler::processEvent(const EeEvent &event)
             queueInvocation(std::move(invocation));
         }
         dispatchIrq(false, 2u);
+        m_vblankLastInvocation = m_invocationSequence;
         break;
     case EeEventType::ExternalWake:
         completeExternalWait(event.id, event.value, KE_OK);
@@ -2408,6 +2444,9 @@ void EeScheduler::syncCyclesToHostClock()
             m_hostClockBase += std::chrono::microseconds((lag - maxLag) * 1000000ull / kEeClockHz);
             lag = maxLag;
         }
+        // Stop at the next VBlank: a guest thread that counts VBlanks must see
+        // each one. The rest of the lag is taken at the next wait.
+        lag = std::min(lag, cyclesToNextVBlank());
         while (lag != 0u)
         {
             const uint64_t step = std::min(lag, periodCycles);
@@ -2417,9 +2456,52 @@ void EeScheduler::syncCyclesToHostClock()
     }
 }
 
+// How far waits may pull the clock before the next VBlank is handled. On a
+// late host two VBlanks can be due together. The game's VBlank thread waits on
+// a one-slot queue, so handling both at once would lose one: the game's VBlank
+// count (cutscene camera cuts) then falls behind its real-time clock.
+uint64_t EeScheduler::cyclesToNextVBlank()
+{
+    uint64_t vblankCycle = 0u;
+    {
+        std::lock_guard lock(m_eventMutex);
+        for (const ScheduledEvent &item : m_deadlines)
+        {
+            if (item.event.type == EeEventType::VBlankStart &&
+                (vblankCycle == 0u || item.deadlineCycle < vblankCycle))
+                vblankCycle = item.deadlineCycle;
+        }
+    }
+    if (vblankCycle == 0u)
+        return std::numeric_limits<uint64_t>::max();
+    if (vblankCycle <= m_eeCycle)
+        return 0u;
+    // Time stands still until the threads that the VBlank interrupt woke wait
+    // again, for at most the frame they would have had on the console. Their
+    // own cycles could otherwise reach the next VBlank. Threads those wake in
+    // turn (the game's main thread) do not count: they may need a whole frame.
+    if (std::chrono::steady_clock::now() - m_vblankHostTime < vblankPeriod() && vblankWorkPending())
+        return 0u;
+    return vblankCycle - m_eeCycle;
+}
+
+bool EeScheduler::vblankWorkPending()
+{
+    if (!m_pendingInvocations.empty())
+        return true;
+    return std::any_of(m_vblankWoken.begin(), m_vblankWoken.end(), [this](int id) {
+        const GuestThread *woken = thread(id);
+        // The current thread is about to wait: this runs from its block.
+        return woken && id != m_currentThreadId &&
+               (woken->status == EeThreadStatus::Ready || woken->status == EeThreadStatus::Running);
+    });
+}
+
 void EeScheduler::idleWait()
 {
     assertExecutor();
+    if (m_currentThreadId == 0)
+        return; // the poll before it switched threads
     if (!m_hostClockSync || !m_pendingInvocations.empty() || m_pendingEeTimerInterrupts != 0u)
         return;
     for (const auto &queue : m_readyQueues)
