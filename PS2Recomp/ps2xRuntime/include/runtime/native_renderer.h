@@ -226,6 +226,10 @@ namespace native_renderer
     bool validateState(const std::vector<uint8_t> &data, std::string &error);
     bool restoreState(const std::vector<uint8_t> &data, std::string &error);
     bool buildAsync(std::vector<uint64_t> ids, std::function<void()> work, std::function<void()> finish);
+    // Whether a build making about `bytes` is done at once by the caller: the
+    // worker is off, or it fits what is left of this frame's
+    // tuning().asyncInlineKb (and is taken from it).
+    bool buildInline(uint64_t bytes);
 
     // Draws of one frame: `clip` (column-major) takes model space to clip
     // space with x, y and w as the game's projection gives them (x/w, y/w in
@@ -419,6 +423,9 @@ namespace native_renderer
                                     bool waitForFreshFrame = false);
     void releasePresentationFrame(uint32_t texture);
     bool sharedFrameReady();
+    // Sleeps until a shared frame newer than `revision` is published, at most
+    // `timeoutUs`. False when none came (or this backend shares none).
+    bool waitPresentationFrame(uint64_t revision, uint32_t timeoutUs);
 #endif
 
     // The frame timing log (Debug 'Frame timing log', SOTC_FRAME_LOG): what

@@ -297,6 +297,11 @@ const char *androidToast()
     const auto badge = androidBadge.load(std::memory_order_acquire);
     return badge < badgeCount && !externalQuiet() ? badges[badge].id : nullptr;
 }
+
+bool drawsToast()
+{
+    return (shown || !toastQueue.empty()) && !androidOverlay.load(std::memory_order_acquire);
+}
 #endif
 
 void draw(bool menuOpen)

@@ -31,3 +31,11 @@ timeout --kill-after=3s 15s artifacts/state-menu-check/linux-desktop-fullscreen
 g++ -std=c++20 -O1 -IPS2Recomp/ps2xRuntime/include -IPS2Recomp/ps2xRuntime/src/lib/native \
   tests/native/frame_output.cpp -pthread -o artifacts/state-menu-check/frame-output
 timeout --kill-after=3s 15s artifacts/state-menu-check/frame-output
+g++ -std=c++20 -O1 -DPS2X_DESKTOP_VIDEO -ffunction-sections -fdata-sections \
+  -IPS2Recomp/ps2xRuntime/include -IPS2Recomp/ps2xRuntime/src/lib -IPS2Recomp/ps2xRuntime/src/lib/native -I"$kit/source/raylib" \
+  tests/native/async_builds.cpp PS2Recomp/ps2xRuntime/src/lib/native/native_renderer.cpp \
+  -Wl,--gc-sections -pthread -o artifacts/state-menu-check/async-builds
+timeout --kill-after=3s 15s artifacts/state-menu-check/async-builds
+g++ -std=c++20 -O1 -IPS2Recomp/ps2xRuntime/src/lib \
+  tests/native/host_file_reader.cpp -pthread -o artifacts/state-menu-check/host-file-reader
+timeout --kill-after=3s 15s artifacts/state-menu-check/host-file-reader

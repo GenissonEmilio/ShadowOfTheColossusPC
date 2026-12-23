@@ -613,10 +613,13 @@ namespace sotc_native
     // (the NTO2 swizzled levels), by page: a page is 8 KB in every format;
     // within one, an 8-bit pixel's byte (128 x 64), a 4-bit pixel's nibble
     // (128 x 128), and which 32-bit pixel (64 x 32) holds a byte. Made once
-    // from the GS's own address functions.
+    // from the GS's own address functions. `from8` / `from4` join the two for
+    // a whole page: which of the 8192 bytes uploaded (32 rows of 64 pixels)
+    // each pixel reads, for 4-bit times two plus which nibble.
     struct SwizzleTables
     {
         uint16_t t8[64 * 128], t4[128 * 128], inv32[2048];
+        uint16_t from8[64 * 128], from4[128 * 128];
     };
     const SwizzleTables &swizzleTables()
     {
@@ -632,6 +635,11 @@ namespace sotc_native
             for (uint32_t y = 0; y < 32u; ++y)
                 for (uint32_t x = 0; x < 64u; ++x)
                     t->inv32[GSPSMCT32::addrPSMCT32(0, 1, x, y) >> 2] = static_cast<uint16_t>(x | (y << 6));
+            const auto uploaded = [t](uint32_t address) { return t->inv32[address >> 2] * 4u + (address & 3u); };
+            for (uint32_t i = 0; i < 64u * 128u; ++i)
+                t->from8[i] = static_cast<uint16_t>(uploaded(t->t8[i]));
+            for (uint32_t i = 0; i < 128u * 128u; ++i)
+                t->from4[i] = static_cast<uint16_t>(uploaded(t->t4[i] >> 1) * 2u + (t->t4[i] & 1u));
             return t;
         }();
         return *tables;
@@ -742,6 +750,30 @@ namespace sotc_native
                 else
                     for (uint32_t i = 0; i < w * h; ++i)
                         o[i] = palette[in[i]];
+            }
+            else if (w >= 128u && h >= (psm == 0x14u ? 128u : 64u) && avail >= (psm == 0x14u ? static_cast<size_t>(w) * h / 2u : static_cast<size_t>(w) * h))
+            {
+                // Whole pages: the upload and the read agree on where each
+                // page is, so one table says which byte of it a pixel takes.
+                const uint32_t shift = log2u(w / 128u); // pages a row
+                const uint32_t pageRows = psm == 0x14u ? 128u : 64u;
+                uint32_t *o = reinterpret_cast<uint32_t *>(out);
+                for (uint32_t y = 0; y < h; ++y)
+                {
+                    const uint8_t *page = in + ((static_cast<size_t>(y / pageRows) * 8192u) << shift);
+                    const uint16_t *row = (psm == 0x14u ? tables.from4 : tables.from8) + (y % pageRows) * 128u;
+                    for (uint32_t x = 0; x < w; x += 128u, page += 256u)
+                        if (psm == 0x14u)
+                            for (uint32_t i = 0; i < 128u; ++i)
+                            {
+                                const uint32_t n = row[i], from = n >> 1;
+                                const uint32_t b = page[((from & 0x1F00u) << shift) + (from & 0xFFu)];
+                                *o++ = palette[(n & 1u) ? (b >> 4) : (b & 15u)];
+                            }
+                        else
+                            for (uint32_t i = 0; i < 128u; ++i)
+                                *o++ = palette[page[((row[i] & 0x1F00u) << shift) + (row[i] & 0xFFu)]];
+                }
             }
             else
             {
@@ -1049,11 +1081,16 @@ namespace sotc_native
             native_renderer::uploadTexture(drawKey, texture.width, texture.height, texture.pixels.data(), texture.levels);
             return drawKey;
         };
-        // Decode on the worker and upload on the render thread.
+        // Decode on the worker and upload on the render thread. With a budget
+        // for the frame's own time (Android) a small texture is made at once;
+        // one from a texture pack never is (a file read and unpacked).
+        const uint64_t pixels = static_cast<uint64_t>(width) * height;
+        const bool atOnce = buttonAtlas || changedInPlace ||
+                            (sotc_texture_mods::replacements().empty() && native_renderer::buildInline(pixels * 4u + pixels * 4u / 3u));
         auto out = std::make_shared<sotc_texture_mods::Texture>();
         auto ok = std::make_shared<bool>(false);
         // The small button atlas is needed in this frame when a device changes.
-        if (!buttonAtlas && !changedInPlace && native_renderer::buildAsync({drawKey}, [decode, out, ok] { *ok = decode(*out); },
+        if (!atOnce && native_renderer::buildAsync({drawKey}, [decode, out, ok] { *ok = decode(*out); },
                                         [out, ok, finish]
                                         {
                                             if (*ok)
@@ -4797,7 +4834,8 @@ namespace sotc_native
             std::vector<native_renderer::Vertex> vertices, second;
             SkinnedPacket packet;
         };
-        if (!native_renderer::tuning().asyncBuilds)
+        // A packet's bytes grow about eight times on the way to triangles.
+        if (native_renderer::buildInline(static_cast<uint64_t>(size) * 8u))
             return false;
         auto job = std::make_shared<Job>();
         job->base = data & ~3u;

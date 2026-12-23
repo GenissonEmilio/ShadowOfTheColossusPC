@@ -13,11 +13,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <future>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace
@@ -305,7 +308,21 @@ void checkPresentation(bool shared)
                 after.sharedAcquires == before.sharedAcquires + shared &&
                 after.readyFenceSubmissions == before.readyFenceSubmissions + shared,
             "one produced frame and one shared lease are counted without counting a repeated read");
+    // The window keeps its picture on the panel and sleeps until the next one.
+    const auto sleepStart = native_renderer::nowUs();
+    require(!native_renderer::waitPresentationFrame(revision, 20000) && native_renderer::nowUs() - sleepStart >= 19000,
+            "with nothing new the window sleeps for the whole refresh");
     if (!shared) return;
+    {
+        auto window = std::async(std::launch::async, [shown = revision] {
+            const auto start = native_renderer::nowUs();
+            return native_renderer::waitPresentationFrame(shown, 5000000) && native_renderer::nowUs() - start < 4000000;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        bands(kSide, upper, lower);
+        require(window.get(), "a published frame wakes the window at once");
+        require(native_renderer::waitPresentationFrame(revision, 0), "a frame already there needs no sleep");
+    }
 
     for (const uint32_t side : {kSide, kSide + 16, kSide + 16})
     {
