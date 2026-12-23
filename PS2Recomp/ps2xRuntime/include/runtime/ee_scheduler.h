@@ -351,7 +351,8 @@ public:
     // guest thread switched away inside one, so leave with the exception.
     void leaveIfTransferred() const
     {
-        if (m_currentThreadId == 0)
+        // No current thread alone is also a call made outside run().
+        if (m_unwinding && m_currentThreadId == 0)
             throw EeDispatcherTransfer{};
     }
 
