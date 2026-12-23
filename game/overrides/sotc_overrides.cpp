@@ -521,13 +521,23 @@ namespace
         // The count goes back when a state is loaded.
         if (tick >= g_lastFrameRelease && tick < g_lastFrameRelease + interval)
             return; // the GP thread calls again at the next VBlank
-        std::array<uint8_t, 32> queue;
-        std::memcpy(queue.data(), rdram + kFrameQueue, queue.size());
-        g_gpReleaseFrame(rdram, ctx, runtime);
         // With the option, count from the frames that really started: a call
         // that finds no message (a late frame) must not hold the next one.
-        if (fixed || std::memcmp(queue.data(), rdram + kFrameQueue, queue.size()) != 0)
-            g_lastFrameRelease = tick;
+        // Noted on the way out, however that is: receiving the message wakes
+        // the main thread, and switching to it can leave by an exception.
+        struct Note
+        {
+            const uint8_t *queue;
+            uint64_t tick;
+            std::array<uint8_t, 32> before;
+            ~Note()
+            {
+                if (fixed || std::memcmp(before.data(), queue, before.size()) != 0)
+                    g_lastFrameRelease = tick;
+            }
+        } note{rdram + kFrameQueue, tick, {}};
+        std::memcpy(note.before.data(), note.queue, note.before.size());
+        g_gpReleaseFrame(rdram, ctx, runtime);
     }
 
     // SOTC_LOG_SG2=1: which commands the EE's sound engine sends its IOP
