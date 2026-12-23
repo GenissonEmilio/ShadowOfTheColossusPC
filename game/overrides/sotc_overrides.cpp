@@ -9,6 +9,7 @@
 #include "ps2_runtime_macros.h"
 #include "game_overrides.h"
 #include "runtime/ee_scheduler.h"
+#include "runtime/native_tuning.h"
 #include "runtime/save_state_archive.h"
 #include "ps2x/iop/iop_subsystem.h"
 #include "runtime/ps2_stats.h"
@@ -500,18 +501,33 @@ namespace
     // frame, calls 0x1c8078, which receives that message and lets the next
     // frame start. Nothing caps the rate (60, 30, 20... as drawing allows).
     // SOTC_FRAME_INTERVAL=<n>: release a frame only n VBlanks after the
-    // previous one at the earliest (2 = steady 30 fps).
+    // previous one at the earliest (2 = steady 30 fps). On Android the "Cap
+    // at 30 fps" option does the same: it only held the picture, while the
+    // phone went on computing and drawing the frames in between.
     constexpr uint32_t kGpReleaseFrame = 0x001C8078u;
+    constexpr uint32_t kFrameQueue = 0x0026D9A8u;
     PS2Runtime::RecompiledFunction g_gpReleaseFrame = nullptr;
 
     void gpReleaseFrameHook(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        static const uint64_t interval = std::strtoull(std::getenv("SOTC_FRAME_INTERVAL"), nullptr, 10);
+        static const char *const fixed = std::getenv("SOTC_FRAME_INTERVAL");
+        static const uint64_t fixedInterval = fixed ? std::strtoull(fixed, nullptr, 10) : 0u;
+#if defined(__ANDROID__)
+        const uint64_t interval = fixed ? fixedInterval : native_renderer::tuning().frameCap30 ? 2u : 0u;
+#else
+        const uint64_t interval = fixedInterval;
+#endif
         const uint64_t tick = runtime->eeScheduler().currentVSyncTick();
-        if (tick < g_lastFrameRelease + interval)
+        // The count goes back when a state is loaded.
+        if (tick >= g_lastFrameRelease && tick < g_lastFrameRelease + interval)
             return; // the GP thread calls again at the next VBlank
-        g_lastFrameRelease = tick;
+        std::array<uint8_t, 32> queue;
+        std::memcpy(queue.data(), rdram + kFrameQueue, queue.size());
         g_gpReleaseFrame(rdram, ctx, runtime);
+        // With the option, count from the frames that really started: a call
+        // that finds no message (a late frame) must not hold the next one.
+        if (fixed || std::memcmp(queue.data(), rdram + kFrameQueue, queue.size()) != 0)
+            g_lastFrameRelease = tick;
     }
 
     // SOTC_LOG_SG2=1: which commands the EE's sound engine sends its IOP
@@ -867,7 +883,12 @@ namespace
             g_sg2RemoteTick = runtime.lookupFunction(0x001D21E8u);
             runtime.registerFunction(0x001D21E8u, sg2RemoteTickHook);
         }
-        if (std::getenv("SOTC_FRAME_INTERVAL") && runtime.hasFunction(kGpReleaseFrame))
+#if defined(__ANDROID__)
+        constexpr bool pacedFrames = true;
+#else
+        const bool pacedFrames = std::getenv("SOTC_FRAME_INTERVAL") != nullptr;
+#endif
+        if (pacedFrames && runtime.hasFunction(kGpReleaseFrame))
         {
             g_gpReleaseFrame = runtime.lookupFunction(kGpReleaseFrame);
             runtime.registerFunction(kGpReleaseFrame, gpReleaseFrameHook);
