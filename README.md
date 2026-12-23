@@ -39,7 +39,7 @@ leave the campaign language as provided by the disc.
 [Graphics settings and 17 campaign achievements](PS2Recomp/android/README.md#port-options)
 [Android controls and options](PS2Recomp/android/README.md#controls)
 
-![Opening shrine in adaptive fullscreen on Android with touch controls](docs/android-widescreen.png)
+<img width="2772" height="1280" alt="Screenshot_2026-12-23-14-41-05-325_com genisson sotc mobile" src="https://github.com/user-attachments/assets/f5ccb999-289d-44d9-845a-18ecae26ee9c" />
 
 ## How it works
 
