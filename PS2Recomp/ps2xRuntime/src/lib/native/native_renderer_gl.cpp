@@ -67,6 +67,14 @@ extern "C" unsigned int _newlib_heap_size_user;      // ps2_vita_runtime.cpp
 #else
 #define PS2X_GL_MESH_VAO 0
 #endif
+// Kept plain meshes share large vertex buffers ("pages"), one vertex array
+// each: changing mesh no longer rebinds the vertex layout (~1,300 binds a
+// frame in SotC's shrine on Android).
+#if PS2X_GL_MESH_VAO
+#define PS2X_GL_MESH_POOL 1
+#else
+#define PS2X_GL_MESH_POOL 0
+#endif
 #if defined(PS2X_NATIVE_GL_DESKTOP) || defined(__ANDROID__)
 #define PS2X_NATIVE_GL_SHARED 1
 #include "shared_presentation_slot.h"
@@ -773,6 +781,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         // first draw: one bind per mesh change instead of 13 GL calls.
         mutable GLuint vao = 0;
 #endif
+#if PS2X_GL_MESH_POOL
+        // 1 + the page holding a kept plain mesh's vertices from `first`
+        // (`buffer` is then the page's); 0: the mesh has its own buffer.
+        uint32_t page = 0;
+#endif
         uint64_t frame = 0;   // the arena it went into (debugging)
         uint64_t used = 0;    // the last frame that drew it (eviction)
         uint64_t bytes = 0;
@@ -1022,6 +1035,117 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         GLuint boundVao = 0;
         GLuint arenaVaos[3][2] = {}; // by arena buffer, plain or skinned
         std::vector<GLuint> deadVaos;
+#endif
+#if PS2X_GL_MESH_POOL
+        struct MeshPage
+        {
+            GLuint buffer = 0, vao = 0;
+            uint32_t capacity = 0, top = 0;                      // in vertices
+            std::vector<std::pair<uint32_t, uint32_t>> free;     // (first, count), sorted, merged
+        };
+        struct DeadRange
+        {
+            uint64_t frame;
+            uint32_t page, first, count;
+        };
+        static constexpr uint32_t kPageVertices = 1u << 16;      // 2.4 MB of plain vertices: a driver that copies a page in use copies little
+        std::vector<MeshPage> meshPages;
+        std::vector<DeadRange> deadRanges; // reused once the GPU can no longer read them
+        bool poolAllocate(uint32_t count, uint32_t &page, uint32_t &first)
+        {
+            if (!count)
+                return false;
+            for (uint32_t i = 0; i < meshPages.size(); ++i)
+            {
+                MeshPage &p = meshPages[i];
+                for (auto it = p.free.begin(); it != p.free.end(); ++it)
+                {
+                    if (it->second < count)
+                        continue;
+                    page = i;
+                    first = it->first;
+                    it->first += count;
+                    it->second -= count;
+                    if (!it->second)
+                        p.free.erase(it);
+                    return true;
+                }
+                if (p.capacity - p.top >= count)
+                {
+                    page = i;
+                    first = p.top;
+                    p.top += count;
+                    return true;
+                }
+            }
+            MeshPage p;
+            p.capacity = std::max(kPageVertices, count);
+            glGenBuffers(1, &p.buffer);
+            if (!p.buffer)
+                return false;
+            glBindBuffer(GL_ARRAY_BUFFER, p.buffer);
+            glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(p.capacity) * sizeof(native_renderer::Vertex), nullptr, GL_STATIC_DRAW);
+            if (glGetError() != GL_NO_ERROR)
+            {
+                glDeleteBuffers(1, &p.buffer);
+                return false;
+            }
+            p.top = count;
+            page = static_cast<uint32_t>(meshPages.size());
+            first = 0;
+            meshPages.push_back(std::move(p));
+            return true;
+        }
+        void poolFree(uint32_t page, uint32_t first, uint32_t count)
+        {
+            MeshPage &p = meshPages[page];
+            if (first + count == p.top)
+            {
+                p.top = first;
+                // A free range now ending at the top joins it.
+                while (!p.free.empty() && p.free.back().first + p.free.back().second == p.top)
+                {
+                    p.top = p.free.back().first;
+                    p.free.pop_back();
+                }
+                return;
+            }
+            auto it = std::lower_bound(p.free.begin(), p.free.end(), std::make_pair(first, 0u));
+            it = p.free.insert(it, {first, count});
+            if (std::next(it) != p.free.end() && it->first + it->second == std::next(it)->first)
+            {
+                it->second += std::next(it)->second;
+                p.free.erase(std::next(it));
+            }
+            if (it != p.free.begin() && std::prev(it)->first + std::prev(it)->second == it->first)
+            {
+                std::prev(it)->second += it->second;
+                p.free.erase(it);
+            }
+        }
+        // The mesh's range goes back to its page three frames on (the arena's
+        // rotation): the frames in flight may still read it.
+        void releasePooled(Mesh &mesh)
+        {
+            if (!mesh.page)
+                return;
+            deadRanges.push_back({arenaFrame, mesh.page - 1u, mesh.first, mesh.count});
+            mesh.page = 0;
+            mesh.buffer = 0;
+            mesh.first = 0;
+        }
+        void freeDeadRanges()
+        {
+            size_t kept = 0;
+            for (const DeadRange &d : deadRanges)
+            {
+                if (d.frame + 3u <= arenaFrame)
+                    poolFree(d.page, d.first, d.count);
+                else
+                    deadRanges[kept++] = d;
+            }
+            deadRanges.resize(kept);
+        }
 #endif
         // Uniform locations by (program, name): the names are string literals,
         // so their address is the key (no string built per call: that was 41%
@@ -2778,6 +2902,21 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         // arena's for a dynamic one. Made the first time it is drawn.
         void bindMeshVertices(const Mesh &mesh)
         {
+#if PS2X_GL_MESH_POOL
+            if (mesh.page)
+            {
+                MeshPage &p = meshPages[mesh.page - 1u];
+                if (!p.vao)
+                {
+                    glGenVertexArrays(1, &p.vao);
+                    bindVao(p.vao);
+                    glBindBuffer(GL_ARRAY_BUFFER, p.buffer);
+                    setMeshAttributes(false);
+                }
+                bindVao(p.vao);
+                return;
+            }
+#endif
             GLuint &v = mesh.dynamic ? arenaVaos[arenaIndex][mesh.skinned ? 1 : 0] : mesh.vao;
             if (v)
             {
@@ -2904,10 +3043,31 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
         mesh.used = arenaFrame;
         mesh.dynamic = mesh.indexed = mesh.skinned = false;
-        if (!mesh.buffer)
-            glGenBuffers(1, &mesh.buffer);
-        glBindBuffer(GL_ARRAY_BUFFER, mesh.buffer);
-        glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(count * sizeof(native_renderer::Vertex)), vertices, GL_STATIC_DRAW);
+#if PS2X_GL_MESH_POOL
+        releasePooled(mesh);
+        uint32_t page = 0, first = 0;
+        if (poolAllocate(count, page, first))
+        {
+            if (mesh.buffer)
+                deadBuffers.push_back(mesh.buffer); // its own buffer from before
+            if (mesh.indexBuffer)
+                deadBuffers.push_back(mesh.indexBuffer);
+            mesh.indexBuffer = 0;
+            mesh.page = page + 1u;
+            mesh.first = first;
+            mesh.buffer = meshPages[page].buffer;
+            glBindBuffer(GL_ARRAY_BUFFER, mesh.buffer);
+            glBufferSubData(GL_ARRAY_BUFFER, static_cast<GLintptr>(first) * sizeof(native_renderer::Vertex),
+                            static_cast<GLsizeiptr>(count) * sizeof(native_renderer::Vertex), vertices);
+        }
+        else
+#endif
+        {
+            if (!mesh.buffer)
+                glGenBuffers(1, &mesh.buffer);
+            glBindBuffer(GL_ARRAY_BUFFER, mesh.buffer);
+            glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(count * sizeof(native_renderer::Vertex)), vertices, GL_STATIC_DRAW);
+        }
         mesh.count = count;
         meshAlphaBounds(mesh, count, [&](uint32_t i) {
             return std::array<uint8_t, 2>{vertices[i].a, vertices[i].a};
@@ -2945,6 +3105,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         releaseVao(mesh); // the layout may change (plain or skinned)
 #endif
         mesh.used = arenaFrame;
+#if PS2X_GL_MESH_POOL
+        releasePooled(mesh); // its own buffers below
+#endif
         mesh.dynamic = false;
         mesh.skinned = true;
         mesh.indexed = true;
@@ -3083,6 +3246,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
         if (!deadBuffers.empty())
             glDeleteBuffers(static_cast<GLsizei>(deadBuffers.size()), deadBuffers.data());
+#if PS2X_GL_MESH_POOL
+        freeDeadRanges();
+#endif
         if (!deadTextures.empty())
             glDeleteTextures(static_cast<GLsizei>(deadTextures.size()), deadTextures.data());
         deadBuffers.clear();
@@ -3093,6 +3259,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             Mesh &mesh = meshes[f.id];
 #if PS2X_GL_MESH_VAO
             releaseVao(mesh);
+#endif
+#if PS2X_GL_MESH_POOL
+            releasePooled(mesh); // its vertices are in the arena now
 #endif
             mesh.dynamic = true;
             mesh.frame = arenaFrame;
@@ -3470,7 +3639,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 // to glDrawArrays (vitaGL keeps a pointer offset in GXM's 16-bit
                 // attribute offset: past 64 KB it read garbage).
                 const size_t base = 0u;
+#if PS2X_GL_MESH_POOL
+                const GLint firstVertex = mesh->second.dynamic || mesh->second.page ? static_cast<GLint>(mesh->second.first) : 0;
+#else
                 const GLint firstVertex = mesh->second.dynamic ? static_cast<GLint>(mesh->second.first) : 0;
+#endif
                 const GLuint vertexBuffer = mesh->second.dynamic ? arenaBuffers[arenaIndex] : mesh->second.buffer;
 #if PS2X_GL_MESH_VAO
                 (void)base;
@@ -5615,6 +5788,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 else
                 {
                     auto it = r->meshes.find(c.id);
+#if PS2X_GL_MESH_POOL
+                    r->releasePooled(it->second);
+#endif
                     if (it->second.buffer)
                         r->deadBuffers.push_back(it->second.buffer);
                     if (it->second.indexBuffer)

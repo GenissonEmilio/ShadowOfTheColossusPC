@@ -549,6 +549,54 @@ void checkMixedVertexAlphaDepth()
     pixelIs(grouped, kSide, 48, 40, {0, 0, 220, 255}, "the final low-alpha triangle leaves depth available");
 }
 
+void checkKeptMeshes()
+{
+    // Kept meshes (on Android: ranges of shared vertex pages) draw their own
+    // vertices; a replaced mesh's old range is reused only after the frames
+    // that may still read it, and reusing it leaves the other meshes intact.
+    DrawState state;
+    state.blend = native_renderer::Blend::Opaque;
+    state.order = 2;
+    const Pixel green{0, 180, 0, 64}, blue{0, 0, 220, 64};
+    const auto band = [](float bottom, float top, Pixel colour) {
+        return std::array<Vertex, 6>{vertex(-1, bottom, 2, colour), vertex(1, bottom, 2, colour), vertex(1, top, 2, colour),
+                                     vertex(-1, bottom, 2, colour), vertex(1, top, 2, colour), vertex(-1, top, 2, colour)};
+    };
+    constexpr uint64_t lowerId = 1u << 20, upperId = lowerId + 1, spareId = lowerId + 2, lateId = lowerId + 3;
+    for (int frame = 0; frame < 8; ++frame)
+    {
+        native_renderer::beginFrame();
+        if (frame == 0)
+        {
+            const auto l = band(-1, 0, lower), u = band(0, 1, upper);
+            native_renderer::uploadMesh(lowerId, l.data(), 6);
+            native_renderer::uploadMesh(upperId, u.data(), 6);
+        }
+        if (frame == 2)
+        {
+            const auto l = band(-1, 0, green), spare = band(-1, 1, blue);
+            native_renderer::uploadMesh(lowerId, l.data(), 6);
+            native_renderer::uploadMesh(spareId, spare.data(), 6);
+        }
+        if (frame == 6)
+        {
+            const auto late = band(-1, -0.5f, blue); // may take the lower band's first range now
+            native_renderer::uploadMesh(lateId, late.data(), 6);
+        }
+        native_renderer::draw(lowerId, projection, state);
+        native_renderer::draw(upperId, projection, state);
+        if (frame >= 6)
+            native_renderer::draw(lateId, projection, state);
+        finish(kSide);
+        const auto pixels = diagnosticFrame(kSide);
+        pixelIs(pixels, kSide, 32, 0, {216, 48, 72, 126}, "a kept mesh keeps its vertices while others change");
+        pixelIs(pixels, kSide, 32, 40, frame < 2 ? Pixel{32, 104, 192, 193} : Pixel{0, 180, 0, 128},
+                "a replaced kept mesh draws its new vertices");
+        if (frame >= 6)
+            pixelIs(pixels, kSide, 32, kSide - 1, {0, 0, 220, 128}, "a reused range draws the new mesh");
+    }
+}
+
 void checkEffectTargets()
 {
     const auto rectangle = [](float left, float bottom, float right, float top, float depth, Pixel color, const DrawState &state) {
@@ -643,6 +691,7 @@ int main(int argc, char **argv)
     checkAlphaDepth(true);
     checkPairedAlphaDepth();
     checkMixedVertexAlphaDepth();
+    checkKeptMeshes();
     checkEffectTargets();
     std::printf("PASS: native Android GLES renderer, %s presentation and alpha/depth ordering\n", shared ? "shared" : "CPU");
 }
