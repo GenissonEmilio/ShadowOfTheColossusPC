@@ -3,6 +3,7 @@
 import argparse
 import io
 from pathlib import Path
+import re
 import struct
 import tempfile
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ import zipfile
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from stage_on_device_kit import LLVM, PYTHON, REPO, native, sha256
+from stage_on_device_kit import GUEST_HEADERS, LLVM, PYTHON, REPO, guest_headers, kit_headers, native, sha256
 from verify_on_device_apk import REQUIRED_KIT_ENTRIES, VULKAN_KIT_ENTRY, verify_kit
 
 sys.path.insert(0, str(REPO / "tools"))
@@ -37,6 +38,53 @@ class KitTests(unittest.TestCase):
                       "tools/output/register_functions.cpp", "../payload", "tools\\payload"):
             with self.subTest(entry=entry), self.assertRaises(ValueError):
                 self.verify_entries(entry)
+
+    def test_kit_carries_only_the_headers_game_code_reaches(self):
+        # A header in the kit that game code never sees would recompile the
+        # whole game on the phone each time an update changes it.
+        runtime = REPO / "PS2Recomp/ps2xRuntime"
+        kernel = runtime / "src/lib/Kernel"
+        with tempfile.TemporaryDirectory() as scratch:
+            stage = Path(scratch)
+            for name in ("android_guest_memory.h", "sse2neon.h"):
+                (stage / name).write_bytes(b"#pragma once\n")
+            headers = kit_headers(runtime / "include", REPO / "PS2Recomp/ps2xIOP/include", kernel, stage)
+            reached = guest_headers(headers)
+        for name in (*GUEST_HEADERS, "runtime/ps2_memory.h", "Stubs/Unimplemented.h", "sse2neon.h"):
+            self.assertIn(name, reached)
+        for name in ("runtime/native_renderer.h", "runtime/host_menu.h", "Stubs/Helpers/Support.h"):
+            self.assertIn(name, headers)
+            self.assertNotIn(name, reached)
+
+    def test_guest_headers_follow_the_generator_and_the_prefixes(self):
+        java = REPO / "PS2Recomp/android/app/src/main/java/com/genisson/sotc"
+        named = set()
+        for source in (java / "StageObjectCache.java", java / "OnDevicePreparation.java"):
+            named |= set(re.findall(r'#include (?:\\?"|<)([\w./]+\.h)', source.read_text(encoding="utf-8")))
+        for source in (REPO / "PS2Recomp/ps2xRecomp/src").rglob("*.cpp"):
+            # Only what it writes, not what the recompiler itself includes.
+            named |= set(re.findall(r'"#include (?:\\"|<)([\w./]+\.h)', source.read_text(encoding="utf-8")))
+        generated = {"ps2_recompiled_functions.h", "ps2_recompiled_stubs.h"}
+        self.assertTrue(generated <= named)
+        local = {name for name in named if name.startswith(("ps2_", "android_"))}
+        self.assertEqual(local - generated, set(GUEST_HEADERS))
+
+    def test_guest_headers_are_followed_whatever_guards_them(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root / "deep").mkdir()
+            for name in GUEST_HEADERS:
+                (root / name).write_text("#pragma once\n#include <vector>\n", encoding="utf-8")
+            (root / "ps2_runtime.h").write_text('#ifdef NEVER\n  # include "deep/a.h"\n#endif\n', encoding="utf-8")
+            (root / "deep/a.h").write_text('#include "b.h"\n#include "../c.h"\n', encoding="utf-8")
+            for name in ("deep/b.h", "c.h", "host.h"):
+                (root / name).write_text("", encoding="utf-8")
+            self.assertEqual(set(guest_headers(kit_headers(root))), {*GUEST_HEADERS, "deep/a.h", "deep/b.h", "c.h"})
+            (root / "c.h").write_text("#include HEADER\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Computed include"):
+                guest_headers(kit_headers(root))
+            with self.assertRaisesRegex(ValueError, "share a name"):
+                kit_headers(root, root)
 
     def test_alignment(self):
         with tempfile.TemporaryDirectory() as scratch:

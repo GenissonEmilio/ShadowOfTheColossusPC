@@ -255,7 +255,9 @@ namespace
                     name == "SOTC_GL_ALPHA_PHASE_PAIR" || name == "SOTC_GL_ALPHA_FAST" ||
                     name == "SOTC_ANDROID_VULKAN_READBACK" || name == "SOTC_ANDROID_VULKAN_COMPARE" ||
                     name == "SOTC_ANDROID_VULKAN_DIRECT" ||
-                    (name == "SOTC_GL_MEM_LOG" && value == "1"))
+                    name == "SOTC_ASYNC_BUILDS" || name == "SOTC_HOLD_INCOMPLETE" ||
+                    name == "SOTC_ANDROID_HOLD_REPEATS" ||
+                    ((name == "SOTC_GL_MEM_LOG" || name == "SOTC_FRAME_LOG") && value == "1"))
                     setenv(name.c_str(), value.c_str(), 0);
             }
 #if defined(PS2X_HAVE_VULKAN)

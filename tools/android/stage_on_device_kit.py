@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 from pathlib import Path
+import posixpath
+import re
 import shutil
 import struct
 import tarfile
@@ -34,6 +36,10 @@ ANDROID_LIBS = (
 VULKAN_LIB = "libvulkan.so"
 TOOLS = ("build_elf.py", "elfmini.py", "funcmap_elf.py", "gen_config.py", "modimage.py",
          "reconstruct_xff.py", "xff.py", "stub_deny.txt")
+# What the generated game code and the precompiled prefixes name themselves.
+GUEST_HEADERS = ("android_guest_memory.h", "ps2_runtime_macros.h", "ps2_runtime.h",
+                 "ps2_syscalls.h", "ps2_stubs.h", "ps2_log.h")
+INCLUDE = re.compile(rb"^[ \t]*#[ \t]*(?:include|include_next|import)\b[ \t]*(.*)$", re.MULTILINE)
 RECOMPILER_NOTICES = {
     "elfio": "LICENSE.txt",
     "fmt": "LICENSE",
@@ -115,6 +121,45 @@ def zip_tree(zipper, source, destination):
             zip_file(zipper, file, destination / file.relative_to(source))
 
 
+def guest_headers(headers):
+    """The part of {name under include/: file} that game code can reach.
+
+    The phone reuses its compiled game while every header in the kit keeps its
+    bytes. A header only the prebuilt archives use must not be in the kit, or
+    each change to it would compile the whole game again on the next update.
+    Every directive counts, whatever condition surrounds it.
+    """
+    reached = {}
+    pending = list(GUEST_HEADERS)
+    while pending:
+        name = pending.pop()
+        if name in reached:
+            continue
+        reached[name] = headers[name]
+        for directive in INCLUDE.findall(headers[name].read_bytes()):
+            target = re.match(rb'"([^"]+)"|<([^>]+)>', directive)
+            if not target:
+                raise ValueError(f"Computed include in {name}")
+            included = (target[1] or target[2]).decode("utf-8")
+            for candidate in (posixpath.join(posixpath.dirname(name), included), included):
+                candidate = posixpath.normpath(candidate)
+                if candidate in headers:
+                    pending.append(candidate)
+    return dict(sorted(reached.items()))
+
+
+def kit_headers(*trees):
+    headers = {}
+    for tree in trees:
+        for header in sorted(tree.rglob("*")):
+            if header.is_file() and header.suffix in (".h", ".hpp", ".inc"):
+                name = header.relative_to(tree).as_posix()
+                if name in headers:
+                    raise ValueError(f"Two kit headers share a name: {name}")
+                headers[name] = header
+    return headers
+
+
 def copy_recompiler_notices(build, destination):
     cache = {}
     for line in (build / "CMakeCache.txt").read_text(encoding="utf-8").splitlines():
@@ -178,11 +223,9 @@ def stage(args):
                 zipper.writestr(item, stream.read())
 
         zip_tree(zipper, args.runtime_stage / "lib", Path("lib"))
-        zip_tree(zipper, args.runtime_stage / "include", Path("include"))
-        kernel_headers = REPO / "PS2Recomp/ps2xRuntime/src/lib/Kernel"
-        for header in sorted(kernel_headers.rglob("*")):
-            if header.is_file() and header.suffix in (".h", ".hpp", ".inc"):
-                zip_file(zipper, header, Path("include") / header.relative_to(kernel_headers))
+        headers = kit_headers(args.runtime_stage / "include", REPO / "PS2Recomp/ps2xRuntime/src/lib/Kernel")
+        for name, header in guest_headers(headers).items():
+            zip_file(zipper, header, Path("include") / name)
         zip_tree(zipper, sysroot / "usr/include", Path("sysroot/usr/include"))
         zip_tree(zipper, resource / "include", Path("resource/include"))
         for name in (*ANDROID_LIBS, VULKAN_LIB, "crtbegin_so.o", "crtend_so.o"):

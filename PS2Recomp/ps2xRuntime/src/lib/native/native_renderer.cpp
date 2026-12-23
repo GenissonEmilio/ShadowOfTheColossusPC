@@ -85,6 +85,14 @@ namespace native_renderer
         d.holdIncomplete = true;
         d.warmShaders = true;
 #endif
+#if defined(__ANDROID__)
+        // A new area or a camera cut asks for dozens of textures and meshes in
+        // one frame. The phone's spare cores make them; the first megabyte
+        // (about a millisecond) stays in the frame that asked.
+        d.asyncBuilds = true;
+        d.holdIncomplete = true;
+        d.asyncInlineKb = 1024.0f;
+#endif
         return d;
     }
 
@@ -195,6 +203,7 @@ namespace native_renderer
                 d.holdIncomplete = std::atoi(std::getenv("SOTC_HOLD_INCOMPLETE")) != 0;
             if (on("SOTC_ASYNC_BUILDS"))
                 d.asyncBuilds = std::atoi(std::getenv("SOTC_ASYNC_BUILDS")) != 0;
+            d.asyncInlineKb = std::clamp(number("SOTC_ASYNC_INLINE_KB", d.asyncInlineKb), 0.0f, 65536.0f);
             if (on("SOTC_GL_REDRAW"))
                 d.midFrameRedraw = static_cast<float>(std::clamp(std::atoi(std::getenv("SOTC_GL_REDRAW")), 0, 2));
             if (const char *h = std::getenv("SOTC_HIDE_LAYERS")) // n,n,n
@@ -306,6 +315,8 @@ namespace native_renderer
             add(std::string("SOTC_HOLD_INCOMPLETE=") + (t.holdIncomplete ? "1" : "0"));
         if (t.asyncBuilds != d.asyncBuilds)
             add(std::string("SOTC_ASYNC_BUILDS=") + (t.asyncBuilds ? "1" : "0"));
+        if (t.asyncInlineKb != d.asyncInlineKb)
+            add("SOTC_ASYNC_INLINE_KB=" + number(t.asyncInlineKb));
         if (t.frameLog)
             add("SOTC_FRAME_LOG=1");
         if (!t.fastHooks)
@@ -1086,8 +1097,15 @@ namespace native_renderer
                     job = std::move(todo.front());
                     todo.pop_front();
                 }
-                if (job.work)
-                    job.work();
+                try
+                {
+                    if (job.work)
+                        job.work();
+                }
+                catch (const std::bad_alloc &)
+                {
+                    // Nothing made: `finish` sees that, and the next draw asks again.
+                }
                 std::lock_guard<std::mutex> lock(mutex);
                 done.push_back(std::move(job));
             }
@@ -1152,6 +1170,18 @@ namespace native_renderer
         a.wake.notify_one();
         if (tuning().frameLog)
             ++frameCounters().asyncJobs;
+        return true;
+    }
+    static uint64_t g_inlineBuildBytes = 0; // the game thread's: made in its own time this frame
+    bool buildInline(uint64_t bytes)
+    {
+        const Tuning &t = tuning();
+        if (!t.asyncBuilds)
+            return true;
+        const auto budget = static_cast<uint64_t>(std::max(0.0f, t.asyncInlineKb) * 1024.0f);
+        if (bytes > budget || g_inlineBuildBytes > budget - bytes)
+            return false;
+        g_inlineBuildBytes += bytes;
         return true;
     }
     bool stateBarrier(std::string &error)
@@ -1319,6 +1349,7 @@ namespace native_renderer
             g_dumpState = 2;
         }
         asyncBuilds().takeUp();
+        g_inlineBuildBytes = 0;
         if (backend())
             g_backend->beginFrame();
     }
@@ -1434,11 +1465,10 @@ namespace native_renderer
         // A cut whose meshes / textures are still on the worker: the last
         // picture stays up rather than one with holes (holdIncomplete).
         {
-            static uint32_t heldRun = 0;
+            static detail::IncompleteHold holds;
             const FrameCounters &c = frameCounters();
-            const bool hold = tuning().asyncBuilds && tuning().holdIncomplete && c.heldDraws * 8u > c.draws + c.heldDraws && heldRun < 3u;
-            heldRun = hold ? heldRun + 1u : 0u;
-            if (hold && backend())
+            if (tuning().asyncBuilds && tuning().holdIncomplete &&
+                holds.hold(c.draws, c.heldDraws, tuning().asyncInlineKb > 0.0f) && backend())
                 g_backend->holdFrame();
         }
         if (backend())
@@ -1521,6 +1551,13 @@ namespace native_renderer
 #endif
         const auto ready = g_publishedBackend.load(std::memory_order_acquire);
         return ready && ready->sharedFrameReady();
+    }
+
+    bool waitPresentationFrame(uint64_t revision, uint32_t timeoutUs)
+    {
+        const std::shared_lock lock(g_presentationLifetime);
+        const auto ready = g_publishedBackend.load(std::memory_order_acquire);
+        return ready && ready->waitPresentationFrame(revision, timeoutUs);
     }
 #endif
 

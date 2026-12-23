@@ -142,4 +142,51 @@ namespace desktop_video
     private:
         PresentedFrame last{};
     };
+
+    // Everything a swapped picture depends on besides what is drawn over it.
+    struct PanelPicture
+    {
+        PresentedFrame frame{};
+        unsigned surface = 0; // a new window surface starts empty
+        int width = 0, height = 0;
+        int screenMode = 0;
+        bool sharpen = false, antialias = false, showFps = false;
+
+        bool operator==(const PanelPicture &) const = default;
+    };
+
+    // Android: the game makes about 30 pictures a second and the window loop
+    // turns 60 times. The picture already on the panel stays there by itself,
+    // so the second draw and swap of it only heat the phone.
+    class HeldPicture
+    {
+    public:
+        // A repaint now and then (about four a second) covers whatever the
+        // comparison does not know about.
+        static constexpr unsigned kMostTurns = 15;
+
+        // True: nothing to draw this turn.
+        constexpr bool hold(const PanelPicture &next, bool overlay)
+        {
+            if (!clean_ || overlay || turns_ >= kMostTurns || next.frame.source != FrameSource::Native || !(next == last_))
+                return false;
+            ++turns_;
+            return true;
+        }
+
+        // An overlay drawn on top has to be painted over once it is gone.
+        constexpr void presented(const PanelPicture &picture, bool overlay)
+        {
+            last_ = picture;
+            clean_ = !overlay;
+            turns_ = 0;
+        }
+
+        constexpr void reset() { clean_ = false; }
+
+    private:
+        PanelPicture last_{};
+        unsigned turns_ = 0;
+        bool clean_ = false;
+    };
 }
