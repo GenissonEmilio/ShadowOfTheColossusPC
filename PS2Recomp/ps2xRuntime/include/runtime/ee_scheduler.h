@@ -322,10 +322,11 @@ public:
     int rotateReadyQueue(int priority, bool interruptSafe);
     int releaseWait(int id, bool interruptSafe);
     void transferIfRequested(bool interruptSafe);
-    // A guest `syscall` needs no exception to reach the dispatcher: the switch
-    // marks the clock as unwinding, as a checkpoint does, and generated code
-    // returns call by call. While this scope is open (handleSyscall) the plain
-    // waits and preemptions do that; the rest still throw.
+    // A guest's system call needs no exception to reach the dispatcher: the
+    // switch marks the clock as unwinding, as a checkpoint does, and generated
+    // code returns call by call. While this scope is open (the last step of
+    // the ps2_syscalls functions, which generated code calls by name or by
+    // number) waits and preemptions do that; elsewhere they throw.
     class ReturnTransferScope
     {
     public:
@@ -340,6 +341,12 @@ public:
     private:
         EeScheduler &m_scheduler;
     };
+    // transferIfRequested as the last step of a guest's system call.
+    void transferAtReturn(bool interruptSafe)
+    {
+        const ReturnTransferScope atReturn(*this);
+        transferIfRequested(interruptSafe);
+    }
     // For native code that runs guest calls to their return in a loop: the
     // guest thread switched away inside one, so leave with the exception.
     void leaveIfTransferred() const

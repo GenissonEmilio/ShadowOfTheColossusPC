@@ -1820,6 +1820,8 @@ void register_code_generator_tests()
                      "the fallthrough must be restart-safe before a blocking HLE handler runs");
             t.IsTrue(generated.find("__entryPc") == std::string::npos,
                      "resolved HLE calls must not retain the unchanged-PC compatibility guard");
+            t.IsTrue(generated.find("if (ctx->pc != 0xA048u || runtime->m_eeClock.unwinding) { return; }") != std::string::npos,
+                     "the caller must return when the syscall switched guest threads");
         });
 
         tc.Run("trailing JAL without decoded delay slot still emits call flow", [](TestCase &t) {

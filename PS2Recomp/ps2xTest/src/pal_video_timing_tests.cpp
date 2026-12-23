@@ -150,7 +150,27 @@ namespace
     // Signal the other side, then wait for this one. `Midway` signals through
     // a syscall with guest code still after it, which must run once, when the
     // thread goes on.
-    template <uint32_t Entry, uint32_t Back, bool Midway>
+    // By name: the call generated code makes for a libkernel import.
+    enum class Shape { Wrapper, Midway, ByName };
+    bool callByName(uint8_t *ram, R5900Context *context, PS2Runtime *runtime,
+                    void (*syscall)(uint8_t *, R5900Context *, PS2Runtime *), int argument, uint32_t ra)
+    {
+        SET_GPR_S32(context, 4, argument);
+        SET_GPR_U32(context, 31, ra);
+        context->pc = ra;
+        try
+        {
+            syscall(ram, context, runtime);
+        }
+        catch (const EeDispatcherTransfer &)
+        {
+            ++hostExceptions;
+            throw;
+        }
+        return context->pc == ra && !runtime->m_eeClock.unwinding;
+    }
+
+    template <uint32_t Entry, uint32_t Back, Shape How>
     void player(uint8_t *ram, R5900Context *context, PS2Runtime *runtime)
     {
         const bool ping = Entry == kPingEntry;
@@ -168,12 +188,15 @@ namespace
                     runtime->requestStop();
                     return;
                 }
-                if (!call(ram, context, runtime, Midway ? kSignalMidway : kSignalSema, other, Back))
+                if (!(How == Shape::ByName
+                          ? callByName(ram, context, runtime, ps2_syscalls::SignalSema, other, Back)
+                          : call(ram, context, runtime, How == Shape::Midway ? kSignalMidway : kSignalSema, other, Back)))
                     return;
             }
             if (GPR_S32(context, 2) != other)
                 ++wrongResults; // v0 of the SignalSema
-            if (!call(ram, context, runtime, kWaitSema, mine, Entry))
+            if (!(How == Shape::ByName ? callByName(ram, context, runtime, ps2_syscalls::WaitSema, mine, Entry)
+                                       : call(ram, context, runtime, kWaitSema, mine, Entry)))
                 return;
         }
     }
@@ -252,7 +275,7 @@ void register_pal_video_timing_tests()
 
         suite.Run("Guest threads switch at a syscall without a host exception", [](TestCase &test)
         {
-            for (const bool midway : {false, true})
+            for (const Shape shape : {Shape::Wrapper, Shape::Midway, Shape::ByName})
             {
                 std::vector<uint8_t> ram(PS2_RAM_SIZE);
                 auto runtime = std::make_unique<PS2Runtime>();
@@ -265,8 +288,12 @@ void register_pal_video_timing_tests()
                 scheduler.reset(ram.data(), context);
                 pingSemaphore = scheduler.createSemaphore(0, 2, 0u, 0u);
                 pongSemaphore = scheduler.createSemaphore(0, 2, 0u, 0u);
-                const auto ping = midway ? player<kPingEntry, kPingBack, true> : player<kPingEntry, kPingBack, false>;
-                const auto pong = midway ? player<kPongEntry, kPongBack, true> : player<kPongEntry, kPongBack, false>;
+                const auto ping = shape == Shape::Midway ? player<kPingEntry, kPingBack, Shape::Midway>
+                                : shape == Shape::ByName ? player<kPingEntry, kPingBack, Shape::ByName>
+                                                         : player<kPingEntry, kPingBack, Shape::Wrapper>;
+                const auto pong = shape == Shape::Midway ? player<kPongEntry, kPongBack, Shape::Midway>
+                                : shape == Shape::ByName ? player<kPongEntry, kPongBack, Shape::ByName>
+                                                         : player<kPongEntry, kPongBack, Shape::Wrapper>;
                 runtime->registerFunction(kPingEntry, ping);
                 runtime->registerFunction(kPingBack, ping);
                 runtime->registerFunction(kPongEntry, pong);
@@ -295,7 +322,7 @@ void register_pal_video_timing_tests()
                 test.IsTrue(alternates, "the two threads should take turns");
                 test.Equals(wrongResults, 0, "each syscall should return its own result after the switch");
                 test.Equals(hostExceptions, 0, "no switch at a syscall should throw");
-                if (midway) // each signal but one still on its way at the stop
+                if (shape == Shape::Midway) // each signal but one still on its way at the stop
                     test.IsTrue(codeAfterSyscall >= kHandoffs - 2 && codeAfterSyscall <= kHandoffs,
                                 "the code after a syscall should run once: " + std::to_string(codeAfterSyscall));
             }

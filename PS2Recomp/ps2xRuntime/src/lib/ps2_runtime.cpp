@@ -2297,12 +2297,7 @@ void PS2Runtime::handleSyscall(uint8_t *rdram, R5900Context *ctx, uint32_t encod
 
     // A thread switch in here returns (EeClock::unwinding) instead of
     // throwing: generated code returns after a syscall when it is set.
-    bool known;
-    {
-        const EeScheduler::ReturnTransferScope transfer(*m_eeScheduler);
-        known = ps2_syscalls::dispatchNumericSyscall(syscallId, rdram, ctx, this);
-    }
-    if (known)
+    if (ps2_syscalls::dispatchNumericSyscall(syscallId, rdram, ctx, this))
     {
         if (!m_eeClock.unwinding)
             return;
