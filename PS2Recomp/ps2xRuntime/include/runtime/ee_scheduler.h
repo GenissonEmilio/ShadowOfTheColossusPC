@@ -322,17 +322,16 @@ public:
     int rotateReadyQueue(int priority, bool interruptSafe);
     int releaseWait(int id, bool interruptSafe);
     void transferIfRequested(bool interruptSafe);
-    // A guest `syscall` whose function only returns after it (`jr $ra; nop`,
-    // the shape of every libkernel wrapper) needs no exception to reach the
-    // dispatcher: the switch marks the clock as unwinding, as a checkpoint
-    // does, and generated code returns call by call. While this scope is
-    // open the plain waits and preemptions do that; the rest still throw.
+    // A guest `syscall` needs no exception to reach the dispatcher: the switch
+    // marks the clock as unwinding, as a checkpoint does, and generated code
+    // returns call by call. While this scope is open (handleSyscall) the plain
+    // waits and preemptions do that; the rest still throw.
     class ReturnTransferScope
     {
     public:
-        ReturnTransferScope(EeScheduler &scheduler, bool allowed) noexcept : m_scheduler(scheduler)
+        explicit ReturnTransferScope(EeScheduler &scheduler) noexcept : m_scheduler(scheduler)
         {
-            m_scheduler.m_returnTransfer = allowed && m_scheduler.m_returnTransferEnabled;
+            m_scheduler.m_returnTransfer = m_scheduler.m_returnTransferEnabled;
         }
         ~ReturnTransferScope() { m_scheduler.m_returnTransfer = false; }
         ReturnTransferScope(const ReturnTransferScope &) = delete;
