@@ -8,6 +8,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <climits>
 #include <cmath>
@@ -47,6 +48,13 @@ namespace
     };
     GripBounds gripDrawn;
     GripBounds gripLast;
+    // The game's GP thread asks for a frame at every VBlank, also when the
+    // main thread is late: nothing was drawn since the last call, or only a
+    // part of the gauge. Bounds joined over a few drawn frames keep the
+    // gauge's size steady through both.
+    constexpr size_t kGripFrames = 8;
+    std::array<GripBounds, kGripFrames> gripFrames{};
+    size_t gripFrame = 0;
     constexpr int32_t kGripRight = 35696;    // 3 pixels left of the weapon icon's frame
     constexpr int32_t kGripBottom = 35680;   // 3 pixels above the life bar
     constexpr int32_t kGripHeight = 54 * 16; // a little taller than the weapon icon
@@ -135,10 +143,25 @@ namespace
         applyProjection(rdram, aspect, progressive);
     }
 
+    void noteGripFrame()
+    {
+        if (gripDrawn.empty())
+            return;
+        gripFrames[gripFrame++ % kGripFrames] = gripDrawn;
+        gripDrawn = {};
+        gripLast = {};
+        for (const GripBounds &frame : gripFrames)
+        {
+            gripLast.left = std::min(gripLast.left, frame.left);
+            gripLast.top = std::min(gripLast.top, frame.top);
+            gripLast.right = std::max(gripLast.right, frame.right);
+            gripLast.bottom = std::max(gripLast.bottom, frame.bottom);
+        }
+    }
+
     void releaseFrame(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        gripLast = gripDrawn;
-        gripDrawn = {};
+        noteGripFrame();
         // Static menus can draw again without rebuilding a camera.
         if (projectionReady)
         {
