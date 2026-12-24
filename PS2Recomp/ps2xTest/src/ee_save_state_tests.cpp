@@ -22,6 +22,28 @@ namespace
         }
     };
 
+    constexpr int kShortLivedThreads = 40;
+    int shortLivedRuns = 0;
+    void shortLivedMain(uint8_t *, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        EeScheduler &scheduler = runtime->eeScheduler();
+        if (shortLivedRuns == kShortLivedThreads)
+        {
+            runtime->requestStop();
+            return;
+        }
+        const int child = scheduler.createThread(EeThreadCreateParams{0, 0x300010u, 0x190000u, 0x4000u, 0, 20, 0});
+        scheduler.startThread(child, 0, *ctx, false);
+        int previous = 0;
+        scheduler.changePriority(1, 30, false, previous);
+    }
+    void shortLivedChild(uint8_t *, R5900Context *, PS2Runtime *runtime)
+    {
+        if (runtime->eeScheduler().invocationStackTop() != 0u)
+            ++shortLivedRuns;
+        runtime->eeScheduler().exitCurrent(true);
+    }
+
     std::vector<int> stateTrace;
     void stateMain(uint8_t *, R5900Context *, PS2Runtime *runtime)
     {
@@ -136,6 +158,46 @@ void register_ee_save_state_tests()
             std::thread other([&] { foreignResult = scheduler.captureState(output, error); });
             other.join();
             test.IsFalse(foreignResult, "only the executor may capture scheduler state");
+        });
+
+        suite.Run("every callback stack the runtime hands out can be saved", [](TestCase &test)
+        {
+            // The eleventh stack touches the kernel service pools and the last
+            // one the floor. Both made every later save fail.
+            StateTestEnv env;
+            EeScheduler &scheduler = env.runtime.eeScheduler();
+            std::vector<uint8_t> state;
+            std::string error;
+            scheduler.bindMainContextForSyscall(env.context, env.ram.data());
+            for (int stacks = 1; stacks <= 23; ++stacks)
+            {
+                GuestInvocation callback;
+                callback.kind = GuestInvocationKind::RpcCallback;
+                callback.context.pc = 0x300010u;
+                SET_GPR_U32(&callback.context, 29, scheduler.invocationStackTop());
+                auto &invocations = scheduler.thread(1)->invocations;
+                invocations.push_back(std::move(callback));
+                // The callbacks return, but their reservations stay.
+                auto active = std::move(invocations);
+                invocations.clear();
+                test.IsTrue(scheduler.captureState(state, error), std::to_string(stacks) + " callback stacks: " + error);
+                scheduler.thread(1)->invocations = std::move(active);
+            }
+            StateTestEnv destination;
+            test.IsTrue(destination.runtime.eeScheduler().restoreState(state, error), "all callback stacks restore: " + error);
+            bool exhausted = false;
+            try { (void)scheduler.invocationStackTop(); } catch (const std::runtime_error &) { exhausted = true; }
+            test.IsTrue(exhausted, "stacks of live contexts are never reused");
+        });
+
+        suite.Run("stacks of deleted threads are reused in long sessions", [](TestCase &test)
+        {
+            StateTestEnv env;
+            env.runtime.registerFunction(0x300000u, shortLivedMain);
+            env.runtime.registerFunction(0x300010u, shortLivedChild);
+            shortLivedRuns = 0;
+            env.runtime.eeScheduler().run();
+            test.Equals(shortLivedRuns, kShortLivedThreads, "each short-lived thread gets a callback stack");
         });
 
         suite.Run("restored ready queues execute in priority order", [](TestCase &test)

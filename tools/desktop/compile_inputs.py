@@ -89,11 +89,21 @@ SCHEDULER_OBJECT_COMPATIBILITY = {
             "6cadc923b6864575e5a4a469527fbe2b87ce6f902ae0540760995af4ba8b3aa5",
         "26159324e14d3add780aff3aed32f0fd9f4aa5c3d1acac2d864f7292a89ca127":
             "b0929ab93626c86857b9fce1852732138790b0d7eb792e6152be875c2bb803aa",
+        # Callback stack reuse, over the v1.2.44 file.
+        "65d541fda6692c17909f09e1fcd84f96b9f6fddf76ebfd9cc55c0a4a11536bf2":
+            "4b70e5d699b954d0a68285e3abaeba85b597eae1a26352b073acd9598373ec01",
+        "a9cd0a93e32f52d56a59ceeee5652eaa6609c7ed68eef4239a7c27be6fd81ca1":
+            "4c0fe0ded1da2b01acc2816a508f66055d03b5330df5869251e05952d7a7b5ed",
     },
     "PS2Recomp/ps2xRuntime/src/lib/Kernel/EeSchedulerState.inc": {
         "12040a90e4a8645a695ee7af72f9e35bf2b905a807d90cfb0d93edc1ae00016d":
             "335891280e4dbc69dabb33a50d3471e08c13e63d88d37a7e897a67a748253b0d",
         "171c9d2820e104f0940d34a43422998ddb2dcb1556d7d98a7ab3e95685bf21d8":
+            "65cc1d27aefd22896ca3ab61f8bb4c592e5af31e84a4c447b93c9ab6482ae223",
+        # Callback stack bounds, over the v1.2.44 file.
+        "73660c8ed7f4fd8d9fd72178c3431b9041d98ce80e0dc55e749c7ae5c0a064b5":
+            "335891280e4dbc69dabb33a50d3471e08c13e63d88d37a7e897a67a748253b0d",
+        "aa94b5cd3e667742cd25e7c119410e7a9a8c798426a27fb99718ace142bfb606":
             "65cc1d27aefd22896ca3ab61f8bb4c592e5af31e84a4c447b93c9ab6482ae223",
     },
 }
