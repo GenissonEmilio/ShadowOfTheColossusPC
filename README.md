@@ -62,7 +62,7 @@ and in the port’s in-game settings menu.** The two settings are independent.
 | Where | How to change the language |
 | --- | --- |
 | Launcher | New profiles open in English. Open **Settings → Launcher language** (**Configurações → Idioma do launcher**), choose **English**, **Português**, **Español**, or **日本語**, and select **Apply** (**Aplicar**). The launcher keeps your selection for future launches. |
-| In-game settings | Choose **Settings → F1 settings language** in the launcher, or **System → Language** in the F1 menu. Choose **English**, **Português**, or **Automatic** to follow the system language. With a controller, press **Select/Back** twice quickly to open the F1 menu. |
+| In-game settings | Choose **Settings → F1 settings language** in the launcher, or **System → Menu language** in the F1 menu. Choose **English**, **Português**, or **Automatic** to follow the system language. With a controller, press **Select/Back** twice quickly to open the F1 menu. |
 
 After importing your disc, open **Settings → Campaign language** in the desktop launcher. The USA edition (SCUS-97472) offers English and **Português (Brasil)**. The Linux and Windows packages include the Brazilian Portuguese translation, and the launcher applies it offline when you select it and play. [Original translation release](https://www.retro-jogos.com/ps2-shadow-of-the-colossus/)
 
@@ -172,13 +172,13 @@ high performance for the compiled `game.exe` and respects an existing preference
 in Windows graphics settings.
 
 The active GPU appears in `last-game.log` under `Renderer:`. On desktop, the
-FPS overlay shows new game images as **new FPS**, with interpolated images
-listed separately as **FG** when frame generation is active. **Submit/s**
-counts display lists the game sends to the renderer. The `[stats]` lines record
-the corresponding rates as `realFps`, `generatedFps` and `gameFps`, along with
-window refreshes (`hostFps`). The `[display]` lines record frame copies, uploads and the longest
+FPS overlay shows new game images per second. With frame generation active, the
+interpolated ones follow after a plus sign, as in **30 + 30 FPS**. The `[stats]`
+lines record these rates as `realFps` and `generatedFps`, along with the display
+lists the game sends to the renderer (`gameFps`) and window refreshes (`hostFps`). The `[display]` lines record frame copies, uploads and the longest
 gap between new pictures. Toggle the counter with **Graphics → Show FPS** in the
-launcher, **F1 → Video → Show FPS** during play, or **FPS display** in RecompLauncher.
+launcher, **F1 → Display and sound → Show FPS** during play, or **FPS display** in RecompLauncher.
+**FPS position**, below it in the F1 menu, moves the counter to another corner.
 
 For a frame-rate report, stay in the same scene and record 20 seconds facing
 each direction that makes the frame rate change. Keep the resolution, effects
@@ -255,7 +255,7 @@ and the installed desktop shortcut. Make the replacement executable.
 
 ## Save states
 
-On Windows and Linux, press **F5** to quick save and **F8** to quick load. In **F1 → States**,
+On Windows and Linux, press **F5** to quick save and **F8** to quick load. In **F1 → Save states**,
 choose the quick slot or one of five manual slots to save, load, or delete a
 state. The manager displays timestamps and file sizes and asks for confirmation
 before overwriting or deleting a slot. Files are stored in `player/savestates`.
@@ -282,21 +282,21 @@ window that covers the display. In the USA edition, **Adaptive widescreen**
 expands the camera to fit displays from 4:3 through 32:9 and preserves the
 proportions of the HUD and menus. Pre-rendered movies keep their original framing.
 **Original 4:3**, **Stretch**, and **Pixels** remain available. Press **F11** to
-toggle fullscreen and use **F1 → Video** to change the aspect ratio during play.
+toggle fullscreen and use **F1 → Display and sound** to change the aspect ratio during play.
 
 Under **Graphics → Graphics profile**, choose **Original**, **Balanced**,
 **Enhanced**, or **Ultra**. Profiles adjust internal resolution, FXAA, texture
-filtering, and the level of model and water detail. Use **F1 → Quality** to
+filtering, and the level of model and water detail. Use **F1 → Graphics quality** to
 change these options during play. [Graphics profile table](docs/SHADERS.md#perfis-gráficos)
 
-Set the window size and **FSR 1** in **Graphics** or **F1 → Video**. Use
-**F1 → Quality → Resolution** to set the internal render resolution. FSR 1
+Set the window size and **FSR 1** in **Graphics** or **F1 → Display and sound**. Use
+**F1 → Graphics quality → Resolution** to set the internal render resolution. FSR 1
 upscales the image from the internal resolution to the display area.
 
-**F1 → Video → VSync** synchronizes frame presentation with the monitor to reduce
+**F1 → Display and sound → VSync** synchronizes frame presentation with the monitor to reduce
 tearing. VSync is enabled by default and can be changed during play.
 
-Enable **F1 → Video → Frame generation (2x)** to interpolate between consecutive
+Enable **F1 → Display and sound → Frame generation** to interpolate between consecutive
 game frames when the display has time to show both. The game simulation keeps
 its original rate. Frame generation is off by default and adds presentation latency.
 
@@ -438,7 +438,7 @@ the memory card.
 | ↑ / ↓ | D-pad up / down |
 | ← / → / Page Up / Page Down | Move camera with keyboard |
 | Left Ctrl / V | L3 / R3 |
-| F1 | Settings, release cursor, and **System → Return to launcher** |
+| F1 | Settings, release cursor, and **Quit game** |
 | F3 | Confirm before closing the game |
 | F5 / F8 | Quick save / quick load |
 | F11 | Toggle windowed and full screen |
