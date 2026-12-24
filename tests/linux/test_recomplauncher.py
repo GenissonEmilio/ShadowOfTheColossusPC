@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/desktop"))
-from graphics import RECOMP_SETTINGS_KEYS, GameGraphics, Graphics
+from graphics import GRAPHICS_PROFILES, RECOMP_SETTINGS_KEYS, GameGraphics, Graphics
 from import_disc import identify_disc
 from language import GRAPHICS_APIS, PAL_RENDERERS, PREFERENCES
 from model import Library, atomic_json
@@ -44,6 +44,9 @@ class RecompLauncherTests(unittest.TestCase):
                 self.assertEqual(defaults[key], value)
             for choice in option["choices"]:
                 self.assertLessEqual(choice["set"].keys(), defaults.keys())
+        quality = next(option for option in profile["settings"] if option["id"] == "quality_preset")
+        self.assertEqual([choice["set"]["quality_preset"] for choice in quality["choices"]],
+                         [preset for preset, _ in GRAPHICS_PROFILES] + ["4"])
         renderer = next(option for option in profile["settings"] if option["id"] == "pal_renderer")
         self.assertEqual(tuple(json.loads(choice["set"]["pal_renderer"]) for choice in renderer["choices"]), PAL_RENDERERS)
         api = next(option for option in profile["settings"] if option["id"] == "graphics_api")
