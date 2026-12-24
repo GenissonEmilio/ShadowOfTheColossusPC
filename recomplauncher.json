@@ -128,7 +128,7 @@
     {
       "id": "show_fps",
       "label": "FPS display",
-      "help": "Show new frames and game submissions. Generated frames are counted separately when enabled.",
+      "help": "Show new frames per second. Generated frames are counted separately when enabled. The F1 menu sets the position.",
       "defaults": { "show_fps": "1" },
       "choices": [
         { "label": "On", "set": { "show_fps": "1" } },
