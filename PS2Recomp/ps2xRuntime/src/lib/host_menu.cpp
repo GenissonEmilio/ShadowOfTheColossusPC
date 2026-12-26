@@ -1,5 +1,7 @@
 #include "runtime/host_menu.h"
 #include "host_gamepad.h"
+#include "host_status.h"
+#include "host_ui.h"
 #include "runtime/desktop_input.h"
 #include "runtime/desktop_video.h"
 #include "runtime/native_tuning.h"
@@ -15,10 +17,12 @@
 #include "raylib.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -38,9 +42,26 @@ namespace
     bool g_quitArmed = false; // "Quit game" needs a second Cross
     bool g_leaveArmed = false; // so does leaving a multiplayer session
     std::atomic<bool> g_holdBlock{false}; // a button pressed in the menu is still held
+    enum TabId { kQualityTab, kEffectsTab, kDisplayTab, kStatesTab, kSystemTab, kDebugTab, kTabCount };
     int g_tab = 0, g_item = 0;
-    Rectangle g_tabRects[8]{};
-    std::vector<std::pair<Rectangle, int>> g_rowRects;
+    int g_firstRow = 0;        // scrolling
+    bool g_revealItem = true;  // scroll to g_item: the keys moved it, not the mouse
+    int g_dragItem = -1;       // the slider the mouse holds
+    Vector2 g_pointer{-1.0f, -1.0f};
+    enum FpsPosition { kFpsTopLeft, kFpsTopRight, kFpsBottomLeft, kFpsBottomCentre, kFpsBottomRight, kFpsPositionCount };
+    int g_fpsPosition = kFpsTopLeft;
+
+    // What the last draw put on screen, for the mouse.
+    struct RowRect
+    {
+        Rectangle area;
+        int item;
+        Rectangle previous{}, track{}; // a choice's left arrow, a slider's line
+        std::vector<Rectangle> choices{}; // the preset's buttons
+    };
+    Rectangle g_tabRects[kTabCount]{};
+    Rectangle g_resumeRect{}, g_quitRect{};
+    std::vector<RowRect> g_rowRects;
     bool g_stateConfirm = false, g_stateConfirmYes = false;
     int g_stateConfirmItem = 0;
     Rectangle g_stateConfirmRects[2]{}; // cancel, confirm
@@ -101,12 +122,28 @@ namespace
         {
             const char *en, *pt;
         } kTexts[] = {
-            {"SETTINGS", "AJUSTES"},
-            {"Video", "Vídeo"},
-            {"Sound", "Som"},
+            {"Game options", "Opções do jogo"},
+            {"Graphics quality", "Qualidade gráfica"},
+            {"Graphics effects", "Efeitos gráficos"},
+            {"Display and sound", "Tela e som"},
+            {"Save states", "Estados salvos"},
             {"System", "Sistema"},
+            {"Display", "Tela"},
+            {"Frame counter", "Contador de FPS"},
+            {"Sound", "Som"},
             {"About", "Sobre"},
-            {"States", "Estados"},
+            {"Resume", "Continuar"},
+            {"Custom", "Personalizado"},
+            {"Reset this page", "Restaurar esta página"},
+            {"Puts the settings of this page back to their defaults.", "Volta os ajustes desta página aos valores padrão."},
+            {"FPS position", "Posição do FPS"},
+            {"Where the frame counter is shown.", "Onde o contador de quadros aparece."},
+            {"Top left", "Superior esquerda"},
+            {"Top right", "Superior direita"},
+            {"Bottom left", "Inferior esquerda"},
+            {"Bottom centre", "Inferior centro"},
+            {"Bottom right", "Inferior direita"},
+            {"Click", "Clique"},
             {"Quick state", "Estado rápido"},
             {"Empty", "Vazio"},
             {"Save", "Salvar"},
@@ -134,16 +171,15 @@ namespace
             {"This replaces the selected state with the current game session.",
              "Isto substitui o estado selecionado pela sessão atual do jogo."},
             {"This removes only the selected state file.", "Isto remove apenas o arquivo do estado selecionado."},
-            {"Renderer", "Gráficos"},
-            {"Quality", "Qualidade"},
             {"Debug", "Depuração"},
             {"Exact transparency", "Transparências precisas"},
             {"Show FPS", "Mostrar FPS"},
-            {"Screen", "Tela"},
+            {"Screen mode", "Modo de tela"},
             {"Fullscreen", "Tela cheia"},
             {"Window resolution", "Resolução da janela"},
-            {"FSR 1 upscaling", "Upscaling FSR 1"},
-            {"Frame generation (2x)", "Geração de quadros (2x)"},
+            {"VSync", "Sincronização vertical"},
+            {"Upscaling (FSR)", "Upscaling (FSR)"},
+            {"Frame generation", "Geração de quadros"},
             {"The native renderer adds an interpolated frame when the display has room. The game keeps its base frame rate.",
              "O renderizador nativo gera um quadro intermediário quando há tempo para exibi-lo. O jogo mantém a taxa de quadros base."},
             {"Requires native renderer", "Requer renderizador nativo"},
@@ -155,18 +191,17 @@ namespace
             {"Selects the game window size. Automatic lets you resize it freely. Fullscreen uses the monitor resolution.",
              "Escolhe o tamanho da janela do jogo. Automático permite redimensionar. A tela cheia usa a resolução do monitor."},
             {"Uses AMD FSR 1 to upscale the game picture when it is smaller than the display area. "
-             "Lower the resolution in Quality to reduce rendering load. Sharp mode uses whole-pixel scaling.",
+             "Lower the resolution in Graphics quality to reduce rendering load. Sharp mode uses whole-pixel scaling.",
              "Usa AMD FSR 1 para ampliar a imagem do jogo quando ela é menor que a área de exibição. "
-             "Reduza a resolução em Qualidade para aliviar a renderização. O modo Nítido usa escala inteira."},
+             "Reduza a resolução em Qualidade gráfica para aliviar a renderização. O modo Nítido usa escala inteira."},
             {"Synchronizes frame presentation with the monitor to reduce tearing.",
              "Sincroniza a apresentação dos quadros com o monitor para reduzir cortes na imagem."},
             {"Volume", "Volume"},
-            {"Language", "Idioma"},
+            {"Menu language", "Idioma do menu"},
             {"Game language", "Idioma do jogo"},
             {"Choose on startup", "Escolher ao iniciar"},
             {"The change applies the next time you start the game.", "A mudança vale na próxima vez que você iniciar o jogo."},
             {"Arrows / Enter", "Setas / Enter"},
-            {"Return to launcher", "Voltar ao launcher"},
             {"On", "Ligado"},
             {"Off", "Desligado"},
             {"Fit (4:3)", "Ajustar (4:3)"},
@@ -177,11 +212,9 @@ namespace
             {"Choose 4:3, stretch, or whole-pixel scaling. Adaptive widescreen is unavailable in this game.",
              "Escolha 4:3, tela esticada ou escala inteira. Tela larga adaptável está indisponível neste jogo."},
             {"Automatic", "Automático"},
-            {"Confirm again to return", "Confirme de novo para sair"},
-            {"L/R: tab   D-pad: choose   X: change   Triangle: help   O: close",
-             "L/R: aba   Direcional: escolher   X: mudar   Triângulo: ajuda   O: fechar"},
-            {"Triangle / O: back", "Triângulo / O: voltar"},
-            {"Tabs", "Abas"},
+            {"Confirm again to quit", "Confirme de novo para sair"},
+            {"Page", "Página"},
+            {"D-pad", "Direcional"},
             {"Choose", "Escolher"},
             {"Change", "Mudar"},
             {"Help", "Ajuda"},
@@ -218,6 +251,7 @@ namespace
     {
         kExactAlpha,
         kShowFps,
+        kFpsPosition,
         kScreen,
 #ifdef PS2X_DESKTOP_VIDEO
         kVSync,
@@ -242,14 +276,7 @@ namespace
         const char *help;
     };
 
-    struct Tab
-    {
-        const char *label;
-        const Item *items;
-        int count;
-    };
-
-    const Item kVideoItems[] = {
+    const Item kItems[] = {
         {kExactAlpha, "Exact transparency",
          "Draws the effects that use the alpha test exactly like the PS2 (clouds, mist, shadows). "
          "Turning it off gains a few frames per second; some mist and edges look harder."},
@@ -258,7 +285,8 @@ namespace
 #else
         {kShowFps, "Show FPS", "Shows the game's frame rate in the corner of the screen."},
 #endif
-        {kScreen, "Screen",
+        {kFpsPosition, "FPS position", "Where the frame counter is shown."},
+        {kScreen, "Screen mode",
          "Fit keeps the original 4:3 view. Widescreen adapts the camera to the display aspect. "
          "Stretch fills the screen. Sharp uses the largest whole multiple of the original size."},
 #ifdef PS2X_DESKTOP_VIDEO
@@ -266,73 +294,148 @@ namespace
         {kFullscreen, "Fullscreen", "Uses the current monitor's resolution in fullscreen. F11 also toggles this."},
         {kWindowResolution, "Window resolution",
          "Selects the game window size. Automatic lets you resize it freely. Fullscreen uses the monitor resolution."},
-        {kUpscaleFsr, "FSR 1 upscaling",
+        {kUpscaleFsr, "Upscaling (FSR)",
          "Uses AMD FSR 1 to upscale the game picture when it is smaller than the display area. "
-         "Lower the resolution in Quality to reduce rendering load. Sharp mode uses whole-pixel scaling."},
-        {kFrameGeneration, "Frame generation (2x)",
+         "Lower the resolution in Graphics quality to reduce rendering load. Sharp mode uses whole-pixel scaling."},
+        {kFrameGeneration, "Frame generation",
          "The native renderer adds an interpolated frame when the display has room. The game keeps its base frame rate."},
-#endif
-    };
-    const Item kSoundItems[] = {
-        {kVolume, "Volume", "Volume of the game's sound and music."},
-    };
-    const Item kSystemItems[] = {
-#ifdef PS2X_DESKTOP_VIDEO
         {kMultiplayer, "Multiplayer",
          "The LAN session. Host or join from Multiplayer in the game's title menu; confirm twice here to leave."},
-#endif
-        {kLanguage, "Language", "Language of this menu. Automatic follows the system language."},
-        {kQuit, "Return to launcher", "Closes the game. Unsaved progress is lost."},
-#ifdef PS2X_DESKTOP_VIDEO
         {kCampaignLanguage, "Game language", "The change applies the next time you start the game."},
 #endif
+        {kVolume, "Volume", "Volume of the game's sound and music."},
+        {kLanguage, "Menu language", "Language of this menu. Automatic follows the system language."},
+        {kQuit, "Quit game", "Closes the game. Unsaved progress is lost."},
     };
-    // The Quality, Renderer and Debug tabs list native_renderer::tuningItems()
-    // (the same list as the Mac's F10 panel), each with a last "Defaults" row:
-    // Quality the preset, resolution, filtering...; Debug what to draw at
-    // all, the layers; Renderer the rest.
-    constexpr int kQualityTab = 1, kRendererTab = 2, kDebugTab = 3, kStatesTab = 6;
-    const Tab kTabs[] = {
-        {"Video", kVideoItems, static_cast<int>(sizeof(kVideoItems) / sizeof(kVideoItems[0]))},
-        {"Quality", nullptr, -1},
-        {"Renderer", nullptr, -1},
-        {"Debug", nullptr, -1},
-        {"Sound", kSoundItems, 1},
-#ifdef PS2X_DESKTOP_VIDEO
-        {"System", kSystemItems, 3}, // Multiplayer, Language, Return to launcher
-#else
-        {"System", kSystemItems, 2},
-#endif
-        {"States", nullptr, -1},
-        {"About", nullptr, 0},
-    };
-    constexpr int kTabCount = 8;
-    int g_tabNow = 0; // the tab the renderer helpers below list
-
-    // The list's items of a tuning tab.
-    const std::vector<int> &tuningRows(int tab)
+    const Item &itemOf(int id)
     {
-        static std::vector<int> normal, dbg, quality;
-        if (normal.empty() && dbg.empty())
-        {
-            const auto &items = native_renderer::tuningItems();
-            for (int i = 0; i < static_cast<int>(items.size()); ++i)
-                (items[i].debug ? dbg : (items[i].quality ? quality : normal)).push_back(i);
-        }
-        return tab == kDebugTab ? dbg : (tab == kQualityTab ? quality : normal);
+        return *std::find_if(std::begin(kItems), std::end(kItems), [id](const Item &item) { return item.id == id; });
     }
 
-    bool isTuningTab(int tab) { return tab == kQualityTab || tab == kRendererTab || tab == kDebugTab; }
+    // The graphics adjustments come from native_renderer::tuningItems(), the
+    // list of the F10 panel. Its texts are for development; the player reads
+    // these, with the names the Android menu uses.
+    struct TuningText
+    {
+        const char *key;
+        const char *label, *labelPt;
+        const char *help, *helpPt;
+    };
+    const TuningText kTuningTexts[] = {
+#ifdef PS2X_DESKTOP_VIDEO
+        {"quality_preset", "Preset", "Predefinição",
+         "Sets the whole page at once. Low suits weak or integrated GPUs, Original is the PS2's picture and Ultra asks for a strong GPU.",
+         "Ajusta a página inteira de uma vez. Baixo é para GPUs fracas ou integradas, Original é a imagem do PS2 e Ultra pede uma GPU forte."},
+        {"render_scale", "Resolution", "Resolução",
+         "Size of the picture the game draws. It is the setting that weighs most on the GPU: lower it first if the game is slow.",
+         "Tamanho da imagem que o jogo desenha. É o ajuste que mais pesa na GPU: se o jogo estiver lento, reduza este primeiro."},
+        {"texture_filter", "Texture filtering", "Filtro de texturas",
+         "Anisotropic keeps the ground and walls sharp in the distance. Costs little on most GPUs.",
+         "O anisotrópico mantém o chão e as paredes nítidos ao longe. Custa pouco na maioria das GPUs."},
+        {"model_detail", "Model detail (LOD)", "Detalhe dos modelos (LOD)",
+         "Shows more detailed models at a distance. Game's choice is the PS2's behaviour.",
+         "Mostra modelos mais detalhados à distância. Escolha do jogo é como no PS2."},
+        {"water_detail", "Water detail", "Detalhe da água",
+         "Sharpness of the reflections and of what is seen through the water.",
+         "Nitidez dos reflexos e do que se vê através da água."},
+        {"bloom_rounds", "Bloom blur passes", "Passes do borrão do bloom",
+         "More passes make the glow wider and softer.", "Mais passes deixam o brilho mais largo e suave."},
+        {"bloom_spread", "Bloom spread", "Espalhamento do bloom",
+         "How much each pass after the first widens the glow.", "Quanto cada passe depois do primeiro alarga o brilho."},
+#endif
+        {"fxaa", "Anti-aliasing (FXAA)", "Suavização de bordas (FXAA)",
+         "Softens jagged edges in the final picture.", "Suaviza o serrilhado das bordas na imagem final."},
+        {"bloom", "Bloom", "Bloom", "The glow around bright light and sky.", "O brilho em volta da luz forte e do céu."},
+        {"bloom_strength", "Bloom intensity", "Intensidade do bloom",
+         "Multiplies the game's own strength, which changes with the scene. 1 is the PS2's.",
+         "Multiplica a força do próprio jogo, que muda conforme a cena. 1 é a do PS2."},
+        {"vertex_fog", "Distance fog", "Névoa à distância", "Fades what is far into the colour of the air.", "Apaga o que está longe na cor do ar."},
+        {"fog_amount", "Fog intensity", "Intensidade da névoa", "Multiplies the game's fog. 1 is the PS2's.", "Multiplica a névoa do jogo. 1 é a do PS2."},
+        {"smooth_fog", "Smooth fog", "Névoa suave",
+         "Works the fog out for each pixel, without creases on large walls and ceilings.",
+         "Calcula a névoa em cada pixel, sem vincos em paredes e tetos grandes."},
+        {"glow", "Glow", "Brilho", "The glowing layer of the cutscenes.", "A camada brilhante das cenas."},
+        {"feedback", "Motion trails", "Rastro de movimento",
+         "The last frame laid over the new one, as in the eagle's flight and the title screen.",
+         "O quadro anterior por cima do novo, como no voo da águia e na tela-título."},
+        {"cap30", "Limit to 30 FPS", "Limitar a 30 FPS",
+         "Steady 30 FPS instead of a mix of 30 and 60, or of 20 and 30.",
+         "30 FPS estáveis em vez de uma mistura de 30 e 60, ou de 20 e 30."},
+    };
+
+    struct Row
+    {
+        enum Kind { Setting, Tuning, Reset } kind;
+        int id = 0;                    // ItemId, or the index in tuningItems()
+        const char *heading = nullptr; // a title above the row
+        bool child = false;            // depends on the switch above it
+    };
+
+    struct Tab
+    {
+        const char *label;
+        ui::Icon icon;
+    };
+    const Tab kTabs[kTabCount] = {
+        {"Graphics quality", ui::Icon::Quality}, {"Graphics effects", ui::Icon::Effects}, {"Display and sound", ui::Icon::Display},
+        {"Save states", ui::Icon::States}, {"System", ui::Icon::System}, {"Debug", ui::Icon::Debug},
+    };
+
+    bool isTuningTab(int tab) { return tab == kQualityTab || tab == kEffectsTab || tab == kDebugTab; }
+
+    std::vector<Row> rowsOf(int tab)
+    {
+        std::vector<Row> rows;
+        const auto &tuning = native_renderer::tuningItems();
+        const auto isCap30 = [](const native_renderer::TuningItem &item) { return item.toggle == &native_renderer::Tuning::frameCap30; };
+        if (isTuningTab(tab))
+        {
+            for (int i = 0; i < static_cast<int>(tuning.size()); ++i)
+            {
+                const auto &item = tuning[i];
+                const int home = item.debug ? kDebugTab : (item.quality ? kQualityTab : kEffectsTab);
+                // What this renderer ignores is only of interest in Debug.
+                if (home != tab || isCap30(item) || (tab != kDebugTab && !native_renderer::tuningApplies(item)))
+                    continue;
+                using native_renderer::Tuning;
+                rows.push_back({Row::Tuning, i, nullptr,
+                                item.number == &Tuning::bloomStrength || item.number == &Tuning::bloomRounds || item.number == &Tuning::bloomSpread ||
+                                    item.number == &Tuning::vertexFogAmount || item.toggle == &Tuning::smoothFog});
+            }
+            if (tab == kEffectsTab)
+                rows.push_back({Row::Setting, kExactAlpha});
+            rows.push_back({Row::Reset});
+        }
+        else if (tab == kDisplayTab)
+        {
+            rows.push_back({Row::Setting, kScreen, "Display"});
+#ifdef PS2X_DESKTOP_VIDEO
+            for (const ItemId id : {kFullscreen, kWindowResolution, kVSync, kUpscaleFsr, kFrameGeneration})
+                rows.push_back({Row::Setting, id});
+#endif
+            for (int i = 0; i < static_cast<int>(tuning.size()); ++i)
+                if (isCap30(tuning[i]))
+                    rows.push_back({Row::Tuning, i});
+            rows.push_back({Row::Setting, kShowFps, "Frame counter"});
+            rows.push_back({Row::Setting, kFpsPosition, nullptr, true});
+            rows.push_back({Row::Setting, kVolume, "Sound"});
+        }
+        else if (tab == kSystemTab)
+        {
+#ifdef PS2X_DESKTOP_VIDEO
+            rows.push_back({Row::Setting, kMultiplayer});
+            if (g_campaignTranslationAvailable)
+                rows.push_back({Row::Setting, kCampaignLanguage});
+#endif
+            rows.push_back({Row::Setting, kLanguage});
+            rows.push_back({Row::Setting, kQuit});
+        }
+        return rows;
+    }
 
     int itemCount(int tab)
     {
-#ifdef PS2X_DESKTOP_VIDEO
-        if (kTabs[tab].items == kSystemItems && g_campaignTranslationAvailable)
-            return static_cast<int>(sizeof(kSystemItems) / sizeof(kSystemItems[0]));
-#endif
-        if (tab == kStatesTab)
-            return savestates::SlotCount * 3;
-        return isTuningTab(tab) ? static_cast<int>(tuningRows(tab).size()) + 1 : kTabs[tab].count;
+        return tab == kStatesTab ? savestates::SlotCount * 3 : static_cast<int>(rowsOf(tab).size());
     }
 
     void stateAction(int item, bool confirmed = false)
@@ -364,13 +467,6 @@ namespace
         const savestates::Action action = operation == 0 ? savestates::Action::Save :
                                           operation == 1 ? savestates::Action::Load : savestates::Action::Delete;
         savestates::request(action, slot);
-    }
-
-    // Row i of the current tuning tab -> the list's item (or -1: the reset row).
-    int tuningIndex(int i)
-    {
-        const auto &rows = tuningRows(g_tabNow);
-        return i < static_cast<int>(rows.size()) ? rows[i] : -1;
     }
 
 #ifdef PS2X_DESKTOP_VIDEO
@@ -413,65 +509,187 @@ namespace
 #endif
     }
 
-    const char *rendererLabel(int i)
+    const TuningText *textOf(const native_renderer::TuningItem &item)
     {
-        const int k = tuningIndex(i);
-        if (k < 0)
-            return portuguese() ? "Restaurar padrões" : "Reset to defaults";
-        const auto &item = native_renderer::tuningItems()[k];
+        const auto *found = std::find_if(std::begin(kTuningTexts), std::end(kTuningTexts),
+                                         [&](const TuningText &text) { return std::strcmp(text.key, item.key) == 0; });
+        return found == std::end(kTuningTexts) ? nullptr : found;
+    }
+
+    // The switch a row depends on is on.
+    bool parentOn(const Row &row)
+    {
+        if (!row.child)
+            return true;
+        if (row.kind == Row::Setting)
+            return g_settings.showFps;
+        const auto &item = native_renderer::tuningItems()[row.id];
+        const auto &tuning = native_renderer::tuning();
+        using native_renderer::Tuning;
+        return item.number == &Tuning::vertexFogAmount || item.toggle == &Tuning::smoothFog ? tuning.vertexFog : tuning.bloom;
+    }
+
+    bool available(const Row &row)
+    {
+        if (row.kind == Row::Tuning)
+            return canChangeTuning(row.id);
+        if (row.kind == Row::Reset)
+            return canChangeTuning(-1);
+#ifdef PS2X_DESKTOP_VIDEO
+        if (row.id == kFrameGeneration)
+            return native_renderer::shown();
+#endif
+        return true;
+    }
+
+    bool rowEnabled(const Row &row) { return available(row) && parentOn(row); }
+
+    const char *rowLabel(const Row &row)
+    {
+        if (row.kind == Row::Reset)
+            return T("Reset this page");
+        if (row.kind == Row::Setting)
+            return T(itemOf(row.id).label);
+        const auto &item = native_renderer::tuningItems()[row.id];
+        if (const TuningText *text = textOf(item))
+            return portuguese() ? text->labelPt : text->label;
         return portuguese() ? item.labelPt : item.label;
     }
 
-    const char *rendererHelp(int i)
+    const char *rowHelp(const Row &row)
     {
-        const int k = tuningIndex(i);
 #ifdef PS2X_DESKTOP_VIDEO
-        if (isPalRendererSwitch(k))
+        if (row.kind == Row::Tuning && isPalRendererSwitch(row.id))
             return T("Change the PAL renderer in the launcher");
 #endif
-        if (!canChangeTuning(k))
+        if (!available(row))
             return T("Requires native renderer");
-        if (k < 0)
-            return portuguese() ? "Volta todos os ajustes do renderer aos valores padrão." : "Puts every renderer adjustment back to its default.";
-        const auto &item = native_renderer::tuningItems()[k];
-        if (!native_renderer::tuningApplies(item))
+        if (row.kind == Row::Reset)
+            return T("Puts the settings of this page back to their defaults.");
+        if (row.kind == Row::Setting)
         {
-            // Said first: it changes nothing on this renderer.
-            static std::string text;
-            text = std::string(portuguese() ? "Sem efeito no renderer " : "No effect on the ") + native_renderer::backendName() +
-                   (portuguese() ? " em uso. " : " renderer in use. ") + (portuguese() ? item.helpPt : item.help);
-            return text.c_str();
+#ifdef PS2X_DESKTOP_VIDEO
+            if (row.id == kScreen && !g_widescreenAvailable.load(std::memory_order_relaxed))
+                return T("Choose 4:3, stretch, or whole-pixel scaling. Adaptive widescreen is unavailable in this game.");
+#endif
+            return T(itemOf(row.id).help);
         }
-        return portuguese() ? item.helpPt : item.help;
+        const auto &item = native_renderer::tuningItems()[row.id];
+        const TuningText *text = textOf(item);
+        const char *help = text ? (portuguese() ? text->helpPt : text->help) : (portuguese() ? item.helpPt : item.help);
+        if (native_renderer::tuningApplies(item))
+            return help;
+        static std::string without;
+        without = std::string(portuguese() ? "Sem efeito no renderer " : "No effect on the ") + native_renderer::backendName() +
+                  (portuguese() ? " em uso. " : " renderer in use. ") + help;
+        return without.c_str();
     }
 
-    std::string rendererValue(int i, bool enabled)
+    enum class Control { Switch, Choice, Slider, Presets, Action };
+
+    Control controlOf(const Row &row)
     {
-        const int k = tuningIndex(i);
+        if (row.kind == Row::Reset)
+            return Control::Action;
+        if (row.kind == Row::Tuning)
+        {
+            const auto &item = native_renderer::tuningItems()[row.id];
+            if (!item.number)
+                return Control::Switch;
 #ifdef PS2X_DESKTOP_VIDEO
-        if (isPalRendererSwitch(k))
-            return T("Change the PAL renderer in the launcher");
+            if (item.number == &native_renderer::Tuning::preset)
+                return Control::Presets;
 #endif
-        if (!enabled)
-            return T("Requires native renderer");
-        if (k < 0)
-            return "";
-        const auto &item = native_renderer::tuningItems()[k];
-        std::string v = native_renderer::tuningValueText(item, portuguese());
-        if (v == "On" || v == "Off")
-            v = T(v.c_str());
-        if (!native_renderer::tuningApplies(item)) // listed, but this renderer ignores it
-            v += portuguese() ? (item.backends == 1 ? " (só Metal)" : " (só OpenGL)") : (item.backends == 1 ? " (Metal only)" : " (OpenGL only)");
-        return v;
+            return native_renderer::tuningChoices(item) > 0 ? Control::Choice : Control::Slider;
+        }
+        switch (row.id)
+        {
+        case kExactAlpha:
+        case kShowFps:
+#ifdef PS2X_DESKTOP_VIDEO
+        case kVSync:
+        case kFullscreen:
+        case kUpscaleFsr:
+        case kFrameGeneration:
+#endif
+            return Control::Switch;
+        case kVolume: return Control::Slider;
+        case kQuit:
+#ifdef PS2X_DESKTOP_VIDEO
+        case kMultiplayer:
+#endif
+            return Control::Action;
+        default: return Control::Choice;
+        }
     }
 
-    const char *itemHelp(const Item &item)
+    // The presets offered, from the lightest to the heaviest.
+    constexpr int kPresetButtons[] = {native_renderer::kPresetLow, native_renderer::kPresetMedium, native_renderer::kPresetBalanced,
+                                      native_renderer::kPresetEnhanced, native_renderer::kPresetDesktopUltra};
+    constexpr int kPresetButtonCount = static_cast<int>(std::size(kPresetButtons));
+    const char *presetName(int button)
     {
-#ifdef PS2X_DESKTOP_VIDEO
-        if (item.id == kScreen && !g_widescreenAvailable.load(std::memory_order_relaxed))
-            return T("Choose 4:3, stretch, or whole-pixel scaling. Adaptive widescreen is unavailable in this game.");
+        static const char *const en[] = {"Low", "Original", "Balanced", "Enhanced", "Ultra"};
+        static const char *const pt[] = {"Baixo", "Original", "Equilibrado", "Aprimorado", "Ultra"};
+        return (portuguese() ? pt : en)[button];
+    }
+
+    template <class Change>
+    void editTuning(Change &&change)
+    {
+#if defined(__ANDROID__)
+        native_renderer::updateTuning(change);
+#else
+        change(native_renderer::tuning());
 #endif
-        return T(item.help);
+    }
+
+    void resetTab(int tab)
+    {
+        const auto defaults = native_renderer::defaultTuning();
+        const auto &items = native_renderer::tuningItems();
+        editTuning([&](native_renderer::Tuning &tuning)
+        {
+            for (const Row &row : rowsOf(tab))
+            {
+                if (row.kind != Row::Tuning)
+                    continue;
+                const auto &item = items[row.id];
+                if (item.toggle)
+                    tuning.*item.toggle = defaults.*item.toggle;
+                else if (item.mask)
+                    tuning.*item.mask = (tuning.*item.mask & ~(1u << item.bit)) | (defaults.*item.mask & (1u << item.bit));
+                else
+                    tuning.*item.number = defaults.*item.number;
+            }
+        });
+        if (tab == kEffectsTab)
+            g_settings.exactAlpha = true;
+    }
+
+    // A slider's place from 0 to 1.
+    float sliderPlace(const Row &row)
+    {
+        if (row.kind == Row::Setting)
+            return g_settings.volume / 10.0f;
+        const auto &item = native_renderer::tuningItems()[row.id];
+        return std::clamp((native_renderer::tuning().*item.number - item.min) / (item.max - item.min), 0.0f, 1.0f);
+    }
+
+    void setSlider(const Row &row, float place)
+    {
+        place = std::clamp(place, 0.0f, 1.0f);
+        if (row.kind == Row::Setting)
+        {
+            g_settings.volume = static_cast<int>(std::lround(place * 10));
+            return;
+        }
+        const auto &item = native_renderer::tuningItems()[row.id];
+        const float value = std::clamp(std::round((item.min + place * (item.max - item.min)) / item.step) * item.step, item.min, item.max);
+        if (native_renderer::tuning().*item.number == value)
+            return;
+        editTuning([&](native_renderer::Tuning &tuning) { tuning.*item.number = value; });
+        native_renderer::tuningChanged(item);
     }
 
     std::string valueText(ItemId id)
@@ -480,12 +698,16 @@ namespace
         {
         case kExactAlpha: return T(g_settings.exactAlpha ? "On" : "Off");
         case kShowFps: return T(g_settings.showFps ? "On" : "Off");
+        case kFpsPosition:
+        {
+            static const char *positions[kFpsPositionCount] = {"Top left", "Top right", "Bottom left", "Bottom centre", "Bottom right"};
+            return T(positions[g_fpsPosition]);
+        }
 #ifdef PS2X_DESKTOP_VIDEO
         case kVSync: return T(g_settings.vsync ? "On" : "Off");
         case kFullscreen: return T(g_settings.fullscreen ? "On" : "Off");
         case kUpscaleFsr: return T(g_settings.upscaleFsr ? "On" : "Off");
-        case kFrameGeneration:
-            return T(native_renderer::shown() ? (g_settings.frameGeneration ? "On" : "Off") : "Requires native renderer");
+        case kFrameGeneration: return T(g_settings.frameGeneration ? "On" : "Off");
         case kWindowResolution:
         {
             const int resolution = g_settings.windowResolution.load();
@@ -504,11 +726,7 @@ namespace
 #endif
             return T(modes[mode]);
         }
-        case kVolume:
-        {
-            const int v = g_settings.volume.load();
-            return std::string(static_cast<size_t>(v), '|') + std::string(static_cast<size_t>(10 - v), '.') + "  " + std::to_string(v * 10) + "%";
-        }
+        case kVolume: return std::to_string(g_settings.volume * 10) + "%";
         case kLanguage:
         {
             static const char *langs[] = {"Automatic", "Português", "English"};
@@ -517,7 +735,7 @@ namespace
 #ifdef PS2X_DESKTOP_VIDEO
         case kCampaignLanguage: return T(kCampaignLanguages[g_campaignPreference]);
 #endif
-        case kQuit: return g_quitArmed ? T("Confirm again to return") : "";
+        case kQuit: return g_quitArmed ? T("Confirm again to quit") : "";
 #ifdef PS2X_DESKTOP_VIDEO
         case kMultiplayer:
         {
@@ -548,6 +766,7 @@ namespace
         FILE *f = std::fopen(kSettingsPath, "w");
         if (!f)
             return;
+        std::fprintf(f, "fps_position=%d\n", g_fpsPosition);
         std::fprintf(f, "exact_alpha=%d\nshow_fps=%d\nscreen=%d\nfullscreen=%d\nvolume=%d\nlanguage=%d\n", g_settings.exactAlpha ? 1 : 0,
                      g_settings.showFps ? 1 : 0, g_settings.screenMode.load(), g_settings.fullscreen ? 1 : 0,
                      g_settings.volume.load(), g_settings.language.load());
@@ -572,6 +791,17 @@ namespace
         std::fclose(f);
     }
 
+#if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+    void openQuitConfirmation()
+    {
+        g_quitConfirmYes = false;
+        g_quitConfirmRects[0] = g_quitConfirmRects[1] = {};
+        g_selectClosePending = false;
+        g_lastSelect = -1.0;
+        g_quitConfirm = true;
+    }
+#endif
+
     // Changes an item by +1/-1 (Cross and right = +1).
     void change(ItemId id, int dir)
     {
@@ -579,6 +809,7 @@ namespace
         {
         case kExactAlpha: g_settings.exactAlpha = !g_settings.exactAlpha; break;
         case kShowFps: g_settings.showFps = !g_settings.showFps; break;
+        case kFpsPosition: g_fpsPosition = (g_fpsPosition + kFpsPositionCount + dir) % kFpsPositionCount; break;
 #ifdef PS2X_DESKTOP_VIDEO
         case kVSync: g_settings.vsync = !g_settings.vsync; break;
         case kFullscreen: g_settings.fullscreen = !g_settings.fullscreen; break;
@@ -612,9 +843,13 @@ namespace
         case kQuit:
             if (dir > 0)
             {
+#if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+                openQuitConfirmation();
+#else
                 if (g_quitArmed)
                     g_quit = true;
                 g_quitArmed = true;
+#endif
             }
             return;
 #ifdef PS2X_DESKTOP_VIDEO
@@ -686,6 +921,22 @@ namespace
 
     bool pressed(Button b) { return g_down[b] && !g_prev[b]; }
 
+    // Pressed, or held long enough to repeat: long lists and fine sliders.
+    bool stepped(Button b)
+    {
+        static double next[kButtonCount] = {};
+        const double now = GetTime();
+        if (pressed(b))
+        {
+            next[b] = now + 0.4;
+            return true;
+        }
+        if (!g_down[b] || now < next[b])
+            return false;
+        next[b] = now + 0.06;
+        return true;
+    }
+
     bool anyDown()
     {
         for (bool d : g_down)
@@ -703,15 +954,6 @@ namespace
             return false;
         latched = true;
         return true;
-    }
-
-    void openQuitConfirmation()
-    {
-        g_quitConfirmYes = false;
-        g_quitConfirmRects[0] = g_quitConfirmRects[1] = {};
-        g_selectClosePending = false;
-        g_lastSelect = -1.0;
-        g_quitConfirm = true;
     }
 
     void updateQuitConfirmation(bool menuShortcut)
@@ -759,6 +1001,7 @@ namespace
         g_help = false;
         g_quitArmed = g_leaveArmed = false;
         g_stateConfirm = false;
+        g_dragItem = -1;
         g_lastSelect = -1.0;
 #if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
         g_selectClosePending = false;
@@ -767,220 +1010,382 @@ namespace
 
     // ---- Drawing --------------------------------------------------------------
 
+    using ui::Face;
+    constexpr Color kPanelTop{36, 32, 25, 246}, kPanelBottom{29, 26, 22, 246}, kRowTop{48, 41, 32, 255}, kRowBottom{40, 34, 28, 255},
+        kRowLine{104, 85, 59, 255}, kChosenTop{228, 201, 146, 255}, kChosenBottom{199, 164, 104, 255}, kChosenLine{239, 215, 163, 255},
+        kPickedTop{66, 55, 40, 255}, kPickedBottom{54, 45, 34, 255}, kTrack{104, 88, 65, 255};
+
+    // Sizes are given for a 720-line window.
+    struct Scale
+    {
+        float factor;
+        int operator()(float units) const { return static_cast<int>(std::lround(units * factor)); }
+        int font(float units) const { return std::max(8, (*this)(units)); }
+        float line() const { return std::max(1.0f, std::floor(factor)); }
+    };
+
+    Scale menuScale(int width, int height)
+    {
+        return {std::max(0.35f, std::min({width / 920.0f, height / 668.0f, std::max(1.0f, height / 800.0f)}))};
+    }
+
     // Draws `text` wrapped at maxWidth; returns the number of lines (none
     // drawn when `draw` is false).
-    int drawWrapped(const char *text, int x, int y, int maxWidth, int size, Color color, int lineGap, bool draw = true)
+    int drawWrapped(const char *text, int x, int y, int maxWidth, int size, Color color, bool draw = true)
     {
         std::string line, word;
         int lines = 0;
         auto flush = [&]
         {
-            ++lines;
             if (draw)
-                DrawText(line.c_str(), x, y, size, color);
-            y += size + lineGap;
+                ui::text(Face::Regular, line.c_str(), x, y + lines * size * 7 / 5, size, color);
+            ++lines;
             line.clear();
         };
         for (const char *p = text;; ++p)
         {
-            if (*p == ' ' || *p == '\0')
+            if (*p != ' ' && *p != '\0')
             {
-                const std::string candidate = line.empty() ? word : line + " " + word;
-                if (!line.empty() && MeasureText(candidate.c_str(), size) > maxWidth)
-                {
-                    flush();
-                    line = word;
-                }
-                else
-                    line = candidate;
-                word.clear();
-                if (*p == '\0')
-                    break;
+                word += *p;
+                continue;
+            }
+            const std::string candidate = line.empty() ? word : line + " " + word;
+            if (!line.empty() && ui::measure(Face::Regular, candidate.c_str(), size) > maxWidth)
+            {
+                flush();
+                line = word;
             }
             else
-                word += *p;
+                line = candidate;
+            word.clear();
+            if (*p == '\0')
+                break;
         }
         if (!line.empty())
             flush();
         return lines;
     }
 
+    // Wrapped text made smaller until it fits the height.
+    void drawParagraph(const char *text, int x, int y, int width, int height, int size, Color color)
+    {
+        while (size > 8 && drawWrapped(text, 0, 0, width, size, color, false) * size * 7 / 5 > height)
+            --size;
+        drawWrapped(text, x, y, width, size, color);
+    }
+
+    // One line made smaller, then cut, until it fits the width.
+    void drawFitted(Face face, const char *value, int x, int y, int room, int size, Color color, float align = 0.0f)
+    {
+        int font = size;
+        while (font > 8 && ui::measure(face, value, font) > room) --font;
+        std::string shown = value;
+        if (ui::measure(face, value, font) > room)
+        {
+            while (!shown.empty() && ui::measure(face, (shown + "…").c_str(), font) > room)
+            {
+                size_t end = shown.size() - 1;
+                while (end > 0 && (static_cast<unsigned char>(shown[end]) & 0xc0) == 0x80) --end;
+                shown.resize(end);
+            }
+            shown += "…";
+        }
+        const int spare = std::max(0, room - ui::measure(face, shown.c_str(), font));
+        ui::text(face, shown.c_str(), x + static_cast<int>(spare * align), y + (size - font) / 2, font, color);
+    }
+
+    enum class Look { Plain, Picked, Chosen, Disabled };
+
+    void drawSurface(Rectangle area, const Scale &px, Look look)
+    {
+        const bool chosen = look == Look::Chosen, picked = look == Look::Picked;
+        ui::surface(area, px.factor * 9, chosen ? kChosenTop : picked ? kPickedTop : kRowTop,
+                    chosen ? kChosenBottom : picked ? kPickedBottom : kRowBottom,
+                    chosen ? kChosenLine : picked ? ui::kGold : look == Look::Disabled ? ui::kDivider : kRowLine, px.line());
+    }
+
+    void drawButton(Rectangle area, const char *label, const Scale &px, Look look)
+    {
+        drawSurface(area, px, look);
+        const int size = px.font(16);
+        drawFitted(Face::Medium, label, static_cast<int>(area.x) + px(6), static_cast<int>(area.y + (area.height - size) / 2),
+                   static_cast<int>(area.width) - px(12), size,
+                   look == Look::Chosen ? ui::kOnGold : look == Look::Disabled ? ui::kDisabled : ui::kCream, 0.5f);
+    }
+
+    // A question over the screen; `rects` receives the two buttons.
+    void drawDialog(int screenWidth, int screenHeight, const char *title, const char *body, const char *confirm, bool yes, Rectangle (&rects)[2])
+    {
+        const Scale px{std::max(0.55f, std::min(menuScale(screenWidth, screenHeight).factor, screenHeight / 230.0f))};
+        const int pad = px(24);
+        const int width = std::min(screenWidth - px(16), px(480)), inner = width - 2 * pad;
+        const int bodySize = px.font(16);
+        const int bodyHeight = drawWrapped(body, 0, 0, inner, bodySize, ui::kMuted, false) * bodySize * 7 / 5;
+        const int height = pad + px(28) + px(14) + bodyHeight + px(18) + px(44) + pad;
+        const int x = (screenWidth - width) / 2, y = (screenHeight - height) / 2;
+        DrawRectangle(0, 0, screenWidth, screenHeight, Color{0, 0, 0, 150});
+        Color top = kPanelTop, bottom = kPanelBottom;
+        top.a = bottom.a = 255; // over the menu's own text
+        ui::surface({float(x), float(y), float(width), float(height)}, px.factor * 14, top, bottom, ui::kDivider, px.line());
+        drawFitted(Face::Serif, title, x + pad, y + pad, inner, px.font(25), ui::kCream);
+        drawWrapped(body, x + pad, y + pad + px(42), inner, bodySize, ui::kMuted);
+        const int gap = px(10), buttonWidth = (inner - gap) / 2;
+        for (int choice = 0; choice < 2; ++choice)
+        {
+            rects[choice] = {float(x + pad + choice * (buttonWidth + gap)), float(y + height - pad - px(44)), float(buttonWidth), float(px(44))};
+            drawButton(rects[choice], choice == 0 ? T("Cancel") : confirm, px, yes == (choice == 1) ? Look::Chosen : Look::Plain);
+        }
+    }
+
     enum class HintRow { Menu, States, Back };
 
-    bool drawInputHints(HintRow row, int x, int y, int width, int fontSize, Color color)
+    void drawInputHints(HintRow row, int x, int y, int width, const Scale &px)
     {
         using desktop_input::PromptStyle;
         const auto style = desktop_input::prompts().style;
-        if (style == PromptStyle::PlayStation)
-            return false;
-        const bool keyboard = style == PromptStyle::Keyboard;
-        struct Hint { const char *button; const char *action; Color badge; };
-        const Color neutral{55, 67, 82, 255}, green{29, 111, 60, 255}, yellow{145, 99, 24, 255}, red{151, 47, 56, 255};
-        auto draw = [&](std::initializer_list<Hint> hints)
-        {
-            auto badgeWidth = [&](const Hint &hint, int size)
-            {
-                if (!hint.button) return size;
-                if (!keyboard && hint.button[1] == '\0') return size + 4;
-                return MeasureText(hint.button, size) + 8;
-            };
-            auto hintWidth = [&](const Hint &hint, int size)
-            {
-                return badgeWidth(hint, size) + (hint.action ? 4 + MeasureText(T(hint.action), size) : 0);
-            };
-            auto widthAt = [&](int size)
-            {
-                int required = 0;
-                for (const auto &hint : hints)
-                    required += hintWidth(hint, size) + size / 2;
-                return required - size / 2;
-            };
-            while (fontSize > 8 && widthAt(fontSize) > width)
-                --fontSize;
-            for (const auto &hint : hints)
-            {
-                const int badge = badgeWidth(hint, fontSize);
-                const int height = fontSize + 4;
-                if (!hint.button)
-                {
-                    const Color outline{240, 236, 226, 255}, selected{255, 198, 91, 255};
-                    DrawRectangleRounded({float(x), float(y), float(badge), float(height)}, 0.65f, 5, outline);
-                    DrawRectangleRounded({float(x + 1), float(y + 1), float(badge - 2), float(height - 2)}, 0.65f, 5, hint.badge);
-                    DrawRectangleRounded({float(x + 2), float(y + 2), float(badge / 2 - 2), float(height / 2 - 2)}, 0.35f, 4, selected);
-                    DrawRectangle(x + 1, y + height / 2, badge - 2, 1, outline);
-                    DrawRectangle(x + badge / 2, y + 1, 1, height / 2, outline);
-                }
-                else if (!keyboard && hint.button[1] == '\0')
-                    DrawCircle(x + badge / 2, y + height / 2, height / 2.0f, hint.badge);
-                else
-                {
-                    DrawRectangleRounded({float(x), float(y), float(badge), float(height)}, 0.45f, 5, hint.badge);
-                    if (keyboard)
-                        DrawRectangle(x + 3, y + height - 2, badge - 6, 1, Color{193, 186, 175, 255});
-                }
-                if (hint.button)
-                    DrawText(hint.button, x + (badge - MeasureText(hint.button, fontSize)) / 2, y + 2, fontSize, WHITE);
-                if (hint.action)
-                    DrawText(T(hint.action), x + badge + 4, y + 2, fontSize, color);
-                x += hintWidth(hint, fontSize) + fontSize / 2;
-            }
-        };
+        const bool keyboard = style == PromptStyle::Keyboard, playStation = style == PromptStyle::PlayStation;
+        struct Hint { const char *button; const char *action; int icon = -1; };
+        const auto face = [&](const char *xbox, ui::Icon icon, const char *action)
+        { return Hint{xbox, action, playStation ? static_cast<int>(icon) : -1}; };
         const char *activate = row == HintRow::States ? "Confirm" : "Change";
+        std::vector<Hint> hints;
         if (keyboard && row == HintRow::Back)
-            draw({{"H", nullptr, neutral}, {"Backspace", "Back", neutral}});
+            hints = {{"H", nullptr}, {"Backspace", "Back"}};
         else if (keyboard)
-            draw({{"Q/E", "Tabs", neutral}, {T("Arrows"), "Choose", neutral},
-                  {"Enter", nullptr, neutral}, {nullptr, activate, neutral}, {"H", "Help", neutral}, {"F1", "Close", neutral}});
+            hints = {{"Q", nullptr}, {"E", "Page"}, {"Arrows", "Choose"}, {"Enter", nullptr}, {"Click", activate}, {"H", "Help"}, {"F1", "Close"}};
         else if (row == HintRow::Back)
-            draw({{"Y", nullptr, yellow}, {"B", "Back", red}});
+            hints = {face("B", ui::Icon::PadCircle, "Back")};
         else
-            draw({{"LB/RB", "Tabs", neutral}, {"D-pad", "Choose", neutral},
-                  {"A", activate, green}, {"Y", "Help", yellow}, {"B", "Close", red}});
-        return true;
+            hints = {{playStation ? "L1" : "LB", nullptr}, {playStation ? "R1" : "RB", "Page"}, {"D-pad", "Choose"},
+                     face("A", ui::Icon::PadCross, activate), face("Y", ui::Icon::PadTriangle, "Help"), face("B", ui::Icon::PadCircle, "Close")};
+
+        int size = px.font(13);
+        const auto badgeWidth = [&](const Hint &hint)
+        { return hint.icon >= 0 ? size * 7 / 4 : std::max(size * 7 / 4, ui::measure(Face::Medium, T(hint.button), size) + size); };
+        const auto hintWidth = [&](const Hint &hint)
+        { return badgeWidth(hint) + (hint.action ? size / 2 + ui::measure(Face::Regular, T(hint.action), size) + size * 5 / 4 : size / 3); };
+        const auto total = [&]
+        {
+            int sum = -size;
+            for (const Hint &hint : hints) sum += hintWidth(hint);
+            return sum;
+        };
+        while (size > 8 && total() > width)
+            --size;
+        for (const Hint &hint : hints)
+        {
+            const int badge = badgeWidth(hint), height = size * 7 / 4;
+            const Rectangle area{float(x), float(y), float(badge), float(height)};
+            ui::surface(area, size * (keyboard ? 0.4f : 0.9f), kRowTop, kRowBottom, kRowLine, px.line());
+            if (hint.icon >= 0)
+                ui::icon(static_cast<ui::Icon>(hint.icon), x + (badge - size) / 2.0f, y + (height - size) / 2.0f, static_cast<float>(size), ui::kCream);
+            else
+                ui::text(Face::Medium, T(hint.button), x + (badge - ui::measure(Face::Medium, T(hint.button), size)) / 2, y + (height - size) / 2, size, ui::kCream);
+            if (hint.action)
+                ui::text(Face::Regular, T(hint.action), x + badge + size / 2, y + (height - size) / 2, size, ui::kMuted);
+            x += hintWidth(hint);
+        }
     }
 
-    void drawStates(int boxX, int boxY, int boxW, int boxH, int listY, int size, int small)
+    // The part of the panel beside the list of pages.
+    struct Content
     {
-        const int pad = size;
-        const Color text{225, 228, 230, 255}, dim{150, 156, 162, 255}, accent{232, 196, 120, 255};
+        Scale px;
+        int x, y, width, height; // the list; the help and the keys are below it
+        int helpY, helpHeight, hintY;
+    };
+
+    void drawHelpPage(const Content &at, const char *title, const char *help)
+    {
+        const Scale &px = at.px;
+        drawFitted(Face::Medium, title, at.x, at.y + px(4), at.width, px.font(19), ui::kGold);
+        drawParagraph(help, at.x, at.y + px(42), at.width, at.hintY - at.y - px(54), px.font(17), ui::kCream);
+        drawInputHints(HintRow::Back, at.x, at.hintY, at.width, px);
+    }
+
+    void drawStates(const Content &at)
+    {
+        const Scale &px = at.px;
         if (g_help)
         {
-            DrawText(T("States"), boxX + pad, listY, size, accent);
-            const char *help = portuguese()
+            drawHelpPage(at, T("Save states"), portuguese()
                 ? "Estados retomam a sessão exatamente no ponto salvo e continuam compatíveis após atualizar o app se a edição do jogo for a mesma. F5 salva no espaço rápido; F8 carrega esse espaço diretamente. Use os cinco espaços manuais para manter outros pontos. Carregar pelo menu, substituir e excluir pedem confirmação. Ao carregar um estado, o jogo mantém os dados atuais do cartão de memória."
-                : "States resume the session at its saved position and remain compatible after app updates with the same game edition. F5 saves the quick slot; F8 loads it directly. Keep other positions in the five manual slots. Menu loads, overwrites and deletions require confirmation. Loading a state keeps the current data on the memory card.";
-            drawWrapped(help, boxX + pad, listY + size * 2, boxW - 2 * pad, small, text, small / 3);
-            if (!drawInputHints(HintRow::Back, boxX + pad, boxY + boxH - size * 3 / 2, boxW - 2 * pad, small, dim))
-                DrawText(T("Triangle / O: back"), boxX + pad, boxY + boxH - size * 3 / 2, small, dim);
+                : "States resume the session at its saved position and remain compatible after app updates with the same game edition. F5 saves the quick slot; F8 loads it directly. Keep other positions in the five manual slots. Menu loads, overwrites and deletions require confirmation. Loading a state keeps the current data on the memory card.");
             return;
         }
         const auto slots = savestates::slots();
         const bool working = savestates::busy();
-        const int statusY = boxY + boxH - size * 9 / 2;
-        const int rowH = std::max(1, (statusY - size / 2 - listY) / savestates::SlotCount);
-        const int labelSize = std::min(small, std::max(10, rowH * 9 / 20));
-        const int metaSize = std::max(10, std::min(size / 2, rowH / 3));
-        const int infoW = (boxW - 2 * pad) * 43 / 100;
-        const int gap = std::max(3, size / 3);
-        const int buttonW = (boxW - 2 * pad - infoW - gap * 3) / 3;
+        const int gap = px(8), pitch = at.height / savestates::SlotCount, cardHeight = pitch - gap;
+        const int infoWidth = at.width * 38 / 100, buttonWidth = (at.width - infoWidth - gap * 4) / 3;
         for (int slot = 0; slot < savestates::SlotCount; ++slot)
         {
-            const int y = listY + slot * rowH;
-            if (g_item / 3 == slot)
-                DrawRectangle(boxX + pad / 2, y, boxW - pad, rowH - 1, Color{255, 255, 255, 16});
+            const int y = at.y + slot * pitch;
+            drawSurface({float(at.x), float(y), float(at.width), float(cardHeight)}, px, g_item / 3 == slot ? Look::Picked : Look::Plain);
             const std::string name = slot == 0 ? T("Quick state") : std::string("Slot ") + std::to_string(slot);
-            DrawText(name.c_str(), boxX + pad, y + 2, labelSize, g_item / 3 == slot ? text : dim);
+            const int left = at.x + px(14), room = infoWidth - px(14);
+            drawFitted(Face::Medium, name.c_str(), left, y + cardHeight / 2 - px(20), room, px.font(17), ui::kCream);
             std::string metadata = T("Empty");
             if (slots[slot].exists)
             {
                 char bytes[32];
-                std::snprintf(bytes, sizeof(bytes), "  %.1f MiB", static_cast<double>(slots[slot].bytes) / (1024.0 * 1024.0));
+                std::snprintf(bytes, sizeof(bytes), " · %.0f MB", static_cast<double>(slots[slot].bytes) / (1024.0 * 1024.0));
                 metadata = slots[slot].modified + bytes;
             }
-            int metadataSize = metaSize;
-            while (metadataSize > 8 && MeasureText(metadata.c_str(), metadataSize) > infoW - gap)
-                --metadataSize;
-            DrawText(metadata.c_str(), boxX + pad, y + labelSize + 3, metadataSize, dim);
+            drawFitted(Face::Regular, metadata.c_str(), left, y + cardHeight / 2 + px(4), room, px.font(13), slots[slot].exists ? ui::kGold : ui::kMuted);
             for (int operation = 0; operation < 3; ++operation)
             {
                 const int item = slot * 3 + operation;
-                const int x = boxX + pad + infoW + gap + operation * (buttonW + gap);
+                const Rectangle area{float(at.x + infoWidth + gap + operation * (buttonWidth + gap)), float(y + (cardHeight - px(38)) / 2),
+                                     float(buttonWidth), float(px(38))};
+                g_rowRects.push_back({area, item});
                 const bool enabled = !working && (operation == 0 || slots[slot].exists);
-                const Rectangle rectangle{float(x), float(y + 2), float(buttonW), float(std::max(1, rowH - 5))};
-                g_rowRects.push_back({rectangle, item});
-                DrawRectangle(x, y + 2, buttonW, std::max(1, rowH - 5),
-                              g_item == item ? Color{232, 196, 120, 45} : Color{255, 255, 255, 9});
-                const char *label = T(operation == 0 ? "Save" : operation == 1 ? "Load" : "Delete");
-                int font = small;
-                while (font > 8 && MeasureText(label, font) > buttonW - gap)
-                    --font;
-                DrawText(label, x + (buttonW - MeasureText(label, font)) / 2, y + (rowH - font) / 2,
-                         font, enabled ? (g_item == item ? accent : text) : Color{91, 96, 104, 255});
+                drawButton(area, T(operation == 0 ? "Save" : operation == 1 ? "Load" : "Delete"), px,
+                           !enabled ? (g_item == item ? Look::Picked : Look::Disabled) : g_item == item ? Look::Chosen : Look::Plain);
             }
         }
-        DrawRectangle(boxX + pad, statusY - size / 3, boxW - 2 * pad, 1, Color{70, 80, 90, 255});
         const std::string status = g_stateMessage.empty() ? savestates::status() : g_stateMessage;
-        const char *idle = portuguese() ? "F5: salvar rápido   F8: carregar rápido" : "F5: quick save   F8: quick load";
-        int statusSize = small;
-        const char *message = status.empty() ? idle : status.c_str();
-        while (statusSize > 10 && drawWrapped(message, 0, 0, boxW - 2 * pad, statusSize, dim, statusSize / 4, false) *
-               (statusSize + statusSize / 4) > size * 3)
-            --statusSize;
-        drawWrapped(message, boxX + pad, statusY, boxW - 2 * pad, statusSize, working ? accent : dim, statusSize / 4);
-        const char *hint = portuguese() ? "Q/E: abas  Setas: espaço/ação  Enter/clique: escolher  H: ajuda  F1: fechar"
-                                       : "Q/E: tabs  Arrows: slot/action  Enter/click: select  H: help  F1: close";
-        int hintSize = small;
-        while (hintSize > 8 && MeasureText(hint, hintSize) > boxW - 2 * pad) --hintSize;
-        if (!drawInputHints(HintRow::States, boxX + pad, boxY + boxH - size, boxW - 2 * pad, small, dim))
-            DrawText(hint, boxX + pad, boxY + boxH - size, hintSize, dim);
+        const char *idle = portuguese() ? "F5 salva e F8 carrega o estado rápido durante o jogo." : "F5 saves and F8 loads the quick state during play.";
+        drawParagraph(status.empty() ? idle : status.c_str(), at.x, at.helpY, at.width, at.helpHeight, px.font(15), working ? ui::kGold : ui::kMuted);
+        drawInputHints(HintRow::States, at.x, at.hintY, at.width, px);
+    }
 
-        if (g_stateConfirm)
+    int rowHeight(const Row &row, const Scale &px)
+    {
+        return px(controlOf(row) == Control::Presets ? 78.0f : 42.0f) + (row.heading ? px(30) : 0);
+    }
+
+    void drawRow(const Row &row, int index, int x, int y, int width, const Scale &px)
+    {
+        if (row.heading)
         {
-            DrawRectangle(boxX, boxY, boxW, boxH, Color{0, 0, 0, 205});
-            const int width = boxW - 4 * pad, height = std::min(boxH - 2 * pad, size * 9);
-            const int x = boxX + 2 * pad, y = boxY + (boxH - height) / 2;
-            DrawRectangle(x, y, width, height, Color{20, 24, 30, 255});
-            DrawRectangle(x, y, width, 2, accent);
-            const int operation = g_stateConfirmItem % 3;
-            const char *title = T(operation == 0 ? "Overwrite this state?" : operation == 1 ? "Load this state?" : "Delete this state?");
-            drawWrapped(title, x + pad, y + pad, width - 2 * pad, small, accent, small / 4);
-            const char *explanation = T(operation == 0 ? "This replaces the selected state with the current game session." :
-                                        operation == 1 ? "Loading replaces the current game position and progress. Your memory-card file is preserved." :
-                                                         "This removes only the selected state file.");
-            drawWrapped(explanation, x + pad, y + size * 5 / 2, width - 2 * pad, small, text, small / 4);
-            for (int choice = 0; choice < 2; ++choice)
-            {
-                const int buttonX = x + pad + choice * (width / 2 - pad / 2);
-                const int buttonWidth = width / 2 - pad * 3 / 2;
-                const int buttonY = y + height - size * 2;
-                g_stateConfirmRects[choice] = Rectangle{float(buttonX), float(buttonY), float(buttonWidth), float(size * 3 / 2)};
-                const bool selected = g_stateConfirmYes == (choice == 1);
-                DrawRectangle(buttonX, buttonY, buttonWidth, size * 3 / 2,
-                              selected ? Color{232, 196, 120, 45} : Color{255, 255, 255, 12});
-                const char *label = T(choice == 0 ? "Cancel" : "Confirm");
-                DrawText(label, buttonX + (buttonWidth - MeasureText(label, small)) / 2, buttonY + size / 4, small, selected ? accent : text);
-            }
+            ui::text(Face::Medium, T(row.heading), x, y + px(7), px.font(15), ui::kGold);
+            y += px(30);
         }
+        const bool picked = index == g_item, enabled = rowEnabled(row);
+        const Control control = controlOf(row);
+        const int height = rowHeight(row, px) - (row.heading ? px(30) : 0);
+        if (row.child)
+        {
+            x += px(22);
+            width -= px(22);
+        }
+        RowRect hit{{float(x), float(y), float(width), float(height)}, index};
+        const Color value = enabled ? ui::kGold : ui::kDisabled;
+        const int font = px.font(17), pad = px(14);
+        if (control == Control::Presets)
+        {
+            const int preset = native_renderer::matchingPreset(native_renderer::tuning());
+            // Presets of older versions are shown as their closest current one.
+            const int shown = preset == native_renderer::kPresetHigh ? native_renderer::kPresetEnhanced
+                            : preset == native_renderer::kPresetUltra ? native_renderer::kPresetDesktopUltra : preset;
+            const std::string title = std::string(rowLabel(row)) + (preset == native_renderer::kPresetCustom ? " · " : "");
+            ui::text(Face::Medium, title.c_str(), x, y + px(5), font, picked ? ui::kGold : ui::kCream);
+            if (preset == native_renderer::kPresetCustom)
+                ui::text(Face::Medium, T("Custom"), x + ui::measure(Face::Medium, title.c_str(), font), y + px(5), font, value);
+            const int gap = px(8), buttonWidth = (width - gap * (kPresetButtonCount - 1)) / kPresetButtonCount;
+            for (int i = 0; i < kPresetButtonCount; ++i)
+            {
+                const Rectangle area{float(x + i * (buttonWidth + gap)), float(y + px(32)), float(buttonWidth), float(px(44))};
+                hit.choices.push_back(area);
+                drawButton(area, presetName(i), px, !enabled ? Look::Disabled : kPresetButtons[i] == shown ? Look::Chosen : picked ? Look::Picked : Look::Plain);
+            }
+            g_rowRects.push_back(hit);
+            return;
+        }
+
+        drawSurface(hit.area, px, picked ? Look::Picked : enabled ? Look::Plain : Look::Disabled);
+        const int textY = y + (height - font) / 2, right = x + width - pad;
+        const int controlWidth = control == Control::Switch ? px(24) : control == Control::Action ? px(230) : px(300);
+        const int controlX = right - controlWidth;
+        drawFitted(Face::Medium, rowLabel(row), x + pad, textY, controlX - x - pad - px(10), font, enabled ? ui::kCream : ui::kDisabled);
+        std::string text = row.kind == Row::Setting ? valueText(static_cast<ItemId>(row.id))
+                               : row.kind == Row::Tuning ? native_renderer::tuningValueText(native_renderer::tuningItems()[row.id], portuguese()) : "";
+        if (control == Control::Slider && portuguese())
+            std::replace(text.begin(), text.end(), '.', ',');
+        if (control == Control::Switch)
+        {
+            const bool on = row.kind == Row::Setting ? text == T("On") : text == "On";
+            const float size = static_cast<float>(px(22)), boxX = float(right) - size, boxY = y + (height - size) / 2.0f;
+            const Color clear{0, 0, 0, 0};
+            ui::surface({boxX, boxY, size, size}, px.factor * 4, on ? value : clear, on ? value : clear, value, std::max(1.0f, std::round(px.factor * 1.6f)));
+            if (on)
+                ui::icon(ui::Icon::Check, boxX, boxY, size, ui::kOnGold);
+        }
+        else if (control == Control::Choice)
+        {
+            const float size = static_cast<float>(px(20)), arrowY = y + (height - size) / 2.0f;
+            hit.previous = {float(controlX), float(y), float(px(44)), float(height)};
+            const Color arrow = picked && enabled ? ui::kGold : ui::kDisabled;
+            ui::icon(ui::Icon::Previous, float(controlX), arrowY, size, arrow);
+            ui::icon(ui::Icon::Next, float(right) - size, arrowY, size, arrow);
+            drawFitted(Face::Medium, text.c_str(), controlX + px(26), textY, controlWidth - px(52), font, value, 0.5f);
+        }
+        else if (control == Control::Slider)
+        {
+            // The resolution says more than a number.
+            const bool wide = row.kind == Row::Tuning && native_renderer::tuningItems()[row.id].number == &native_renderer::Tuning::renderScale;
+            const int valueWidth = px(wide ? 150.0f : 52.0f), trackWidth = controlWidth - valueWidth - px(16);
+            const int middle = y + height / 2, thick = std::max(2, px(2.5f)), knob = std::max(4, px(7));
+            hit.track = {float(controlX), float(y), float(trackWidth), float(height)};
+            const int filled = static_cast<int>(sliderPlace(row) * trackWidth);
+            DrawRectangle(controlX, middle - thick / 2, trackWidth, thick, kTrack);
+            DrawRectangle(controlX, middle - thick / 2, filled, thick, value);
+            ui::surface({float(controlX + filled - knob), float(middle - knob), float(knob * 2), float(knob * 2)}, float(knob), value, value, value, 0);
+            drawFitted(Face::Medium, text.c_str(), right - valueWidth, textY, valueWidth, font, value, 1.0f);
+        }
+        else
+            drawFitted(Face::Medium, text.c_str(), controlX, textY, controlWidth, font, value, 1.0f);
+        g_rowRects.push_back(hit);
+    }
+
+    // Draws the rows that fit; returns where the list ends.
+    int drawRows(const std::vector<Row> &rows, const Content &at)
+    {
+        const Scale &px = at.px;
+        const int gap = px(6), count = static_cast<int>(rows.size());
+        const auto span = [&](int first, int last) // height of rows first..last
+        {
+            int height = -gap;
+            for (int i = first; i <= last; ++i) height += rowHeight(rows[i], px) + gap;
+            return height;
+        };
+        int lastPage = 0;
+        while (lastPage < count - 1 && span(lastPage, count - 1) > at.height)
+            ++lastPage;
+        if (g_revealItem)
+        {
+            g_firstRow = std::min(g_firstRow, g_item);
+            while (g_firstRow < g_item && span(g_firstRow, g_item) > at.height)
+                ++g_firstRow;
+            g_revealItem = false;
+        }
+        g_firstRow = std::clamp(g_firstRow, 0, lastPage);
+        const bool scrolls = lastPage > 0;
+        const int width = at.width - (scrolls ? px(14) : 0);
+        int y = at.y, next = g_firstRow;
+        // A row cut at the bottom tells that the list goes on.
+        const int bottom = at.y + at.height;
+        BeginScissorMode(at.x, at.y, at.width, at.height);
+        for (; next < count && y < bottom; ++next)
+        {
+            const size_t drawn = g_rowRects.size();
+            drawRow(rows[next], next, at.x, y, width, px);
+            for (size_t i = drawn; i < g_rowRects.size(); ++i)
+            {
+                Rectangle &area = g_rowRects[i].area;
+                area.height = std::max(0.0f, std::min(area.height, bottom - area.y));
+            }
+            y += rowHeight(rows[next], px) + gap;
+        }
+        EndScissorMode();
+        if (scrolls)
+        {
+            const float all = static_cast<float>(count), barWidth = static_cast<float>(std::max(2, px(4)));
+            const float barX = float(at.x + at.width) - barWidth;
+            ui::surface({barX, float(at.y), barWidth, float(at.height)}, barWidth / 2, kRowTop, kRowTop, kRowTop, 0);
+            ui::surface({barX, at.y + at.height * g_firstRow / all, barWidth, at.height * (count - lastPage) / all}, barWidth / 2, kTrack, kTrack, kTrack, 0);
+        }
+        return y;
     }
 }
 
@@ -1016,6 +1421,7 @@ void load()
             continue;
         if (!std::strcmp(key, "exact_alpha")) g_settings.exactAlpha = value != 0;
         else if (!std::strcmp(key, "show_fps")) g_settings.showFps = value != 0;
+        else if (!std::strcmp(key, "fps_position")) g_fpsPosition = std::clamp(value, 0, kFpsPositionCount - 1);
         else if (!std::strcmp(key, "screen")) g_settings.screenMode = value >= 0 && value < kScreenModeCount ? value : kScreenFit;
         else if (!std::strcmp(key, "fullscreen")) g_settings.fullscreen = value != 0;
 #ifdef PS2X_DESKTOP_VIDEO
@@ -1050,30 +1456,24 @@ CampaignLanguage chooseCampaignLanguage(bool systemPortuguese)
             const bool clicked = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
             const Vector2 mouse = GetMousePosition();
             const int width = GetScreenWidth(), height = GetScreenHeight();
-            const int font = std::clamp(std::min(width, height) / 24, 12, 32);
-            const int panelWidth = std::clamp(width - 16, 1, font * 24);
-            const int left = (width - panelWidth) / 2, top = (height - font * 13) / 2;
-            const Color gold{224, 195, 132, 255}, stone{33, 32, 26, 255};
-            auto centered = [&](const char *text, int y, int size, Color color) {
-                DrawText(text, (width - MeasureText(text, size)) / 2, y, size, color);
-            };
+            const Scale px{std::max(0.35f, std::min(width / 480.0f, height / 480.0f) * 0.75f)};
+            const int panelWidth = px(440), rowHeight = px(48);
+            const int left = (width - panelWidth) / 2, top = (height - px(290)) / 2;
 
             BeginDrawing();
-            ClearBackground(Color{15, 16, 13, 255});
-            centered(T("Game language"), top, font * 3 / 2, gold);
+            ClearBackground(Color{22, 20, 17, 255});
+            drawFitted(ui::Face::Serif, T("Game language"), left, top, panelWidth, px.font(30), ui::kCream, 0.5f);
             for (int i = FollowSystemLanguage; i <= PortugueseBrazil; ++i)
             {
-                const int y = top + font * (i * 2 + 1);
-                const Rectangle row{float(left), float(y), float(panelWidth), float(font * 3 / 2)};
+                const Rectangle row{float(left), float(top + px(66) + (i - FollowSystemLanguage) * px(58)), float(panelWidth), float(rowHeight)};
                 if (clicked && CheckCollisionPointRec(mouse, row))
                 {
                     selected = i;
                     g_campaignPreference = selected;
                 }
-                DrawRectangleRec(row, selected == i ? gold : stone);
-                centered(T(kCampaignLanguages[i]), y + font / 4, font, selected == i ? stone : RAYWHITE);
+                drawButton(row, T(kCampaignLanguages[i]), px, selected == i ? Look::Chosen : Look::Plain);
             }
-            centered(T("Arrows / Enter"), top + font * 9, font * 3 / 4, RAYWHITE);
+            drawFitted(ui::Face::Regular, T("Arrows / Enter"), left, top + px(258), panelWidth, px.font(15), ui::kMuted, 0.5f);
             EndDrawing();
             if (pressed(kCross))
                 g_campaignPreference = selected;
@@ -1146,7 +1546,9 @@ void update()
             g_lastSelect = -1.0;
             g_open = true;
             g_help = false;
-            g_item = std::min(g_item, std::max(itemCount(g_tab) - 1, 0));
+            g_item = std::clamp(g_item, 0, itemCount(g_tab) - 1);
+            g_revealItem = true;
+            g_pointer = GetMousePosition();
         }
         return;
     }
@@ -1205,42 +1607,104 @@ void update()
         close();
         return;
     }
+    const auto openTab = [](int tab)
+    {
+        g_tab = tab;
+        g_item = g_firstRow = 0;
+        g_quitArmed = g_leaveArmed = false;
+    };
+    const std::vector<Row> rows = rowsOf(g_tab);
+    const auto pick = [](int item)
+    {
+        if (g_item != item)
+            g_quitArmed = g_leaveArmed = false;
+        g_item = item;
+    };
     bool mouseActivate = false;
+    int mouseDirection = 1;
 #ifdef PS2X_DESKTOP_VIDEO
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
-        const Vector2 pointer = GetMousePosition();
-        for (int i = 0; i < kTabCount; ++i) {
-            if (CheckCollisionPointRec(pointer, g_tabRects[i])) {
-                g_tab = i; g_item = 0; g_quitArmed = g_leaveArmed = false;
+    const Vector2 pointer = GetMousePosition();
+    if (g_dragItem >= 0)
+    {
+        const auto held = std::find_if(g_rowRects.begin(), g_rowRects.end(), [](const RowRect &row) { return row.item == g_dragItem; });
+        if (IsMouseButtonDown(MOUSE_BUTTON_LEFT) && held != g_rowRects.end() && g_dragItem < static_cast<int>(rows.size()))
+            setSlider(rows[g_dragItem], (pointer.x - held->track.x) / held->track.width);
+        else
+        {
+            g_dragItem = -1;
+            save();
+        }
+        return;
+    }
+    if (const float wheel = GetMouseWheelMove(); wheel != 0.0f)
+        g_firstRow -= wheel > 0.0f ? 1 : -1;
+    const bool clicked = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+    if (clicked)
+    {
+        for (int i = 0; i < kTabCount; ++i)
+            if (CheckCollisionPointRec(pointer, g_tabRects[i]))
+            {
+                openTab(i);
                 return;
             }
+        if (CheckCollisionPointRec(pointer, g_resumeRect))
+        {
+            close();
+            return;
         }
-        for (const auto &row : g_rowRects) {
-            if (CheckCollisionPointRec(pointer, row.first)) {
-                if (g_item != row.second) g_quitArmed = g_leaveArmed = false;
-                g_item = row.second;
-                mouseActivate = true;
-                break;
-            }
+        if (CheckCollisionPointRec(pointer, g_quitRect))
+        {
+            change(kQuit, 1);
+            return;
         }
     }
+    const bool moved = pointer.x != g_pointer.x || pointer.y != g_pointer.y;
+    g_pointer = pointer;
+    if (clicked || moved)
+        for (const RowRect &row : g_rowRects)
+        {
+            if (!CheckCollisionPointRec(pointer, row.area))
+                continue;
+            pick(row.item);
+            if (!clicked)
+                break;
+            mouseActivate = true;
+            if (g_tab == kStatesTab || !rowEnabled(rows[row.item]))
+                break;
+            if (CheckCollisionPointRec(pointer, row.previous))
+                mouseDirection = -1;
+            if (controlOf(rows[row.item]) == Control::Slider)
+            {
+                // Only the line moves it; a little beyond its ends still counts.
+                const Rectangle reach{row.track.x - 10, row.track.y, row.track.width + 20, row.track.height};
+                if (CheckCollisionPointRec(pointer, reach))
+                {
+                    g_dragItem = row.item;
+                    setSlider(rows[row.item], (pointer.x - row.track.x) / row.track.width);
+                }
+                return;
+            }
+            for (size_t i = 0; i < row.choices.size(); ++i)
+                if (CheckCollisionPointRec(pointer, row.choices[i]))
+                {
+                    editTuning([&](native_renderer::Tuning &tuning) { native_renderer::applyPreset(tuning, kPresetButtons[i]); });
+                    save();
+                }
+            if (!row.choices.empty())
+                return;
+            break;
+        }
 #endif
-    const Tab &tab = kTabs[g_tab];
     if (pressed(kL1) || pressed(kR1))
     {
-        g_tab = (g_tab + (pressed(kR1) ? 1 : kTabCount - 1)) % kTabCount;
-        g_item = 0;
-        g_quitArmed = g_leaveArmed = false;
+        openTab((g_tab + (pressed(kR1) ? 1 : kTabCount - 1)) % kTabCount);
         return;
     }
-    const int count = itemCount(g_tab);
-    if (count == 0)
-        return;
     if (g_tab == kStatesTab)
     {
-        if (pressed(kUp) || pressed(kDown))
+        if (stepped(kUp) || stepped(kDown))
         {
-            const int slot = (g_item / 3 + (pressed(kDown) ? 1 : savestates::SlotCount - 1)) % savestates::SlotCount;
+            const int slot = (g_item / 3 + (g_down[kDown] ? 1 : savestates::SlotCount - 1)) % savestates::SlotCount;
             g_item = slot * 3 + g_item % 3;
         }
         if (pressed(kLeft) || pressed(kRight))
@@ -1251,238 +1715,151 @@ void update()
             g_help = true;
         return;
     }
-    if (pressed(kUp) || pressed(kDown))
+    const int count = static_cast<int>(rows.size());
+    if (stepped(kUp) || stepped(kDown))
     {
-        g_item = (g_item + (pressed(kDown) ? 1 : count - 1)) % count;
-        g_quitArmed = g_leaveArmed = false;
+        pick((g_item + (g_down[kDown] ? 1 : count - 1)) % count);
+        g_revealItem = true;
     }
-    if (isTuningTab(g_tab))
-    {
-        g_tabNow = g_tab;
-        const int dir = (mouseActivate || pressed(kCross) || pressed(kRight)) ? 1 : (pressed(kLeft) ? -1 : 0);
-        if (dir != 0)
-        {
-            const int k = tuningIndex(g_item);
-            if (!canChangeTuning(k))
-                return;
-            if (k < 0)
-#if defined(__ANDROID__)
-                native_renderer::updateTuning([](native_renderer::Tuning &tuning) {
-                    tuning = native_renderer::defaultTuning();
-                });
-#else
-                native_renderer::tuning() = native_renderer::defaultTuning();
-#endif
-            else
-                native_renderer::tuningStep(native_renderer::tuningItems()[k], dir);
-            save();
-        }
-        if (pressed(kTriangle))
-            g_help = true;
-        return;
-    }
-    const ItemId id = tab.items[g_item].id;
-    if (mouseActivate || pressed(kCross) || pressed(kRight))
-        change(id, +1);
-    else if (pressed(kLeft) && id != kQuit
-#ifdef PS2X_DESKTOP_VIDEO
-             && id != kMultiplayer
-#endif
-    )
-        change(id, -1);
     if (pressed(kTriangle))
         g_help = true;
-}
-
-namespace
-{
-    void drawFittedRowText(const char *value, int x, int y, int room, int size, Color color)
+    const Row &row = rows[std::clamp(g_item, 0, count - 1)];
+    const Control control = controlOf(row);
+    // Only sliders run on while a direction is held.
+    const bool forward = control == Control::Slider ? stepped(kRight) : pressed(kRight);
+    const bool back = control == Control::Slider ? stepped(kLeft) : pressed(kLeft);
+    int direction = mouseActivate ? mouseDirection : (pressed(kCross) || forward) ? 1 : back ? -1 : 0;
+    if (control == Control::Action && !mouseActivate && !pressed(kCross))
+        direction = 0;
+    if (direction == 0 || !rowEnabled(row))
+        return;
+    if (row.kind == Row::Setting)
     {
-        int font = size;
-        while (font > 10 && MeasureText(value, font) > room) --font;
-        std::string clipped = value;
-        if (MeasureText(value, font) > room)
-        {
-            while (!clipped.empty() && MeasureText((clipped + "...").c_str(), font) > room)
-            {
-                size_t end = clipped.size() - 1;
-                while (end > 0 && (static_cast<unsigned char>(clipped[end]) & 0xc0) == 0x80) --end;
-                clipped.resize(end);
-            }
-            if (MeasureText("...", font) > room) return;
-            clipped += "...";
-        }
-        DrawText(clipped.c_str(), x, y + (size - font) / 2, font, color);
+        change(static_cast<ItemId>(row.id), direction);
+        return;
     }
+    if (row.kind == Row::Reset)
+        resetTab(g_tab);
+    else
+        native_renderer::tuningStep(native_renderer::tuningItems()[row.id], direction);
+    save();
 }
 
-#if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
-namespace
+void drawStatus(const std::string &frames, const std::string &message, int screenWidth, int screenHeight)
 {
-    void drawQuitConfirmation(int screenWidth, int screenHeight)
+    const Scale px{std::max(0.6f, screenHeight / 720.0f)};
+    const int margin = px(12), size = px.font(15), side = px(9), height = px(26);
+    const Color glass{0, 0, 0, 140};
+    const auto width = [&](const std::string &text) { return ui::measure(Face::Medium, text.c_str(), size) + 2 * side; };
+    const auto pill = [&](const std::string &text, int x, int y)
     {
-        const int size = std::clamp(std::min(screenWidth / 22, screenHeight / 16), 10, 32);
-        const int width = std::min(screenWidth - size, size * 19), height = size * 8;
-        const int x = (screenWidth - width) / 2, y = (screenHeight - height) / 2;
-        const int small = std::max(9, size * 4 / 5);
-        const Color accent{232, 196, 120, 255}, text{225, 228, 230, 255};
-
-        DrawRectangle(0, 0, screenWidth, screenHeight, Color{0, 0, 0, 150});
-        DrawRectangle(x, y, width, height, Color{20, 24, 30, 255});
-        DrawRectangle(x, y, width, 2, accent);
-        DrawText(T("Quit game?"), x + size, y + size, size, accent);
-        drawWrapped(T("Closes the game. Unsaved progress is lost."), x + size, y + size * 5 / 2,
-                    width - size * 2, small, text, small / 4);
-        const int buttonWidth = (width - size * 5 / 2) / 2;
-        const int buttonHeight = size * 3 / 2;
-        const int buttonY = y + height - size - buttonHeight;
-        for (int choice = 0; choice < 2; ++choice)
-        {
-            const int buttonX = x + size + choice * (buttonWidth + size / 2);
-            g_quitConfirmRects[choice] = {float(buttonX), float(buttonY), float(buttonWidth), float(buttonHeight)};
-            const bool selected = g_quitConfirmYes == (choice == 1);
-            DrawRectangleRec(g_quitConfirmRects[choice], selected ? Color{232, 196, 120, 45} : Color{255, 255, 255, 12});
-            const char *label = T(choice == 0 ? "Cancel" : "Quit game");
-            DrawText(label, buttonX + (buttonWidth - MeasureText(label, small)) / 2,
-                     buttonY + (buttonHeight - small) / 2, small, selected ? accent : text);
-        }
+        ui::surface({float(x), float(y), float(width(text)), float(height)}, px.factor * 8, glass, glass, glass, 0);
+        ui::text(Face::Medium, text.c_str(), x + side, y + (height - size) / 2, size, WHITE);
+    };
+    int messageX = margin;
+    if (!frames.empty())
+    {
+        const std::string text = frames + " FPS";
+        const bool right = g_fpsPosition == kFpsTopRight || g_fpsPosition == kFpsBottomRight;
+        const bool top = g_fpsPosition == kFpsTopLeft || g_fpsPosition == kFpsTopRight;
+        const int x = right ? screenWidth - margin - width(text) : g_fpsPosition == kFpsBottomCentre ? (screenWidth - width(text)) / 2 : margin;
+        pill(text, x, top ? margin : screenHeight - margin - height);
+        if (g_fpsPosition == kFpsTopLeft)
+            messageX += width(text) + px(8);
     }
+    if (!message.empty())
+        pill(message, messageX, margin);
 }
-#endif
 
 void draw(int screenWidth, int screenHeight)
 {
 #if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
     if (g_quitConfirm)
     {
-        drawQuitConfirmation(screenWidth, screenHeight);
+        drawDialog(screenWidth, screenHeight, T("Quit game?"), T("Closes the game. Unsaved progress is lost."), T("Quit game"),
+                   g_quitConfirmYes, g_quitConfirmRects);
         return;
     }
 #endif
     if (!g_open)
         return;
-    const int size = std::max(10, screenHeight / 27 / 2 * 2); // ~20 px on the Vita
-    const int small = std::max(10, size * 4 / 5);
-    const int pad = size;
-    const int boxW = std::min(screenWidth - 2 * pad, size * 34);
-    const int boxH = std::min(screenHeight - 2 * pad, size * 20);
-    const int boxX = (screenWidth - boxW) / 2, boxY = (screenHeight - boxH) / 2;
-    const Color panel{12, 14, 18, 230}, line{70, 80, 90, 255}, text{225, 228, 230, 255}, dim{150, 156, 162, 255},
-        accent{232, 196, 120, 255}, highlight{255, 255, 255, 28};
-
-    DrawRectangle(0, 0, screenWidth, screenHeight, Color{0, 0, 0, 110});
-    DrawRectangle(boxX, boxY, boxW, boxH, panel);
-    DrawRectangle(boxX, boxY, boxW, 2, accent);
-    DrawText(T("SETTINGS"), boxX + pad, boxY + pad * 2 / 3, size, accent);
-
     g_rowRects.clear();
-    // Tabs (smaller when they do not fit the box)
-    int tabX = boxX + pad;
-    int tabY = boxY + pad * 2;
-    int tabSize = size, tabGap = size * 3 / 2;
-    {
-        int total = 0;
-        for (int i = 0; i < kTabCount; ++i)
-            total += MeasureText(T(kTabs[i].label), size) + tabGap;
-        if (total > boxW - 2 * pad)
-        {
-            tabGap = size;
-            total = 0;
-            for (int i = 0; i < kTabCount; ++i)
-                total += MeasureText(T(kTabs[i].label), size) + tabGap;
-            if (total > boxW - 2 * pad)
-                tabSize = small;
-        }
-    }
+    const Scale px = menuScale(screenWidth, screenHeight);
+    const int width = px(900), height = px(640), x = (screenWidth - width) / 2, y = (screenHeight - height) / 2;
+    const int pad = px(20), header = px(64), side = px(232);
+    DrawRectangle(0, 0, screenWidth, screenHeight, Color{0, 0, 0, 110});
+    ui::surface({float(x), float(y), float(width), float(height)}, px.factor * 14, kPanelTop, kPanelBottom, ui::kDivider, px.line());
+    ui::text(Face::Serif, T("Game options"), x + pad, y + (header - px.font(27)) / 2, px.font(27), ui::kCream);
+    ui::icon(ui::Icon::Sigil, float(x + width - pad - px(34)), float(y + (header - px(34)) / 2), float(px(34)), Color{199, 165, 104, 255});
+    DrawRectangle(x, y + header, width, static_cast<int>(px.line()), ui::kDivider);
+
+    // Pages
+    const int buttonHeight = px(46);
     for (int i = 0; i < kTabCount; ++i)
     {
-        const char *label = T(kTabs[i].label);
-        const int w = MeasureText(label, tabSize);
-        // The additional States tab must not push controls outside the menu
-        // at smaller window sizes or with longer Portuguese labels.
-        if (tabX > boxX + pad && tabX + w + size / 3 > boxX + boxW - pad)
-        {
-            tabX = boxX + pad;
-            tabY += size * 7 / 4;
-        }
-        g_tabRects[i] = Rectangle{float(tabX - size/3), float(tabY - size/4), float(w + size*2/3), float(size*3/2)};
-        if (i == g_tab)
-            DrawRectangle(tabX - size / 3, tabY + size + size / 4, w + size * 2 / 3, 2, accent);
-        DrawText(label, tabX, tabY, tabSize, i == g_tab ? text : dim);
-        tabX += w + tabGap;
+        const Rectangle area{float(x + pad), float(y + header + px(16) + i * (buttonHeight + px(8))), float(side - pad), float(buttonHeight)};
+        g_tabRects[i] = area;
+        drawSurface(area, px, i == g_tab ? Look::Chosen : Look::Plain);
+        const Color color = i == g_tab ? ui::kOnGold : ui::kCream;
+        const int mark = px(22), font = px.font(16);
+        ui::icon(kTabs[i].icon, area.x + px(12), area.y + (area.height - mark) / 2, float(mark), color);
+        drawFitted(Face::Medium, T(kTabs[i].label), static_cast<int>(area.x) + px(44), static_cast<int>(area.y) + (buttonHeight - font) / 2,
+                   static_cast<int>(area.width) - px(52), font, color);
     }
-    DrawRectangle(boxX + pad, tabY + size * 3 / 2 + 2, boxW - 2 * pad, 1, line);
+    {
+        const int font = px.font(16), bottom = y + height - pad - buttonHeight;
+        const int half = (side - pad) / 2;
+        g_quitRect = {float(x + pad), float(bottom), float(half), float(buttonHeight)};
+        g_resumeRect = {float(x + pad + half), float(bottom), float(half), float(buttonHeight)};
+        const int textY = bottom + (buttonHeight - font) / 2;
+        drawFitted(Face::Medium, T("Quit game"), x + pad, textY, half - px(6), font, ui::kGold, 0.5f);
+        drawFitted(Face::Medium, T("Resume"), x + pad + half + px(6), textY, half - px(6), font, ui::kGold, 0.5f);
+    }
 
-    const Tab &tab = kTabs[g_tab];
-    const int listY = tabY + size * 2 + size / 2;
-    const int helpY = boxY + boxH - size * 5;
-    const bool renderer = isTuningTab(g_tab);
-    g_tabNow = g_tab;
+    Content at{px};
+    at.x = x + side + pad;
+    at.y = y + header + px(16);
+    at.width = width - side - 2 * pad;
+    at.hintY = y + height - pad - px(24);
+    at.helpHeight = px(62);
+    at.helpY = at.hintY - px(12) - at.helpHeight;
+    at.height = at.helpY - px(10) - at.y;
     if (g_tab == kStatesTab)
     {
-        drawStates(boxX, boxY, boxW, boxH, listY, size, small);
-        return;
-    }
-    if (g_help && itemCount(g_tab) > 0)
-    {
-        DrawText(renderer ? rendererLabel(g_item) : T(tab.items[g_item].label), boxX + pad, listY, size, accent);
-        drawWrapped(renderer ? rendererHelp(g_item) : itemHelp(tab.items[g_item]), boxX + pad, listY + size * 2, boxW - 2 * pad, small, text, small / 2);
-        if (!drawInputHints(HintRow::Back, boxX + pad, boxY + boxH - size * 3 / 2, boxW - 2 * pad, small, dim))
-            DrawText(T("Triangle / O: back"), boxX + pad, boxY + boxH - size * 3 / 2, small, dim);
-        return;
-    }
-    if (itemCount(g_tab) == 0)
-    {
-        int y = listY;
-        for (const char *l : {"Shadow of the Colossus, recompiled to run natively.", "celosia - port by HenryKun55", "",
-                              "Shadow of the Colossus (c) Sony Interactive Entertainment.",
-                              "Built on PS2Recomp. Thanks to the sotc-pc project."})
+        drawStates(at);
+        if (g_stateConfirm)
         {
-            DrawText(T(l), boxX + pad, y, small, *l ? text : dim);
-            y += small * 3 / 2;
+            const int operation = g_stateConfirmItem % 3;
+            drawDialog(screenWidth, screenHeight,
+                       T(operation == 0 ? "Overwrite this state?" : operation == 1 ? "Load this state?" : "Delete this state?"),
+                       T(operation == 0 ? "This replaces the selected state with the current game session." :
+                         operation == 1 ? "Loading replaces the current game position and progress. Your memory-card file is preserved." :
+                                          "This removes only the selected state file."),
+                       T("Confirm"), g_stateConfirmYes, g_stateConfirmRects);
+        }
+        return;
+    }
+    const std::vector<Row> rows = rowsOf(g_tab);
+    g_item = std::clamp(g_item, 0, static_cast<int>(rows.size()) - 1);
+    if (g_help)
+    {
+        drawHelpPage(at, rowLabel(rows[g_item]), rowHelp(rows[g_item]));
+        return;
+    }
+    int end = drawRows(rows, at);
+    if (g_tab == kSystemTab)
+    {
+        end += px(16);
+        ui::text(Face::Medium, T("About"), at.x, end, px.font(15), ui::kGold);
+        end += px(26);
+        for (const char *line : {"Shadow of the Colossus, recompiled to run natively.", "celosia - port by HenryKun55",
+                                 "Built on PS2Recomp. Thanks to the sotc-pc project.", "Shadow of the Colossus (c) Sony Interactive Entertainment."})
+        {
+            drawFitted(Face::Regular, T(line), at.x, end, at.width, px.font(15), ui::kMuted);
+            end += px(24);
         }
     }
-    else
-    {
-        // Scrolls when the list is longer than the box (the Renderer tab).
-        const int count = itemCount(g_tab);
-        const int rows = std::max(1, (helpY - size - listY) / (size * 3 / 2));
-        const int first = std::clamp(g_item - rows + 1, 0, std::max(0, count - rows));
-        for (int i = first; i < count && i < first + rows; ++i)
-        {
-            const int y = listY + (i - first) * size * 3 / 2;
-            g_rowRects.push_back({Rectangle{float(boxX + pad/2), float(y - size/4), float(boxW - pad), float(size*3/2)}, i});
-            if (i == g_item)
-                DrawRectangle(boxX + pad / 2, y - size / 4, boxW - pad, size * 3 / 2, highlight);
-            const int valueX = boxX + boxW * 11 / 20;
-            const bool enabled = !renderer || canChangeTuning(tuningIndex(i));
-            drawFittedRowText(renderer ? rendererLabel(i) : T(tab.items[i].label), boxX + pad, y,
-                              valueX - boxX - pad - size / 2, size, i == g_item && enabled ? text : dim);
-            const std::string value = renderer ? rendererValue(i, enabled) : valueText(tab.items[i].id);
-            drawFittedRowText(value.c_str(), valueX, y, boxX + boxW - pad - small - valueX,
-                              size, i == g_item && enabled ? accent : dim);
-        }
-        if (first > 0)
-            DrawText("^", boxX + boxW - pad, listY, small, dim);
-        if (first + rows < count)
-            DrawText("v", boxX + boxW - pad, listY + (rows - 1) * size * 3 / 2, small, dim);
-        DrawRectangle(boxX + pad, helpY - size / 2, boxW - 2 * pad, 1, line);
-        // The help in the space above the controls line, smaller when long.
-        const char *help = renderer ? rendererHelp(g_item) : itemHelp(tab.items[g_item]);
-        const int helpRoom = boxY + boxH - size * 3 / 2 - helpY;
-        int helpSize = small;
-        while (helpSize > 10 && drawWrapped(help, 0, 0, boxW - 2 * pad, helpSize, dim, helpSize / 3, false) * (helpSize + helpSize / 3) > helpRoom)
-            helpSize -= 2;
-        drawWrapped(help, boxX + pad, helpY, boxW - 2 * pad, helpSize, dim, helpSize / 3);
-    }
-    if (drawInputHints(HintRow::Menu, boxX + pad, boxY + boxH - size * 3 / 2, boxW - 2 * pad, small, dim))
-        return;
-#ifdef PS2X_DESKTOP_VIDEO
-    const char *hint = portuguese() ? "Q/E: abas  Setas: item  Enter/clique: mudar  H: ajuda  F1: fechar"
-                                   : "Q/E: tabs  Arrows: item  Enter/click: change  H: help  F1: close";
-    DrawText(hint, boxX + pad, boxY + boxH - size * 3 / 2, small, dim);
-#else
-    DrawText(T("L/R: tab   D-pad: choose   X: change   Triangle: help   O: close"), boxX + pad, boxY + boxH - size * 3 / 2, small, dim);
-#endif
+    drawParagraph(rowHelp(rows[g_item]), at.x, at.helpY, at.width, at.helpHeight, px.font(15), ui::kMuted);
+    drawInputHints(HintRow::Menu, at.x, at.hintY, at.width, px);
 }
 }

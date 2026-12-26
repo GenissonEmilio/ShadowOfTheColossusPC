@@ -21,6 +21,7 @@
 #include "runtime/native_tuning.h"
 #include "runtime/achievements.h"
 #include "runtime/host_menu.h"
+#include "host_status.h"
 #include "ps2_pad_rumble.h"
 #include "runtime/state_manager.h"
 #include "runtime/desktop_input.h"
@@ -3541,7 +3542,7 @@ void PS2Runtime::run()
     bool hostFrameFlipY = false;
     double fpsWindowStart = GetTime();
     uint64_t lastFpsSubmissions = ps2_stats::vif1Submissions.load(std::memory_order_relaxed);
-    int gameFps = 0;
+    [[maybe_unused]] int gameFps = 0; // display lists sent to VIF1 per second
     bool sampledGameFrame = false;
     bool drewOverMessage = false; // the last host frame had a save state message on top
 #ifdef PS2X_DESKTOP_VIDEO
@@ -3645,7 +3646,7 @@ void PS2Runtime::run()
                 dstHeight};
             DrawTexturePro(shown, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
 #endif
-            // FPS overlay: game frames = display lists sent to VIF1 per second.
+            // FPS overlay: the pictures shown per second.
             // Sample while hidden too, so enabling the overlay shows the current rate.
             const double now = GetTime();
             if (now - fpsWindowStart >= 1.0)
@@ -3666,6 +3667,7 @@ void PS2Runtime::run()
 #endif
                 fpsWindowStart = now;
             }
+            std::string counter, message; // drawn here, not by the Android app
             const bool showCounter = sampledGameFrame && video.showFps.load(std::memory_order_relaxed);
 #if defined(__ANDROID__)
             const bool appShowsStatus = ps2x::android::hudStatus().shownByApp();
@@ -3682,23 +3684,13 @@ void PS2Runtime::run()
             if (showCounter && !appShowsStatus)
             {
 #ifdef PS2X_DESKTOP_VIDEO
-                std::string fpsText = "new " + std::to_string(realFps) + " fps";
+                counter = std::to_string(realFps);
                 if (video.frameGeneration.load(std::memory_order_relaxed) && native_renderer::shown())
-                    fpsText += " + " + std::to_string(generatedFps) + " FG";
-                fpsText += " | submit " + std::to_string(gameFps) + "/s";
+                    counter += " + " + std::to_string(generatedFps);
 #else
-                std::string fpsText = "game " + std::to_string(gameFps) + " fps | host " +
-                                      std::to_string(GetFPS()) + " fps";
+                counter = std::to_string(gameFps);
 #endif
-                DrawRectangle(8, GetScreenHeight() - 30, MeasureText(fpsText.c_str(), 20) + 12, 26, Color{0, 0, 0, 160});
-                DrawText(fpsText.c_str(), 14, GetScreenHeight() - 27, 20, Color{120, 255, 120, 255});
             }
-            if (m_debugUiInitialized && m_debugUiDrawCallback)
-            {
-                m_debugUiDrawCallback(*this, m_debugUiUserData);
-            }
-            hostmenu::draw(GetScreenWidth(), GetScreenHeight());
-            ps2x::achievements::draw(hostmenu::isOpen());
             drewOverMessage = false;
             if (!hostmenu::isOpen()) {
                 static std::string stateMessage;
@@ -3712,14 +3704,19 @@ void PS2Runtime::run()
                     else
 #endif
                     {
-                    drewOverMessage = true;
-                    const int size=18;
-                    const int width=std::min(GetScreenWidth()-32,MeasureText(stateMessage.c_str(),size)+24);
-                    DrawRectangle(16,16,width,38,Color{12,18,16,235});
-                    DrawText(stateMessage.c_str(),28,26,size,Color{235,217,165,255});
+                        drewOverMessage = true;
+                        message = stateMessage;
                     }
                 }
             }
+            // Below the menu and the achievement notice.
+            hostmenu::drawStatus(counter, message, GetScreenWidth(), GetScreenHeight());
+            if (m_debugUiInitialized && m_debugUiDrawCallback)
+            {
+                m_debugUiDrawCallback(*this, m_debugUiUserData);
+            }
+            hostmenu::draw(GetScreenWidth(), GetScreenHeight());
+            ps2x::achievements::draw(hostmenu::isOpen());
 #if defined(__ANDROID__)
             if (appShowsStatus)
                 ps2x::android::hudStatus().publish(appCounter, appMessage);

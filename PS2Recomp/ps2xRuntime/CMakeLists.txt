@@ -473,6 +473,7 @@ add_library(ps2_runtime STATIC
     src/lib/ps2_pad.cpp
     src/lib/desktop_input.cpp
     src/lib/host_menu.cpp
+    src/lib/host_ui.cpp
     src/lib/state_manager.cpp
     src/lib/desktop_video.cpp
     src/lib/ps2_rom_device.cpp
@@ -485,6 +486,18 @@ add_library(ps2_runtime STATIC
     src/lib/vu/ps2_vu1_rec.cpp
     src/lib/games_database.cpp
 )
+
+# Fonts of the settings menu, embedded: the game ships as one executable.
+set(ui_fonts "${CMAKE_CURRENT_BINARY_DIR}/ui_fonts.inc")
+file(GLOB ui_font_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts/*.ttf")
+add_custom_command(
+    OUTPUT "${ui_fonts}"
+    COMMAND "${CMAKE_COMMAND}" "-DASSET_DIR=${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts" "-DOUTPUT=${ui_fonts}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedFonts.cmake"
+    DEPENDS cmake/EmbedFonts.cmake ${ui_font_files}
+    VERBATIM)
+target_sources(ps2_runtime PRIVATE "${ui_fonts}")
+target_include_directories(ps2_runtime PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
 target_sources(ps2_runtime PRIVATE src/lib/achievement_recomp.cpp src/lib/achievements.cpp)
 if(NOT PLATFORM_VITA)

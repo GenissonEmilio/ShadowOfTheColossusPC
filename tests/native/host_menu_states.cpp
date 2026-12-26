@@ -5,6 +5,7 @@
 #include "runtime/native_tuning.h"
 #include "runtime/ps2_pad.h"
 #include "runtime/coop.h"
+#include "../../PS2Recomp/ps2xRuntime/src/lib/host_ui.h"
 
 #include <cassert>
 #include <cstdio>
@@ -22,7 +23,7 @@ namespace fixture
     std::vector<std::pair<savestates::Action, int>> requests;
     struct Text { std::string value; int x, y, size; };
     std::vector<Text> drawn;
-    int mouseHints = 0;
+    float wheel = 0;
     int width = 1024, height = 768;
     double clock = 0;
     desktop_input::PromptStyle promptStyle = desktop_input::PromptStyle::PlayStation;
@@ -47,22 +48,27 @@ extern "C"
     void BeginDrawing() {}
     void EndDrawing() {}
     void ClearBackground(Color) {}
-    void DrawRectangleRec(Rectangle, Color) {}
-    int MeasureText(const char *text, int size)
+    void DrawRectangle(int, int, int, int, Color) {}
+    void BeginScissorMode(int, int, int, int) {}
+    void EndScissorMode() {}
+    float GetMouseWheelMove() { return fixture::wheel; }
+    bool CheckCollisionPointRec(Vector2 point, Rectangle box)
+    { return point.x >= box.x && point.x < box.x + box.width && point.y >= box.y && point.y < box.y + box.height; }
+}
+
+namespace ui
+{
+    int measure(Face, const char *text, int size)
     {
         int glyphs = 0;
         for (const auto *p = reinterpret_cast<const unsigned char *>(text); *p; ++p)
             if ((*p & 0xC0) != 0x80) ++glyphs;
         return glyphs * size * 3 / 5;
     }
-    void DrawText(const char *text, int x, int y, int size, Color)
+    void text(Face, const char *text, int x, int y, int size, Color)
     { fixture::drawn.push_back({text, x, y, size}); }
-    void DrawRectangle(int, int, int, int, Color) {}
-    void DrawRectangleRounded(Rectangle, float, int, Color color)
-    { fixture::mouseHints += color.r == 255 && color.g == 198 && color.b == 91; }
-    void DrawCircle(int, int, float, Color) {}
-    bool CheckCollisionPointRec(Vector2 point, Rectangle box)
-    { return point.x >= box.x && point.x < box.x + box.width && point.y >= box.y && point.y < box.y + box.height; }
+    void icon(Icon, float, float, float, Color) {}
+    void surface(Rectangle, float, Color, Color, Color, float) {}
 }
 
 namespace ps2pad
@@ -79,7 +85,7 @@ namespace native_renderer
     {
         static const std::vector<TuningItem> items = {
             {.key = "render_scale", .label = "Resolution", .labelPt = "Resolução", .help = "", .helpPt = "",
-             .number = &Tuning::renderScale, .step = 0.5f, .quality = true},
+             .number = &Tuning::renderScale, .min = 0.5f, .max = 8.0f, .step = 0.5f, .quality = true},
             {.key = "fxaa", .label = "FXAA", .labelPt = "FXAA", .help = "", .helpPt = "",
              .toggle = &Tuning::fxaa, .quality = true},
             {.key = "cap30", .label = "Cap at 30 FPS", .labelPt = "Limitar a 30 FPS", .help = "", .helpPt = "",
@@ -106,6 +112,10 @@ namespace native_renderer
         else
             values.*item.number += direction * item.step;
     }
+    void tuningChanged(const TuningItem &) {}
+    int tuningChoices(const TuningItem &) { return 0; }
+    void applyPreset(Tuning &, int) {}
+    int matchingPreset(const Tuning &) { return kPresetCustom; }
     bool tuningRestore(const char *, float) { return false; }
 }
 namespace savestates
@@ -140,11 +150,11 @@ namespace coop
 
 namespace fixture
 {
+    int textWidth(const Text &text) { return ui::measure(ui::Face::Regular, text.value.c_str(), text.size); }
     void frame()
     {
         clock += 1.0 / 60.0;
         drawn.clear();
-        mouseHints = 0;
         hostmenu::update();
         hostmenu::draw(width, height);
         std::memset(keyPress, 0, sizeof(keyPress));
@@ -164,15 +174,15 @@ namespace fixture
     { pointer = {rectangle.x + rectangle.width / 2, rectangle.y + rectangle.height / 2}; mousePress = true; frame(); frame(); }
     Rectangle action(int item)
     {
-        for (const auto &[rectangle, value] : hostmenu::g_rowRects)
-            if (value == item) return rectangle;
+        for (const auto &row : hostmenu::g_rowRects)
+            if (row.item == item) return row.area;
         assert(false && "missing action rectangle"); return {};
     }
     void textBounds()
     {
         for (const auto &text : drawn)
         {
-            if (text.x < 0 || text.y < 0 || text.x + MeasureText(text.value.c_str(), text.size) > width || text.y + text.size > height)
+            if (text.x < 0 || text.y < 0 || text.x + textWidth(text) > width || text.y + text.size > height)
             {
                 std::fprintf(stderr, "text outside %dx%d: %s (%d,%d,%d)\n", width, height, text.value.c_str(), text.x, text.y, text.size);
                 assert(false);
@@ -185,30 +195,110 @@ namespace fixture
         textBounds();
         for (const auto &rectangle : hostmenu::g_tabRects)
             assert(rectangle.x >= 0 && rectangle.y >= 0 && rectangle.x + rectangle.width <= width && rectangle.y + rectangle.height <= height);
-        for (const auto &[rectangle, item] : hostmenu::g_rowRects)
+        for (const auto &hit : hostmenu::g_rowRects)
         {
-            (void)item;
+            const Rectangle &rectangle = hit.area;
             assert(rectangle.x >= 0 && rectangle.y >= 0 && rectangle.x + rectangle.width <= width && rectangle.y + rectangle.height <= height);
         }
     }
 
     void rowColumns()
     {
-        for (const auto &[rectangle, item] : hostmenu::g_rowRects)
+        for (const auto &hit : hostmenu::g_rowRects)
         {
-            (void)item;
+            const Rectangle &rectangle = hit.area;
             std::vector<Text> row;
             for (const auto &text : drawn)
                 if (!text.value.empty() && text.y >= rectangle.y && text.y < rectangle.y + rectangle.height &&
                     text.x >= rectangle.x && text.x < rectangle.x + rectangle.width)
                 {
-                    assert(text.x + MeasureText(text.value.c_str(), text.size) <= rectangle.x + rectangle.width);
+                    assert(text.x + textWidth(text) <= rectangle.x + rectangle.width);
                     row.push_back(text);
                 }
             std::sort(row.begin(), row.end(), [](const Text &a, const Text &b) { return a.x < b.x; });
             for (size_t i = 1; i < row.size(); ++i)
-                assert(row[i - 1].x + MeasureText(row[i - 1].value.c_str(), row[i - 1].size) <= row[i].x);
+                assert(row[i - 1].x + textWidth(row[i - 1]) <= row[i].x);
         }
+    }
+
+    void pageControls()
+    {
+        auto &values = native_renderer::tuning();
+        const auto defaults = native_renderer::defaultTuning();
+        width = 1280; height = 720; nativePicture = true;
+        key(KEY_F1);
+
+        // The resolution slider: press on the line, drag past its end, release.
+        click(hostmenu::g_tabRects[hostmenu::kQualityTab]);
+        const Rectangle track = hostmenu::g_rowRects[0].track;
+        mouseHeld = true;
+        click({track.x, track.y, 0, track.height});
+        assert(values.renderScale == 0.5f);
+        pointer.x = track.x + track.width * 3; frame();
+        assert(values.renderScale == 8.0f);
+        mouseHeld = false; frame();
+        pointer.x = track.x; frame();
+        assert(values.renderScale == 8.0f);
+        // A click on the name only selects it.
+        click({track.x - 60, track.y, 0, track.height});
+        assert(values.renderScale == 8.0f && hostmenu::g_item == 0);
+
+        // Held for a second, a direction repeats.
+        keys[KEY_LEFT] = true;
+        for (int i = 0; i < 60; ++i) frame();
+        keys[KEY_LEFT] = false; frame();
+        assert(values.renderScale < 5.0f);
+
+        // Resetting this page leaves the others alone.
+        values.fxaa = true; values.frameCap30 = true;
+        click(action(2));
+        assert(values.renderScale == defaults.renderScale && values.fxaa == defaults.fxaa && values.frameCap30);
+        values.frameCap30 = false;
+
+        // The left arrow of a choice goes back, the rest of the row forward.
+        click(hostmenu::g_tabRects[hostmenu::kDisplayTab]);
+        hostmenu::settings().screenMode = hostmenu::kScreenStretch;
+        const auto name = [](int item) { Rectangle area = action(item); area.width /= 4; return area; };
+        click(hostmenu::g_rowRects[0].previous);
+        assert(hostmenu::settings().screenMode == hostmenu::kScreenFit);
+        click(name(0));
+        assert(hostmenu::settings().screenMode == hostmenu::kScreenStretch);
+
+        // The counter's place, reached with the wheel; it follows the switch above it.
+        const auto visible = [](int item) {
+            return std::any_of(hostmenu::g_rowRects.begin(), hostmenu::g_rowRects.end(), [item](const auto &row) { return row.item == item; });
+        };
+        assert(!visible(9));
+        wheel = -1; for (int i = 0; i < 12; ++i) frame();
+        wheel = 0; frame();
+        assert(visible(9) && !visible(0));
+        const auto place = [](std::string text) {
+            drawn.clear();
+            hostmenu::drawStatus("30 + 30", text, width, height);
+            return drawn;
+        };
+        assert(place("").at(0).value == "30 + 30 FPS" && place("").at(0).x < width / 4 && place("").at(0).y < height / 4);
+        assert(place("saved").at(1).x > place("saved").at(0).x); // the message goes beside it
+        frame();
+        click(name(8));
+        assert(hostmenu::g_fpsPosition == hostmenu::kFpsTopRight && place("").at(0).x > width / 2);
+        for (int position = 0; position < hostmenu::kFpsPositionCount; ++position)
+        {
+            hostmenu::g_fpsPosition = position;
+            place("saved"); textBounds();
+        }
+        hostmenu::g_fpsPosition = hostmenu::kFpsTopLeft;
+        hostmenu::settings().showFps = false; frame();
+        click(name(8));
+        assert(hostmenu::g_fpsPosition == hostmenu::kFpsTopLeft);
+        hostmenu::settings().showFps = true;
+
+        // Quitting from the side of the menu asks first.
+        click(hostmenu::g_quitRect);
+        assert(hostmenu::g_quitConfirm && !hostmenu::quitRequested());
+        key(KEY_BACKSPACE);
+        click(hostmenu::g_resumeRect);
+        assert(!hostmenu::isOpen());
     }
 
     void rendererCapabilities()
@@ -225,16 +315,17 @@ namespace fixture
         assert(values.renderScale == 2.5f && !values.showNative);
         click(action(1));  // FXAA applies to the GS picture
         assert(values.fxaa && values.renderScale == 2.5f);
-        click(hostmenu::g_tabRects[hostmenu::kRendererTab]);
-        pad(GAMEPAD_BUTTON_RIGHT_FACE_DOWN);
+        click(hostmenu::g_tabRects[hostmenu::kDisplayTab]);
+        const bool generation = hostmenu::settings().frameGeneration;
+        click(action(5));  // Frame generation needs the native picture
+        assert(hostmenu::settings().frameGeneration == generation);
+        click(action(6));  // The 30 FPS limit does not
         assert(values.frameCap30);
         click(hostmenu::g_tabRects[hostmenu::kDebugTab]);
         key(KEY_ENTER);
         assert(!values.showNative);
 
-        click(hostmenu::g_tabRects[0]);
-        key(KEY_DOWN);
-        key(KEY_DOWN);
+        click(hostmenu::g_tabRects[hostmenu::kDisplayTab]);
         key(KEY_LEFT);
         assert(hostmenu::settings().screenMode == hostmenu::kScreenInteger);
         hostmenu::settings().screenMode = hostmenu::kScreenFit;
@@ -268,11 +359,11 @@ int main()
     hostmenu::settings().language = 1;
     key(KEY_F1);
     assert(hostmenu::isOpen());
-    for (int i = 0; i < 6; ++i) key(KEY_E);
+    for (int i = 0; i < 3; ++i) key(KEY_E);
     assert(hostmenu::g_tab == hostmenu::kStatesTab);
     assert(hostmenu::g_rowRects.size() == 18);
     const auto xboxHints = [] {
-        return std::any_of(drawn.begin(), drawn.end(), [](const auto &text) { return text.value == "LB/RB"; });
+        return std::any_of(drawn.begin(), drawn.end(), [](const auto &text) { return text.value == "LB"; });
     };
     assert(!xboxHints());
     promptStyle = desktop_input::PromptStyle::Xbox;
@@ -281,9 +372,9 @@ int main()
     const auto contains = [](const char *value) {
         return std::any_of(drawn.begin(), drawn.end(), [value](const auto &text) { return text.value == value; });
     };
-    frame(); assert(!xboxHints() && contains("Enter") && contains("Setas") && mouseHints == 1);
+    frame(); assert(!xboxHints() && contains("Enter") && contains("Setas") && contains("Clique"));
     key(KEY_H);
-    assert(hostmenu::g_help && contains("Backspace") && mouseHints == 0);
+    assert(hostmenu::g_help && contains("Backspace"));
     key(KEY_BACKSPACE);
     assert(!hostmenu::g_help);
     key(KEY_ENTER);
@@ -339,13 +430,14 @@ int main()
     key(KEY_F1); assert(!hostmenu::isOpen());
     std::puts("PASS: state slots, keyboard/gamepad/mouse, confirmations, busy guard, PT/EN bounds and fullscreen preservation");
 
+    const hostmenu::Row generation{hostmenu::Row::Setting, hostmenu::kFrameGeneration};
     hostmenu::settings().frameGeneration = true;
     nativePicture = false;
-    assert(hostmenu::valueText(hostmenu::kFrameGeneration) == "Requires native renderer");
+    assert(!hostmenu::rowEnabled(generation) && !std::strcmp(hostmenu::rowHelp(generation), "Requires native renderer"));
     hostmenu::change(hostmenu::kFrameGeneration, 1);
     assert(hostmenu::settings().frameGeneration.load());
     nativePicture = true;
-    assert(hostmenu::valueText(hostmenu::kFrameGeneration) == "On");
+    assert(hostmenu::rowEnabled(generation) && hostmenu::valueText(hostmenu::kFrameGeneration) == "On");
     hostmenu::change(hostmenu::kFrameGeneration, 1);
     assert(!hostmenu::settings().frameGeneration.load());
     std::puts("PASS: compatibility renderer reports generation unavailable and preserves the native preference");
@@ -370,22 +462,26 @@ int main()
     coopConnected = false;
     std::puts("PASS: System > Multiplayer shows the LAN session and leaves it after a second confirm");
 
+    pageControls();
+    std::puts("PASS: sliders follow the mouse and a held key, arrows step back, the wheel scrolls and a page resets alone");
+
     rendererCapabilities();
     std::puts("PASS: F1 checks GS controls and restores USA widescreen and native presentation");
 
     key(KEY_F1);
     hostmenu::g_stateConfirm = false;
     hostmenu::g_help = false;
-    nativePicture = false; // long 'Requires native renderer' value
+    nativePicture = false;
     for (const int language : {1, 2})
         for (const auto &[w, h] : {std::pair{640, 480}, std::pair{1024, 720}, std::pair{640, 1080}, std::pair{1920, 1080}})
-            for (const int tab : {0, 1, 2, 3, 4, 5})
+            for (const int tab : {hostmenu::kQualityTab, hostmenu::kEffectsTab, hostmenu::kDisplayTab, hostmenu::kSystemTab, hostmenu::kDebugTab})
             {
                 hostmenu::settings().language = language; width = w; height = h;
                 hostmenu::g_tab = tab;
                 for (int selected = 0; selected < hostmenu::itemCount(tab); ++selected)
                 {
                     hostmenu::g_item = selected;
+                    hostmenu::g_revealItem = true;
                     frame(); rowColumns();
                 }
             }
