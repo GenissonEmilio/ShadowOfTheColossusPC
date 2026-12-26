@@ -3636,13 +3636,16 @@ namespace sotc_native
         const bool offScreen = ra >= 0x01085640u && ra < 0x01085E40u;
         if (offScreen)
             captureBossFan(start, end);
-        // 0x10f3fb0's strips (the heat haze behind the bird) sample the copy
-        // of the screen 0x10f37c8 made in their layer (UV in its 256 x 256 texels).
+        // 0x10f3fb0's strips (the blur along a moving character's limbs) sample
+        // the copy of the screen 0x10f37c8 made in their layer (UV in its 256 x
+        // 256 texels). DispWithSwordBlur (0x13fdd68) does the same for the sword,
+        // with its own copy (0x13fdb28).
         // 0x113e218's fans and strips (the particle emitters' air distortion, layer
         // 19) sample a copy of the screen too: their ST is the vertex's own place
         // on it, and 0x1142230 binds it without a texture request, so g_requested
         // still names another draw's texture.
-        const bool haze = (ra >= 0x010F3FB0u && ra < 0x010F4890u) || (ra >= 0x0113E218u && ra < 0x0113E6C8u);
+        const bool haze = (ra >= 0x010F3FB0u && ra < 0x010F4890u) || (ra >= 0x0113E218u && ra < 0x0113E6C8u) ||
+                          (ra >= 0x013FDD68u && ra < 0x013FE720u);
         const uint32_t requested = g_requested;
         if (haze)
             g_requested = kScreenCopy;
@@ -3693,6 +3696,15 @@ namespace sotc_native
             g_requested = requested;
             g_gsReg(rdram, ctx, runtime);
             return;
+        }
+        // The screen copies of the limb and sword blurs set the ALPHA their strips
+        // blend by, which send none of their own. Without it they took the last
+        // 2D draw's: an additive one lit the limbs up as if the bones showed.
+        if (((ra >= 0x010F37C8u && ra < 0x010F3A08u) || (ra >= 0x013FDB28u && ra < 0x013FDD68u)) &&
+            (GPR_U32(ctx, 4) & 0xFFu) == 0x42u)
+        {
+            syncFrame(rdram);
+            g_2d.alpha = GPR_U64(ctx, 5);
         }
         if (ra >= 0x0109C610u && ra < 0x0109CD28u)
         {
