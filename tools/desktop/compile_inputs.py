@@ -61,6 +61,16 @@ STATE_CHECKSUM_OBJECT_COMPATIBILITY = {
     "badae772ce1065256ee383133e66ce44720beeca40f4f05cabf2270ae113a159": "fff4dfc42e89511dffeb5af7ebfe2b9a7edaed22bd67b986ed33b15fed7be604",
 }
 
+# MSYS2 rebuilt GCC, GLib and FFmpeg between the v1.2.44 and v1.2.45 kits. Clang,
+# which compiles the guest units, its LLVM libraries and every header are the
+# same bytes. Of the libraries it loads, only libstdc++ and libgcc changed, and
+# only in their build timestamps and checksums.
+TOOLCHAIN_OBJECT_COMPATIBILITY = {
+    # Windows
+    "aeb9986af9c19489fc27366723debd159327664eb14ca85c13070799953bdae8":
+        "72fd4cb4169b3dd4a6038d017f7817d4687ef70741946f441aa94aa675e5184e",
+}
+
 # The memory-card restore fix changes a host .cpp under the guest include
 # directory. The guest units call its exported stubs and never include this
 # implementation. Preserve keys for these exact bytes, in both kit line endings.
@@ -149,7 +159,7 @@ def input_tree(root):
 def guest_compile_inputs(bundle):
     digest = raw_guest_compile_inputs(bundle, compatible_sources=True)
     return (MPEG_OBJECT_COMPATIBILITY | RENDERER_OBJECT_COMPATIBILITY |
-            STATE_CHECKSUM_OBJECT_COMPATIBILITY).get(digest, digest)
+            STATE_CHECKSUM_OBJECT_COMPATIBILITY | TOOLCHAIN_OBJECT_COMPATIBILITY).get(digest, digest)
 
 
 def raw_guest_compile_inputs(bundle, *, compatible_sources=False):
