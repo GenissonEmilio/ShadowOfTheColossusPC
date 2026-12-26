@@ -492,6 +492,11 @@ int main(int argc, char **argv)
     physical[2].buttons[GAMEPAD_BUTTON_RIGHT_FACE_UP] = true;
     menu = true;
     poll(); assert(prompt() == PromptStyle::PlayStation);
+    // The host menu's own hints follow the device used inside it.
+    assert(desktop_input::menuPromptStyle() == PromptStyle::Xbox);
+    keys[KEY_DOWN] = true; poll();
+    assert(desktop_input::menuPromptStyle() == PromptStyle::Keyboard && prompt() == PromptStyle::PlayStation);
+    keys[KEY_DOWN] = false;
     menu = false;
     poll(); assert(prompt() == PromptStyle::PlayStation);
     physical[2].buttons[GAMEPAD_BUTTON_RIGHT_FACE_UP] = false;

@@ -77,7 +77,7 @@ namespace {
     MouseMotion mouseSnapshot;
     int cameraKeysSnapshot = 0;
     PromptProfile promptSnapshot;
-    PromptStyle lastStyle = PromptStyle::PlayStation, pendingPadStyle = PromptStyle::Xbox;
+    PromptStyle lastStyle = PromptStyle::PlayStation, menuStyle = lastStyle, pendingPadStyle = PromptStyle::Xbox;
     bool automaticPrompts = true, pendingPad = false;
     std::atomic<bool> resetPending{false};
     // Each wheel notch becomes a short weapon press followed by a release,
@@ -102,6 +102,10 @@ namespace {
     }
     bool down(int code) {
         return code < 0 ? IsMouseButtonDown(-code - 1) : code > 0 && IsKeyDown(code);
+    }
+    bool menuKeyDown() {
+        constexpr int keys[] = {KEY_F1, KEY_F3, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_ENTER, KEY_BACKSPACE, KEY_ESCAPE, KEY_Q, KEY_E, KEY_H};
+        return IsMouseButtonDown(MOUSE_BUTTON_LEFT) || std::ranges::any_of(keys, [](int key) { return IsKeyDown(key); });
     }
     uint8_t axis(float value) {
         return static_cast<uint8_t>(std::clamp(128.0f + value * 127.0f, 0.0f, 255.0f));
@@ -140,7 +144,7 @@ void initialize()
         }
     }
     std::lock_guard<std::mutex> lock(mutex);
-    promptSnapshot.style = style.value_or(lastStyle);
+    promptSnapshot.style = menuStyle = style.value_or(lastStyle);
     for (size_t i = 0; i < bindings.size(); ++i)
         promptSnapshot.codes[i] = bindings[i].code;
 }
@@ -258,7 +262,13 @@ void poll(bool menuBlocked)
         // over a mouse delta sampled in that same interval.
         if (padActivity) lastStyle = pendingPadStyle;
         else if (desktopActivity) lastStyle = PromptStyle::Keyboard;
-        promptSnapshot.style = lastStyle;
+        promptSnapshot.style = menuStyle = lastStyle;
+    }
+    // The host menu shows its own hints for the device in use there. The
+    // game's button pictures wait for input in the game.
+    else if (automaticPrompts && focused && menuBlocked && !reset) {
+        if (padActivity) menuStyle = pendingPadStyle;
+        else if (menuKeyDown()) menuStyle = PromptStyle::Keyboard;
     }
 }
 
@@ -319,6 +329,12 @@ PromptProfile prompts()
     std::lock_guard<std::mutex> lock(mutex);
     return promptSnapshot;
 }
+
+PromptStyle menuPromptStyle()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    return menuStyle;
+}
 }
 #else
 #if defined(__ANDROID__)
@@ -351,6 +367,7 @@ PromptProfile prompts()
     return profile;
 #endif
 }
+PromptStyle menuPromptStyle() { return prompts().style; }
 void resetAfterStateLoad() {}
 }
 

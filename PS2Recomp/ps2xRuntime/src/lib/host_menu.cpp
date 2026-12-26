@@ -31,6 +31,13 @@
 #include <psp2/system_param.h>
 #endif
 
+namespace desktop_input
+{
+    // Declared here because the header is an input of the compiled game code,
+    // and changing it would make every player recompile.
+    PromptStyle menuPromptStyle();
+}
+
 namespace hostmenu
 {
 namespace
@@ -1142,7 +1149,7 @@ namespace
     void drawInputHints(HintRow row, int x, int y, int width, const Scale &px)
     {
         using desktop_input::PromptStyle;
-        const auto style = desktop_input::prompts().style;
+        const auto style = desktop_input::menuPromptStyle();
         const bool keyboard = style == PromptStyle::Keyboard, playStation = style == PromptStyle::PlayStation;
         struct Hint { const char *button; const char *action; int icon = -1; };
         const auto face = [&](const char *xbox, ui::Icon icon, const char *action)
