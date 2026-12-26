@@ -227,7 +227,23 @@ class PreparePipelineTests(unittest.TestCase):
             path.write_bytes(b"mpeg fix")
         patched = raw_guest_compile_inputs(bundle)
         self.assertNotEqual(original, patched)
-        with patch.dict("compile_inputs.MPEG_OBJECT_COMPATIBILITY", {patched: original}):
+        self.assert_only_the_known_kit_is_compatible("MPEG", bundle, files, original, patched)
+
+    def test_toolchain_cache_compatibility_requires_the_complete_kit(self):
+        bundle = self.pipeline.bundle
+        header = bundle / "source/PS2Recomp/ps2xRuntime/include/guest.h"
+        files = [bundle / "toolchain/bin" / name for name in ("libstdc++-6.dll", "clang++.exe")] + [header]
+        for path in files:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"original")
+        original = raw_guest_compile_inputs(bundle)
+        files[0].write_bytes(b"rebuilt")
+        patched = raw_guest_compile_inputs(bundle)
+        self.assertNotEqual(original, patched)
+        self.assert_only_the_known_kit_is_compatible("TOOLCHAIN", bundle, files, original, patched)
+
+    def assert_only_the_known_kit_is_compatible(self, name, bundle, files, original, patched):
+        with patch.dict(f"compile_inputs.{name}_OBJECT_COMPATIBILITY", {patched: original}):
             self.assertEqual(guest_compile_inputs(bundle), original)
             for path in files:
                 with self.subTest(path=path):
