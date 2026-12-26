@@ -129,6 +129,28 @@ int main()
     gripLast = {};
     assert(placeGrip(35891ull | 35985ull << 16) == (35891ull | 35985ull << 16));
 
+    // The GP thread also asks for a frame when the main thread is late. The
+    // gauge must keep its size when nothing, or only a part of it, was drawn
+    // since the last call.
+    gripDrawn = {};
+    constexpr uint64_t gripTopLeft = 34764ull | 34670ull << 16, gripBottomRight = 35891ull | 35985ull << 16;
+    const auto drawGrip = [&] { return std::pair(placeGrip(gripTopLeft), placeGrip(gripBottomRight)); };
+    drawGrip();
+    releaseFrame(rdram.data(), &ctx, nullptr);
+    const auto fitted = drawGrip();
+    assert(xy(fitted.second).second - xy(fitted.first).second <= kGripHeight);
+    releaseFrame(rdram.data(), &ctx, nullptr);
+    releaseFrame(rdram.data(), &ctx, nullptr); // no frame was drawn
+    assert(drawGrip() == fitted);
+    releaseFrame(rdram.data(), &ctx, nullptr);
+    assert(placeGrip(gripTopLeft) == fitted.first);
+    releaseFrame(rdram.data(), &ctx, nullptr); // in the middle of the gauge
+    assert(placeGrip(gripBottomRight) == fitted.second);
+    releaseFrame(rdram.data(), &ctx, nullptr);
+    assert(drawGrip() == fitted);
+    gripDrawn = gripLast = {};
+    gripFrames = {};
+
     constexpr uint32_t resource = 0x100u;
     constexpr uint32_t texture = 0x200u;
     const auto word = [&](uint32_t address, uint32_t value) {

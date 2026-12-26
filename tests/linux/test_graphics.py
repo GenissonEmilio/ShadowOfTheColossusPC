@@ -86,6 +86,17 @@ class GraphicsTests(unittest.TestCase):
         self.graphics.save_display(True, 1)
         self.assertEqual(self.graphics.quality_profile(), "6")
 
+    def test_external_preset_replaces_custom_values(self):
+        custom = "quality_preset = 4\nrender_scale=2\nmsaa=2\nvolume=7\n"
+        self.graphics.config.parent.mkdir(parents=True, exist_ok=True)
+        self.graphics.config.write_text(custom)
+        self.graphics.normalize_external_settings()
+        self.assertEqual(self.graphics.settings(),
+                         {"quality_preset": "4", "render_scale": "2", "msaa": "2", "volume": "7"})
+        self.graphics.config.write_text(custom.replace("= 4", "= 0"))
+        self.graphics.normalize_external_settings()
+        self.assertEqual(self.graphics.settings(), {"quality_preset": "0", "volume": "7"})
+
     def test_individual_quality_override_starts_from_the_selected_preset(self):
         self.graphics.save_quality_profile("6")
         self.graphics.save_game_setting("volume", 7)

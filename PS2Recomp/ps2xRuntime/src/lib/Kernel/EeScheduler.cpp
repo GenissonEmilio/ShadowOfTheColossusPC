@@ -1347,7 +1347,29 @@ uint32_t EeScheduler::invocationStackTop()
     {
         return existing->second;
     }
-    const uint32_t top = m_runtime.reserveAsyncCallbackStack(ps2x::kernel_memory::kCallbackStackSize, 16u);
+    uint32_t top = m_runtime.reserveAsyncCallbackStack(ps2x::kernel_memory::kCallbackStackSize, 16u);
+    // Thread IDs keep rising, so a long session leaves stacks behind that
+    // belong to deleted threads. Reuse one that no live context runs on.
+    for (auto it = m_invocationStackTops.begin(); top == 0u && it != m_invocationStackTops.end();)
+    {
+        const auto onStack = [candidate = it->second](const GuestInvocation &invocation)
+        {
+            const uint32_t sp = getRegU32(&invocation.context, 29);
+            return sp <= candidate && candidate - sp < ps2x::kernel_memory::kCallbackStackSize;
+        };
+        const int stackOwner = std::bit_cast<int32_t>(static_cast<uint32_t>(it->first >> 32u));
+        const bool used = m_threads.contains(stackOwner) ||
+                          std::any_of(m_pendingInvocations.begin(), m_pendingInvocations.end(), onStack) ||
+                          std::any_of(m_threads.begin(), m_threads.end(), [&](const auto &entry)
+                                      { return std::any_of(entry.second.invocations.begin(), entry.second.invocations.end(), onStack); });
+        if (used)
+        {
+            ++it;
+            continue;
+        }
+        top = it->second;
+        it = m_invocationStackTops.erase(it);
+    }
     if (top == 0u)
     {
         throw std::runtime_error("EE invocation stack space exhausted");

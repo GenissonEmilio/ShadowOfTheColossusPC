@@ -50,7 +50,7 @@ GAME_SETTINGS = {
 }
 # Matches the Automatic, Portuguese and English values used by the F1 menu.
 MENU_LANGUAGES = {"0": "Automático", "1": "Português", "2": "English"}
-RECOMP_SETTINGS_KEYS = ("fullscreen", "screen", "window_resolution", "vsync", "upscale_fsr",
+RECOMP_SETTINGS_KEYS = ("fullscreen", "screen", "window_resolution", "quality_preset", "vsync", "upscale_fsr",
                         "show_fps", "cap30", "dbg_frame_log", "volume", "language", "campaign_language")
 USA_CAMPAIGN_LANGUAGES = {"1": "auto", "2": "en", "3": "pt-BR"}
 
@@ -203,7 +203,12 @@ class Graphics:
         values = self.settings()
         external = {key: values[key] for key in RECOMP_SETTINGS_KEYS if key in values}
         if external:
-            self._save_settings(external, external)
+            replace = set(external)
+            if external.get("quality_preset") in dict(GRAPHICS_PROFILES + LEGACY_PROFILES):
+                # RecompLauncher writes only the preset. Values left by an
+                # earlier Custom choice would override it in the game.
+                replace |= QUALITY_KEYS
+            self._save_settings(external, replace)
 
     def _save_settings(self, values, replace):
         self.config.parent.mkdir(parents=True, exist_ok=True)

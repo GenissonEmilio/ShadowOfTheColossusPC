@@ -31,7 +31,7 @@ namespace fixture
 
 namespace desktop_input
 {
-    PromptProfile prompts() { return {fixture::promptStyle}; }
+    PromptStyle menuPromptStyle() { return fixture::promptStyle; }
 }
 
 extern "C"

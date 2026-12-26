@@ -236,30 +236,51 @@ namespace {
         g_gsReg = previousGsReg;
     }
 
-    void verifyPortalBackdrop()
+    void verifyScreenQuad()
     {
         setup(false, false, true, false);
         using namespace sotc_native;
-        const std::array<float, 16> clip = {2, 3, 4, 0, 1, 2, 3, 0, 0, 4, 5, 1, -0.25f, 3, 7, 1};
+        // Clip coordinates of a camera at the origin: x and y as given, w = 1.
+        const std::array<float, 16> clip = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0};
         std::array<float, 16> out{};
+        const auto quad = [](float left, float right, float height, float tilt = 0.0f, float lean = 0.0f)
+        {
+            std::vector<native_renderer::Vertex> vertices(6);
+            const float corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {0, 1}, {1, 1}};
+            for (size_t i = 0; i < 6; ++i)
+            {
+                vertices[i].z = 1.0f + tilt * corner[i][0];
+                vertices[i].x = (corner[i][0] ? right : left) + lean * corner[i][1];
+                vertices[i].y = corner[i][1] ? height : -height;
+            }
+            return vertices;
+        };
+        noteQuadPacket(1u, quad(-0.94f, 0.94f, 1.2f));
+        noteQuadPacket(2u, quad(-0.70f, 0.70f, 1.2f));
+        noteQuadPacket(3u, quad(-0.94f, 0.94f, 0.9f));
+        noteQuadPacket(4u, quad(-0.94f, 0.94f, 1.2f, 0.05f));
+        noteQuadPacket(5u, quad(-0.94f, 0.94f, 1.2f, 0.0f, 0.1f));
+        noteQuadPacket(6u, std::vector<native_renderer::Vertex>(9));
+
         put(0x0118FE64u, 1.0f);
-        check(!portalBackdropProjection(kPortalBackdropMesh, clip.data(), out.data()),
-              "original interlaced 4:3 backdrop keeps its projection");
+        check(!screenQuadProjection(1u, clip.data(), out.data()), "a 4:3 screen quad keeps its projection");
         put(0x0118FE64u, 4.0f / 3.0f);
-        check(!portalBackdropProjection(kPortalBackdropMesh ^ 1u, clip.data(), out.data()),
-              "unrelated meshes keep the widescreen projection");
-        check(portalBackdropProjection(kPortalBackdropMesh, clip.data(), out.data()),
-              "widescreen restores the portal backdrop's horizontal coverage");
+        check(screenQuadProjection(1u, clip.data(), out.data()), "widescreen restores a screen quad's horizontal coverage");
         for (size_t i = 0; i < clip.size(); ++i)
             check(near(out[i], i % 4 == 0 ? clip[i] * (4.0f / 3.0f) : clip[i]),
-                  "the backdrop correction only changes the horizontal clip row");
+                  "the screen quad correction only changes the horizontal clip row");
+        check(!screenQuadProjection(2u, clip.data(), out.data()), "a quad narrower than the 4:3 frame keeps its size");
+        check(!screenQuadProjection(3u, clip.data(), out.data()), "a quad lower than the frame keeps its size");
+        check(!screenQuadProjection(4u, clip.data(), out.data()), "a quad turned away from the camera belongs to the scene");
+        check(!screenQuadProjection(5u, clip.data(), out.data()), "a leaning quad belongs to the scene");
+        check(!screenQuadProjection(6u, clip.data(), out.data()), "larger packets keep the widescreen projection");
         put(0x011DF760u, 1u);
         put(0x0118FE64u, 0.75f);
-        check(!portalBackdropProjection(kPortalBackdropMesh, clip.data(), out.data()),
-              "original progressive 4:3 backdrop keeps its projection");
+        check(!screenQuadProjection(1u, clip.data(), out.data()), "a progressive 4:3 screen quad keeps its projection");
         put(0x0118FE64u, 1.0f);
-        check(portalBackdropProjection(kPortalBackdropMesh, clip.data(), out.data()) && near(out[0], 8.0f / 3.0f),
-              "progressive widescreen uses the same backdrop scale as interlaced");
+        check(screenQuadProjection(1u, clip.data(), out.data()) && near(out[0], 4.0f / 3.0f),
+              "progressive widescreen uses the same scale as interlaced");
+        g_quadPackets.clear();
     }
 
     void verifySpecular(bool skin, bool fast, uint32_t program)
@@ -744,7 +765,7 @@ int main(){
     verifySignedSkinWeight(true, false);
     verifySignedSkinWeight(false, false);
     verifyTitleFog();
-    verifyPortalBackdrop();
+    verifyScreenQuad();
     verifySpecular(true, true, 0x20);
     verifySpecular(true, true, 0x26);
     verifySpecular(true, false, 0x26);

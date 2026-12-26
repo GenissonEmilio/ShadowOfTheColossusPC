@@ -147,6 +147,34 @@ int main() {
     meshDispHook(ram.data(),&ctx,nullptr);
     check(draws.size()==2 && draws.back().clip==world,"equivalent cape view preserves the body's exact camera bits");
 
+    // The blurs along Wander's limbs and sword: strips over a copy of the
+    // screen, blended by the ALPHA that the copy wrote and not by the last 2D
+    // draw's, with a texture request of another draw still pending.
+    struct BlurCase { uint32_t copy, strips; const char *message; };
+    const BlurCase motionBlurs[] = {
+        {0x010F387Cu, 0x010F4724u, "limb blur blends the screen copy normally after an additive draw"},
+        {0x013FDBDCu, 0x013FE690u, "sword blur samples the screen copy and blends it normally"},
+    };
+    g_gsReg = noop;
+    for (const BlurCase &blur : motionBlurs) {
+        draws.clear(); q = start + 0x20u; g_layers = {23u};
+        reg(0u, 0x15Cu);
+        for (uint32_t i = 0; i < 4u; ++i) {
+            reg(1u, 0x3F8000007F7F7F7Full); reg(3u, 0x08000800u);
+            reg(5u, xy(i & 1u ? 160u : 96u, i & 2u ? 160u : 96u) | (0x100ull << 32));
+        }
+        put32(0x1186398u, start); put32(0x1186394u, q);
+        g_2d.alpha = 0x8000000048u; g_requested = 0x9000u;
+        SET_GPR_U32(&ctx, 4, 0x42u); SET_GPR_U64(&ctx, 5, 0x44u); SET_GPR_U32(&ctx, 31, blur.copy);
+        gsRegHook(ram.data(), &ctx, nullptr);
+        SET_GPR_U32(&ctx, 31, blur.strips);
+        glEndHook(ram.data(), &ctx, nullptr);
+        flush2D();
+        check(draws.size() == 1 && draws.back().state.screenCopy && !draws.back().state.texture &&
+              draws.back().state.blend == native_renderer::Blend::Normal && g_requested == 0x9000u, blur.message);
+    }
+    g_requested = 0u; draws.clear();
+
     // spriteDrawSprite writes ALPHA_1 with 0x80 in FIX even when C = As.
     // Exercise the real GS register assembler and the renderer draw boundary.
     constexpr uint32_t textureHeader = 0x9000u, spriteLayer = 26u;

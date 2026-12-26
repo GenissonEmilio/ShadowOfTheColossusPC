@@ -1930,6 +1930,25 @@ namespace sotc_native
     std::unordered_map<uint64_t, SkinnedPacket> g_skinnedPackets; // by packet
     uint64_t g_skinnedPacketBytes = 0;                               // what they hold
     native_renderer::IdSet g_litPackets;                              // packets with normals
+    // Rigid packets of a single quad, by their corners in model space. The
+    // full-screen effects of cutscenes are quads held in front of the camera.
+    using QuadCorners = std::array<float, 6u * 3u>;
+    std::unordered_map<uint64_t, QuadCorners> g_quadPackets;
+
+    void noteQuadPacket(uint64_t id, const std::vector<native_renderer::Vertex> &vertices)
+    {
+        if (vertices.size() != 6u)
+            return;
+        QuadCorners corners;
+        for (uint32_t i = 0; i < 6u; ++i)
+        {
+            corners[i * 3u] = vertices[i].x;
+            corners[i * 3u + 1u] = vertices[i].y;
+            corners[i * 3u + 2u] = vertices[i].z;
+        }
+        g_quadPackets.insert_or_assign(id, corners);
+    }
+
     native_renderer::IdSet g_skinnedIds;                              // g_skinnedPackets' keys (most packets are not: no map lookup for them)
     uint64_t g_skinnedDraws = 0;                                       // this frame's skinned meshes
 
@@ -3617,13 +3636,16 @@ namespace sotc_native
         const bool offScreen = ra >= 0x01085640u && ra < 0x01085E40u;
         if (offScreen)
             captureBossFan(start, end);
-        // 0x10f3fb0's strips (the heat haze behind the bird) sample the copy
-        // of the screen 0x10f37c8 made in their layer (UV in its 256 x 256 texels).
+        // 0x10f3fb0's strips (the blur along a moving character's limbs) sample
+        // the copy of the screen 0x10f37c8 made in their layer (UV in its 256 x
+        // 256 texels). DispWithSwordBlur (0x13fdd68) does the same for the sword,
+        // with its own copy (0x13fdb28).
         // 0x113e218's fans and strips (the particle emitters' air distortion, layer
         // 19) sample a copy of the screen too: their ST is the vertex's own place
         // on it, and 0x1142230 binds it without a texture request, so g_requested
         // still names another draw's texture.
-        const bool haze = (ra >= 0x010F3FB0u && ra < 0x010F4890u) || (ra >= 0x0113E218u && ra < 0x0113E6C8u);
+        const bool haze = (ra >= 0x010F3FB0u && ra < 0x010F4890u) || (ra >= 0x0113E218u && ra < 0x0113E6C8u) ||
+                          (ra >= 0x013FDD68u && ra < 0x013FE720u);
         const uint32_t requested = g_requested;
         if (haze)
             g_requested = kScreenCopy;
@@ -3674,6 +3696,15 @@ namespace sotc_native
             g_requested = requested;
             g_gsReg(rdram, ctx, runtime);
             return;
+        }
+        // The screen copies of the limb and sword blurs set the ALPHA their strips
+        // blend by, which send none of their own. Without it they took the last
+        // 2D draw's: an additive one lit the limbs up as if the bones showed.
+        if (((ra >= 0x010F37C8u && ra < 0x010F3A08u) || (ra >= 0x013FDB28u && ra < 0x013FDD68u)) &&
+            (GPR_U32(ctx, 4) & 0xFFu) == 0x42u)
+        {
+            syncFrame(rdram);
+            g_2d.alpha = GPR_U64(ctx, 5);
         }
         if (ra >= 0x0109C610u && ra < 0x0109CD28u)
         {
@@ -5094,6 +5125,7 @@ namespace sotc_native
                 }
                 return;
             }
+            noteQuadPacket(id, job->vertices);
             native_renderer::uploadMesh(id, job->vertices.data(), static_cast<uint32_t>(job->vertices.size()));
             if (twoPasses)
                 native_renderer::uploadMesh(id ^ (1ull << 61), job->second.data(), static_cast<uint32_t>(job->second.size()));
@@ -5130,23 +5162,48 @@ namespace sotc_native
         bool showRefraction = std::getenv("SOTC_REFRACT_SHOW") != nullptr; // debugging: where it lands, in red
     };
 
-    // The USA victory tunnel draws its black backdrop as a flat, one-packet
-    // model using loading_white. Identify the quad by its VIF payload so a
-    // recycled guest address or another use of that texture cannot match.
-    constexpr uint64_t kPortalBackdropMesh = 0x0fefd54101d24a7aull;
-
-    bool portalBackdropProjection(uint64_t mesh, const float *clip, float *out)
+    // The victory tunnel's black backdrop and the old film look over the
+    // colossi in the ending are quads that face the camera and cover the 4:3
+    // frame, with some margin. A wider picture shows past their left and
+    // right edges, so they get back the coverage they had in 4:3.
+    bool screenQuadProjection(uint64_t mesh, const float *clip, float *out)
     {
-        if (g_palNativeCompare || mesh != kPortalBackdropMesh)
+        if (g_palNativeCompare)
             return false;
 
-        // Restore the backdrop's original horizontal coverage. The glyphs
-        // and the camera still use the selected aspect ratio. The guest
-        // stores the same ratio multiplied by 0.75 in progressive scan.
+        // The guest stores the ratio to 4:3, times 0.75 in progressive scan.
         const float baseRatio = word(0x011DF760u) ? 0.75f : 1.0f;
         const float scale = real(0x0118FE64u) / baseRatio;
         if (!(scale > 1.0f) || !std::isfinite(scale))
             return false;
+        const auto quad = g_quadPackets.find(mesh);
+        if (quad == g_quadPackets.end())
+            return false;
+
+        std::array<float, 6> x, y, w;
+        for (uint32_t i = 0; i < 6u; ++i)
+        {
+            const float *v = &quad->second[i * 3u];
+            const auto row = [&](uint32_t r)
+            { return clip[r] * v[0] + clip[4u + r] * v[1] + clip[8u + r] * v[2] + clip[12u + r]; };
+            w[i] = row(3u);
+            if (!(w[i] > 0.0f))
+                return false;
+            x[i] = row(0u) / w[i];
+            y[i] = row(1u) / w[i];
+        }
+        const auto [left, right] = std::minmax_element(x.begin(), x.end());
+        const auto [bottom, top] = std::minmax_element(y.begin(), y.end());
+        const auto [nearest, farthest] = std::minmax_element(w.begin(), w.end());
+        if (*left * scale > -1.0f || *right * scale < 1.0f || *bottom > -1.0f || *top < 1.0f)
+            return false; // it never covered the frame
+        constexpr float kSlack = 0.01f;
+        if (*farthest - *nearest > kSlack * *nearest)
+            return false; // it is part of the scene
+        for (uint32_t i = 0; i < 6u; ++i)
+            if (std::min(x[i] - *left, *right - x[i]) > kSlack || std::min(y[i] - *bottom, *top - y[i]) > kSlack)
+                return false;
+
         std::copy_n(clip, 16, out);
         for (uint32_t i = 0; i < 16; i += 4)
             out[i] *= scale;
@@ -5520,6 +5577,7 @@ namespace sotc_native
                     if (lit(strips))
                         g_litPackets.insert(id);
                     triangulate(strips, placeRigid, vertices);
+                    noteQuadPacket(id, vertices);
                     native_renderer::uploadMesh(id, vertices.data(), static_cast<uint32_t>(vertices.size()));
                     if (twoPasses) // two textures: the second pass's mesh, with the second coordinates
                     {
@@ -5762,9 +5820,9 @@ namespace sotc_native
                 state.writeDepth = true;
             if (!bossMask && !state.debugColour && state.texture)
                 surfaceAlphaTest(header, surface, state);
-            float portalClip[16];
-            if (!posed && portalBackdropProjection(id, clip, portalClip))
-                transform = portalClip;
+            float screenClip[16];
+            if (!posed && screenQuadProjection(id, clip, screenClip))
+                transform = screenClip;
             const bool traceDraw = trace && state.background;
             const auto *counters = traceDraw ? &native_renderer::frameCounters() : nullptr;
             const uint32_t before = counters ? counters->draws : 0u, held = counters ? counters->heldDraws : 0u;
@@ -5983,7 +6041,7 @@ namespace sotc_native {
             ++g_stateEpoch; for (auto &memo:g_textureMemo) memo={}; g_packetMemo={};
             sampleButtonPrompts();
             clearPendingSkin();
-            g_packetChangedInPlace=false; g_skinnedPackets.clear(); g_skinnedPacketBytes=0; g_litPackets={}; g_skinnedIds={};
+            g_packetChangedInPlace=false; g_skinnedPackets.clear(); g_skinnedPacketBytes=0; g_litPackets={}; g_quadPackets.clear(); g_skinnedIds={};
             g_bossMask.id.store(0); g_bossMask.frame.store(~0ull); g_bossMask.hash=0; g_bossMask.slot=0; g_bossMask.rgba.clear();
             ps2_stats::vif1Chains.store(s.counter);
             g_ram=runtime.memory().getRDRAM(); g_cameraContext=s.camera; g_frame=s.frame; g_frameDraws=s.frameDraws; g_modelDraws=s.modelDraws;

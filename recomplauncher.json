@@ -21,7 +21,7 @@
       "id": "main",
       "format": "ini",
       "file": [{ "path": "{local}/ShadowOfTheColossusPC/player/celosia_settings.cfg" }],
-      "new": { "fullscreen": "1", "screen": "0", "window_resolution": "0", "vsync": "1", "upscale_fsr": "0", "show_fps": "1", "cap30": "0", "dbg_frame_log": "0", "volume": "10", "language": "0", "campaign_language": "1" }
+      "new": { "fullscreen": "1", "screen": "0", "window_resolution": "0", "quality_preset": "1", "vsync": "1", "upscale_fsr": "0", "show_fps": "1", "cap30": "0", "dbg_frame_log": "0", "volume": "10", "language": "0", "campaign_language": "1" }
     },
     {
       "id": "launcher",
@@ -93,6 +93,20 @@
         { "label": "1920 × 1080", "set": { "window_resolution": "6" } },
         { "label": "2560 × 1440", "set": { "window_resolution": "7" } },
         { "label": "3840 × 2160", "set": { "window_resolution": "8" } }
+      ]
+    },
+    {
+      "id": "quality_preset",
+      "label": "Graphics quality",
+      "help": "Sets internal resolution, anti-aliasing, texture filtering, model detail and water detail together. Low helps weak or integrated GPUs. Choose Custom to keep the individual values set in the game's F1 menu.",
+      "defaults": { "quality_preset": "1" },
+      "choices": [
+        { "label": "Low (0.5×)", "set": { "quality_preset": "0" } },
+        { "label": "Original (1×)", "set": { "quality_preset": "1" } },
+        { "label": "Balanced (1.5×)", "set": { "quality_preset": "5" } },
+        { "label": "Enhanced (2.5×)", "set": { "quality_preset": "6" } },
+        { "label": "Ultra (4×)", "set": { "quality_preset": "7" } },
+        { "label": "Custom (F1 menu)", "set": { "quality_preset": "4" } }
       ]
     },
     {

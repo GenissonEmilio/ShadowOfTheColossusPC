@@ -507,10 +507,14 @@ bool EeScheduler::decodeState(const std::vector<uint8_t> &bytes, SavedState &sta
         {
             const uint64_t key = reader.u64(); const uint32_t top = reader.u32();
             const int owner = std::bit_cast<int32_t>(static_cast<uint32_t>(key >> 32u));
-            require(top >= ps2x::kernel_memory::kCallbackStackFloor + ps2x::kernel_memory::kCallbackStackSize &&
-                    top <= ps2x::kernel_memory::kCallbackStackTop && (top & 15u) == 0u &&
-                    (top <= ps2x::kernel_memory::kRpcPacketPoolBase ||
-                     top - ps2x::kernel_memory::kCallbackStackSize >= ps2x::kernel_memory::kBootModePoolBase + ps2x::kernel_memory::kBootModePoolBytes) &&
+            // A reservation covers [end - size, end); its first stack pointer
+            // is 16 bytes below the end. Checking from the pointer itself
+            // rejected the stacks that touch the service pools or the floor.
+            const uint64_t end = uint64_t{top} + 0x10u;
+            require(end >= ps2x::kernel_memory::kCallbackStackFloor + ps2x::kernel_memory::kCallbackStackSize &&
+                    end <= ps2x::kernel_memory::kCallbackStackTop && (top & 15u) == 0u &&
+                    (end <= ps2x::kernel_memory::kRpcPacketPoolBase ||
+                     end - ps2x::kernel_memory::kCallbackStackSize >= ps2x::kernel_memory::kBootModePoolBase + ps2x::kernel_memory::kBootModePoolBytes) &&
                     owner != 0 && owner >= -65535 && owner <= kLastThreadId && static_cast<uint32_t>(key) <= kEeStateInvocationDepth &&
                     reservedStackTops.insert(top).second && state.stackTops.emplace(key, top).second,
                     "Invalid/duplicate EE callback stack reservation");
