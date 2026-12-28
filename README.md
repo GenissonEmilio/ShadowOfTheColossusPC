@@ -1,6 +1,6 @@
 # Shadow of the Colossus PC
 
-![Wander striking Valus in a looping pixel-art animation](docs/shadow-of-the-colossus-banner.gif)
+![Looping pixel-art animation: Wander raises the Ancient Sword from Agro's back toward a colossus, then drives it into the sigil on Valus's head](docs/shadow-of-the-colossus-banner.gif)
 
 An independent PC port of the **North American SCUS-97472** and
 **European PAL SCES-53326** PS2 editions with a Linux and Windows launcher
