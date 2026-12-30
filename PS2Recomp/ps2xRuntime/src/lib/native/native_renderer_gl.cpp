@@ -432,13 +432,17 @@ void main()
 }
 )";
 
-#if defined(PS2X_NATIVE_GL_DESKTOP)
+#if defined(PS2X_NATIVE_GL_DESKTOP) || defined(__ANDROID__)
     const char *kShadowVolumeVertex = R"(layout(location = 0) in vec3 aPos;
 uniform vec4 uClip[4];
 void main()
 {
     vec4 c = uClip[0] * aPos.x + uClip[1] * aPos.y + uClip[2] * aPos.z + uClip[3];
     gl_Position = vec4(c.x, c.y, c.w - 0.2, c.w);
+#ifdef CLAMP_DEPTH
+    if (c.w > 0.0) // no depth clamp in this driver
+        gl_Position.z = max(gl_Position.z, -c.w);
+#endif
 }
 )";
     // CPU-expanded volume vertices have alpha 0x80. The general shader
@@ -1774,10 +1778,15 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #endif
             if (!mainProgram || !quadProgram)
                 return false;
-#if defined(PS2X_NATIVE_GL_DESKTOP)
+#if defined(PS2X_NATIVE_GL_DESKTOP) || defined(__ANDROID__)
             // The main program would shade every layer of the volumes and, as it can
             // discard, keep the GPU from testing depth and stencil before that.
-            shadowVolumeProgram = program(kShadowVolumeVertex, kShadowVolumeFragment, {"aPos"});
+            std::string volumeVertex = kShadowVolumeVertex;
+#if defined(__ANDROID__)
+            if (!hasDepthClamp)
+                volumeVertex.insert(0, "#define CLAMP_DEPTH\n");
+#endif
+            shadowVolumeProgram = program(volumeVertex.c_str(), kShadowVolumeFragment, {"aPos"});
             if (shadowVolumeProgram)
                 shadowClipLocation = glGetUniformLocation(shadowVolumeProgram, "uClip");
 #endif
@@ -3377,7 +3386,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 
     void Renderer::render(uint32_t w, uint32_t h, bool timed)
     {
-#if defined(PS2X_NATIVE_GL_DESKTOP)
+#if defined(PS2X_NATIVE_GL_DESKTOP) || defined(__ANDROID__)
         waitForGpu();
 #endif
         if (!ensureTargets(w, h))
@@ -3810,7 +3819,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #if defined(__ANDROID__)
                     if (hasDepthClamp)
                         glEnable(kGlesDepthClamp);
-                    else
+                    else if (!stencilOnly) // that program clamps by itself
                         glUniform1i(shadowDepthLocation, GL_TRUE);
 #elif !defined(PS2X_NATIVE_VITA)
                     glEnable(GL_DEPTH_CLAMP); // the GS does not cut at the near plane
@@ -3819,7 +3828,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #if defined(__ANDROID__)
                     if (hasDepthClamp)
                         glDisable(kGlesDepthClamp);
-                    else
+                    else if (!stencilOnly)
                         glUniform1i(shadowDepthLocation, GL_FALSE);
 #elif !defined(PS2X_NATIVE_VITA)
                     glDisable(GL_DEPTH_CLAMP);
@@ -4953,7 +4962,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         {
             const uint64_t start = timed ? native_renderer::nowUs() : 0;
             const bool published = publishShared(w, h);
-#if defined(PS2X_NATIVE_GL_DESKTOP)
+#if defined(PS2X_NATIVE_GL_DESKTOP) || defined(__ANDROID__)
             if (published)
                 fenceFrame();
 #endif

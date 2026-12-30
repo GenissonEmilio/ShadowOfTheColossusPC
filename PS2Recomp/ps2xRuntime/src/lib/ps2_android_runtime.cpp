@@ -20,6 +20,7 @@
 #endif
 
 #include <EGL/egl.h>
+#include <EGL/eglext.h>
 #include <android/looper.h>
 #include <android/log.h>
 #include <jni.h>
@@ -456,7 +457,15 @@ namespace ps2x::android
             EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8,
             EGL_NONE};
         constexpr EGLint surfaceAttributes[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
-        constexpr EGLint contextAttributes[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+        // The window's short draws go ahead of the game's long ones, so a scene
+        // that fills the GPU does not hold back the pictures already finished.
+        // SOTC_GL_WORKER_PRIORITY=0 leaves both contexts equal.
+        const char *extensions = eglQueryString(workerDisplay, EGL_EXTENSIONS);
+        const char *priority = std::getenv("SOTC_GL_WORKER_PRIORITY");
+        const bool lowPriority = extensions && std::strstr(extensions, "EGL_IMG_context_priority") &&
+                                 (!priority || std::strcmp(priority, "0") != 0);
+        const EGLint contextAttributes[] = {EGL_CONTEXT_CLIENT_VERSION, 3,
+            lowPriority ? EGL_CONTEXT_PRIORITY_LEVEL_IMG : EGL_NONE, EGL_CONTEXT_PRIORITY_LOW_IMG, EGL_NONE};
         EGLConfig config = nullptr;
         EGLint count = 0;
         if (eglChooseConfig(workerDisplay, configAttributes, &config, 1, &count) && count > 0)
