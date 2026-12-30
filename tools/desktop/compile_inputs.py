@@ -69,6 +69,11 @@ TOOLCHAIN_OBJECT_COMPATIBILITY = {
     # Windows
     "aeb9986af9c19489fc27366723debd159327664eb14ca85c13070799953bdae8":
         "72fd4cb4169b3dd4a6038d017f7817d4687ef70741946f441aa94aa675e5184e",
+    # The v1.2.46 kit: Clang 23.1.8 repackaged (-1 to -2) and ten mingw-w64
+    # headers updated. A sample of 71 guest units compiled against both sets of
+    # headers gives the same objects, byte for byte.
+    "a87d5c1088bce1842a6573bef53fd48631cc19c35da2f42348bcb1c776069dee":
+        "72fd4cb4169b3dd4a6038d017f7817d4687ef70741946f441aa94aa675e5184e",
 }
 
 # The memory-card restore fix changes a host .cpp under the guest include
