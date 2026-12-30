@@ -1775,16 +1775,11 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             if (!mainProgram || !quadProgram)
                 return false;
 #if defined(PS2X_NATIVE_GL_DESKTOP)
-            const char *palPreview = std::getenv("SOTC_PAL_NATIVE_PREVIEW");
-            if (palPreview && (std::strcmp(palPreview, "play") == 0 || std::strcmp(palPreview, "present") == 0 ||
-                               std::strcmp(palPreview, "compare") == 0))
-            {
-                shadowVolumeProgram = program(kShadowVolumeVertex, kShadowVolumeFragment, {"aPos"});
-                if (shadowVolumeProgram)
-                    shadowClipLocation = glGetUniformLocation(shadowVolumeProgram, "uClip");
-                if (shadowClipLocation >= 0)
-                    std::fprintf(stderr, "[native:gl] PAL stencil shader active\n");
-            }
+            // The main program would shade every layer of the volumes and, as it can
+            // discard, keep the GPU from testing depth and stencil before that.
+            shadowVolumeProgram = program(kShadowVolumeVertex, kShadowVolumeFragment, {"aPos"});
+            if (shadowVolumeProgram)
+                shadowClipLocation = glGetUniformLocation(shadowVolumeProgram, "uClip");
 #endif
 #if defined(__ANDROID__)
             shadowDepthLocation = glGetUniformLocation(mainProgram, "uClampShadowDepth");
@@ -2378,6 +2373,40 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             return true;
         }
 
+#if defined(PS2X_NATIVE_GL_DESKTOP)
+        // Let the GPU hold one frame besides the one it draws. A scene it cannot
+        // keep up with would otherwise fill the driver's queue: the window always
+        // waits for the newest picture, so it would show one frame for each queue.
+        void waitForGpu()
+        {
+            static const bool enabled = [] {
+                const char *value = std::getenv("SOTC_GL_FRAME_QUEUE");
+                return !value || std::strcmp(value, "0") != 0;
+            }();
+            if (!enabled)
+                return;
+            GLsync &oldest = frameFences[frameFenceIndex];
+            if (oldest)
+            {
+                // Bounded, so a lost device cannot hang the worker here.
+                glClientWaitSync(oldest, GL_SYNC_FLUSH_COMMANDS_BIT, 500000000u);
+                glDeleteSync(std::exchange(oldest, nullptr));
+            }
+        }
+
+        void fenceFrame()
+        {
+            GLsync &newest = frameFences[frameFenceIndex];
+            if (newest)
+                glDeleteSync(newest);
+            newest = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+            frameFenceIndex = (frameFenceIndex + 1u) % frameFences.size();
+        }
+
+        std::array<GLsync, 2> frameFences{};
+        size_t frameFenceIndex = 0;
+#endif
+
         void captureSharedPixels()
         {
             // Called on the render worker with output.mutex held. This reads
@@ -2415,6 +2444,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 }
                 destroyTarget(slot.target);
             }
+            for (GLsync &fence : frameFences)
+                if (fence)
+                    glDeleteSync(std::exchange(fence, nullptr));
             // The context will be detached immediately after this.
             glFlush();
         }
@@ -3345,6 +3377,9 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 
     void Renderer::render(uint32_t w, uint32_t h, bool timed)
     {
+#if defined(PS2X_NATIVE_GL_DESKTOP)
+        waitForGpu();
+#endif
         if (!ensureTargets(w, h))
             return;
         uint32_t alphaSplitTriangles = 0, alphaRangeDraws = 0, alphaDepthDraws = 0, alphaCulledTriangles = 0;
@@ -4918,6 +4953,10 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
         {
             const uint64_t start = timed ? native_renderer::nowUs() : 0;
             const bool published = publishShared(w, h);
+#if defined(PS2X_NATIVE_GL_DESKTOP)
+            if (published)
+                fenceFrame();
+#endif
             if (timed)
             {
                 stats.presentUs += native_renderer::nowUs() - start;
