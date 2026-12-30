@@ -5431,6 +5431,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 slot->leased = true;
                 ready = std::exchange(slot->ready, nullptr);
                 revision = slot->revision;
+                m_presentationArrival = slot->publishedAt;
             }
 #if defined(__ANDROID__)
             const auto acquired = m_measureAndroidFrames ? native_renderer::nowUs() : 0u;
@@ -5465,6 +5466,8 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
                 return r->sharedLatest >= 0 && r->output.revision != revision;
             });
         }
+
+        uint64_t presentationArrival() override { return m_presentationArrival; }
 
         void releasePresentationFrame(uint32_t texture) override
         {
@@ -6104,6 +6107,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
 #else
         static constexpr bool m_measureAndroidFrames = false;
 #endif
+        uint64_t m_presentationArrival = 0; // only the window thread uses it
         static void waitForSignal(std::condition_variable &signal, std::unique_lock<std::mutex> &lock)
         {
 #if defined(PS2X_NATIVE_GL_SHARED)

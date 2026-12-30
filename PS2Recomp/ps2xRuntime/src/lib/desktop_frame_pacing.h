@@ -5,14 +5,19 @@
 
 namespace desktop_video
 {
-    constexpr int presentationLimit(int refreshRate, bool vsync, bool cap30, bool frameGeneration)
+    // Host loop turns a second. With frame generation (`factor` pictures for
+    // each real one, 1: off) there have to be enough for every picture, with
+    // some to spare: the game's clock and this one drift past each other.
+    constexpr int generationTurns(int factor) { return factor * 66; }
+
+    constexpr int presentationLimit(int refreshRate, bool vsync, bool cap30, int factor)
     {
         if (cap30)
             return 30;
         if (vsync)
             return refreshRate + std::max(5, refreshRate / 10);
-        if (frameGeneration)
-            return std::clamp(refreshRate, 60, 240);
+        if (factor > 1)
+            return std::max(std::clamp(refreshRate, 60, 240), generationTurns(factor));
         return 60;
     }
 
@@ -77,21 +82,87 @@ namespace desktop_video
         bool software_ = false;
     };
 
-    constexpr int softwareVsyncLimit(int refreshRate, bool cap30, bool frameGeneration)
+    constexpr int softwareVsyncLimit(int refreshRate, bool cap30, int factor)
     {
-        return cap30 ? 30 : std::clamp(refreshRate, 1, frameGeneration ? 240 : 60);
+        return cap30 ? 30 : std::clamp(refreshRate, 1, factor > 1 ? 240 : 60);
     }
 
-    // A midpoint needs a separate swap from the endpoint. Count observed host
-    // swaps so a 60 Hz source can interpolate on a 120 Hz display.
-    constexpr uint64_t midpointHold(uint64_t swaps, double period, bool consecutive)
+    // Which picture of a pair of real frames each swap shows. Between two real
+    // frames come factor - 1 generated ones, at equal steps; the pair ends with
+    // the newer real frame, which is never left out. When the display has
+    // fewer swaps than pictures (3x of 60 FPS at 144 Hz) every swap still gets
+    // a new one, evenly picked. Times are host microseconds.
+    class GeneratedPacing
     {
-        return consecutive && swaps >= 2 && period > 0.0 && period <= 0.080 ? swaps / 2 : 0;
-    }
+    public:
+        // A longer wait between two real frames is a stall, not motion.
+        static constexpr double kLongestPeriod = 100000.0;
+
+        constexpr void reset() { *this = {}; }
+
+        // The presenter took a new real frame that the game finished at
+        // `arrival`, `frames` after the last one taken: the ones skipped count
+        // for the game's rate, or a late presenter would take it for a slow
+        // game and go on being late. False: show it as it is, there is
+        // nothing to put before.
+        constexpr bool begin(double now, double arrival, uint64_t frames, int factor)
+        {
+            const double elapsed = arrival - arrival_;
+            const double interval = elapsed / static_cast<double>(std::max<uint64_t>(frames, 1u));
+            const bool known = arrival_ > 0.0 && elapsed > 0.0 && elapsed <= kLongestPeriod;
+            arrival_ = arrival;
+            shown_ = factor_ = 0;
+            if (!known)
+            {
+                period_ = 0.0;
+                return false;
+            }
+            period_ = period_ > 0.0 ? period_ + (interval - period_) / 8.0 : interval;
+            if (factor < 2)
+                return false;
+            factor_ = factor;
+            start_ = now;
+            late_ = frames > 1;
+            return true;
+        }
+
+        // The picture for this swap: n of `factor`, where `factor` is the real
+        // frame. `turn` is the time between two swaps.
+        constexpr int next(double now, double turn)
+        {
+            if (!busy())
+                return factor_;
+            // Swaps left before the game's next frame is expected.
+            const double left = (arrival_ + period_ - now) / turn;
+            // Never more than the display has for a frame: at 60 FPS on 60 Hz a
+            // generated one would push the next real one out. After one was
+            // left out, catch up first.
+            int most = static_cast<int>(period_ / turn + 0.75);
+            if (late_ && most < factor_)
+                most = 1;
+            const int swaps = std::max(1, std::min(most, static_cast<int>(left + 0.95)));
+            const int missing = factor_ - shown_;
+            if (missing > swaps)
+                shown_ = factor_ - ((swaps - 1) * missing + swaps / 2) / swaps;
+            else if (missing == swaps || shown_ == 0 || now + turn / 2.0 >= start_ + shown_ * period_ / factor_)
+                ++shown_;
+            return shown_;
+        }
+
+        constexpr bool busy() const { return shown_ < factor_; }
+        constexpr int factor() const { return factor_; }
+
+    private:
+        double arrival_ = 0.0, period_ = 0.0, start_ = 0.0;
+        int factor_ = 0, shown_ = 0;
+        bool late_ = false;
+    };
 
     constexpr bool presentationStalled(uint64_t durationUs) { return durationUs >= 100000u; }
 
-    void updatePresentation(bool vsync, bool cap30, bool frameGeneration, bool visible);
+    void updatePresentation(bool vsync, bool cap30, int factor, bool visible);
+    // The time one host loop turn takes at best, in microseconds.
+    double presentationTurnUs();
 
 #if defined(_WIN32) && !defined(__linux__)
     bool focusedOpenGlVsync();

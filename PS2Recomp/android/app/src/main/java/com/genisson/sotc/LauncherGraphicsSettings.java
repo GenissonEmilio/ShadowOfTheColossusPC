@@ -194,7 +194,10 @@ final class LauncherGraphicsSettings {
         optionToggle(R.string.game_vsync, VSYNC);
         optionToggle(R.string.game_cap30, CAP_30);
         optionToggle(R.string.game_fsr, UPSCALE_FSR);
-        optionToggle(R.string.game_frame_generation, FRAME_GENERATION);
+        withDefault(R.string.game_frame_generation, strings(R.array.game_frame_generation_levels), () -> {
+            float value = requested[FRAME_GENERATION.ordinal()];
+            return Float.isFinite(value) ? 1 + GameOptions.generationLevel(value) : 0;
+        }, index -> store(FRAME_GENERATION, index == 0 ? Float.NaN : GameOptions.generationValue(index - 1)));
         note(R.string.game_frame_generation_help, false);
         // The game shows the counter until it is turned off, so there is no separate default to offer.
         choice(R.string.game_show_fps, new String[] {text(R.string.launcher_graphics_off), text(R.string.launcher_graphics_on)},

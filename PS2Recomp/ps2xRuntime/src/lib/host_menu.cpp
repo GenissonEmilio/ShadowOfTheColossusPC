@@ -1,6 +1,7 @@
 #include "runtime/host_menu.h"
 #include "host_gamepad.h"
 #include "host_status.h"
+#include "native/native_backend.h"
 #include "host_ui.h"
 #include "runtime/desktop_input.h"
 #include "runtime/desktop_video.h"
@@ -57,6 +58,9 @@ namespace
     Vector2 g_pointer{-1.0f, -1.0f};
     enum FpsPosition { kFpsTopLeft, kFpsTopRight, kFpsBottomLeft, kFpsBottomCentre, kFpsBottomRight, kFpsPositionCount };
     int g_fpsPosition = kFpsTopLeft;
+#ifdef PS2X_DESKTOP_VIDEO
+    std::atomic<int> g_generationFactor{2}; // while Settings::frameGeneration is on
+#endif
 
     // What the last draw put on screen, for the mouse.
     struct RowRect
@@ -187,9 +191,12 @@ namespace
             {"VSync", "Sincronização vertical"},
             {"Upscaling (FSR)", "Upscaling (FSR)"},
             {"Frame generation", "Geração de quadros"},
-            {"The native renderer adds an interpolated frame when the display has room. The game keeps its base frame rate.",
-             "O renderizador nativo gera um quadro intermediário quando há tempo para exibi-lo. O jogo mantém a taxa de quadros base."},
+            {"Disabled", "Desabilitado"},
+            {"Multiplies the frames shown: with 2x, 60 FPS become 120 and 50 become 100. With VSync the total stops at the monitor's refresh rate. Adds some input delay.",
+             "Multiplica os quadros exibidos: em 2x, 60 FPS viram 120 e 50 viram 100. Com a sincronização vertical, o total vai até a taxa do monitor. Aumenta um pouco o atraso dos comandos."},
             {"Requires native renderer", "Requer renderizador nativo"},
+            {"Not available with Vulkan yet. With this on, the next start of the game uses OpenGL.",
+             "Ainda não funciona com Vulkan. Com esta opção ligada, o jogo usa OpenGL na próxima vez que abrir."},
             {"Change the PAL renderer in the launcher", "Altere o renderizador PAL no launcher"},
             {"Shows game frames and the video frame rate, including any generated frames.",
              "Mostra a taxa de quadros do jogo e a taxa de vídeo, incluindo quadros gerados."},
@@ -305,7 +312,7 @@ namespace
          "Uses AMD FSR 1 to upscale the game picture when it is smaller than the display area. "
          "Lower the resolution in Graphics quality to reduce rendering load. Sharp mode uses whole-pixel scaling."},
         {kFrameGeneration, "Frame generation",
-         "The native renderer adds an interpolated frame when the display has room. The game keeps its base frame rate."},
+         "Multiplies the frames shown: with 2x, 60 FPS become 120 and 50 become 100. With VSync the total stops at the monitor's refresh rate. Adds some input delay."},
         {kMultiplayer, "Multiplayer",
          "The LAN session. Host or join from Multiplayer in the game's title menu; confirm twice here to leave."},
         {kCampaignLanguage, "Game language", "The change applies the next time you start the game."},
@@ -579,6 +586,10 @@ namespace
             if (row.id == kScreen && !g_widescreenAvailable.load(std::memory_order_relaxed))
                 return T("Choose 4:3, stretch, or whole-pixel scaling. Adaptive widescreen is unavailable in this game.");
 #endif
+#if defined(PS2X_DESKTOP_VIDEO) && !defined(__ANDROID__)
+            if (row.id == kFrameGeneration && native_renderer::detail::vulkanActive())
+                return T("Not available with Vulkan yet. With this on, the next start of the game uses OpenGL.");
+#endif
             return T(itemOf(row.id).help);
         }
         const auto &item = native_renderer::tuningItems()[row.id];
@@ -617,7 +628,6 @@ namespace
         case kVSync:
         case kFullscreen:
         case kUpscaleFsr:
-        case kFrameGeneration:
 #endif
             return Control::Switch;
         case kVolume: return Control::Slider;
@@ -714,7 +724,11 @@ namespace
         case kVSync: return T(g_settings.vsync ? "On" : "Off");
         case kFullscreen: return T(g_settings.fullscreen ? "On" : "Off");
         case kUpscaleFsr: return T(g_settings.upscaleFsr ? "On" : "Off");
-        case kFrameGeneration: return T(g_settings.frameGeneration ? "On" : "Off");
+        case kFrameGeneration:
+        {
+            const int factor = frameGenerationFactor();
+            return factor > 1 ? std::to_string(factor) + "x" : T("Disabled");
+        }
         case kWindowResolution:
         {
             const int resolution = g_settings.windowResolution.load();
@@ -780,7 +794,7 @@ namespace
 #ifdef PS2X_DESKTOP_VIDEO
         std::fprintf(f, "vsync=%d\nwindow_resolution=%d\nupscale_fsr=%d\n", g_settings.vsync ? 1 : 0,
                      g_settings.windowResolution.load(), g_settings.upscaleFsr ? 1 : 0);
-        std::fprintf(f, "frame_generation=%d\n", g_settings.frameGeneration ? 1 : 0);
+        std::fprintf(f, "frame_generation=%d\n", g_settings.frameGeneration ? frameGenerationFactor() : 0);
         std::fprintf(f, "campaign_language=%d\n", g_campaignPreference);
 #endif
         const native_renderer::Tuning &t = native_renderer::tuning();
@@ -827,7 +841,11 @@ namespace
         case kUpscaleFsr: g_settings.upscaleFsr = !g_settings.upscaleFsr; break;
         case kFrameGeneration:
             if (!native_renderer::shown()) return;
-            g_settings.frameGeneration = !g_settings.frameGeneration;
+        {
+            // Off, 2x, 3x, 4x
+            const int place = (frameGenerationFactor() - 1 + kMostGeneration + dir) % kMostGeneration;
+            setFrameGeneration(place ? place + 1 : 0);
+        }
             break;
 #endif
         case kScreen:
@@ -1397,6 +1415,15 @@ namespace
 }
 
 Settings &settings() { return g_settings; }
+#ifdef PS2X_DESKTOP_VIDEO
+int frameGenerationFactor() { return g_settings.frameGeneration ? g_generationFactor.load(std::memory_order_relaxed) : 1; }
+void setFrameGeneration(int value)
+{
+    if (value > 0)
+        g_generationFactor = std::clamp(value, 2, kMostGeneration);
+    g_settings.frameGeneration = value > 0;
+}
+#endif
 void saveSettings() { save(); }
 
 #ifdef PS2X_DESKTOP_VIDEO
@@ -1436,7 +1463,7 @@ void load()
         else if (!std::strcmp(key, "window_resolution"))
             g_settings.windowResolution = std::clamp(value, 0, desktop_video::kWindowResolutionCount - 1);
         else if (!std::strcmp(key, "upscale_fsr")) g_settings.upscaleFsr = value != 0;
-        else if (!std::strcmp(key, "frame_generation")) g_settings.frameGeneration = value != 0;
+        else if (!std::strcmp(key, "frame_generation")) setFrameGeneration(value);
         else if (!std::strcmp(key, "campaign_language")) g_campaignPreference = std::clamp(value, 0, CampaignPreferenceCount - 1);
 #endif
         else if (!std::strcmp(key, "volume")) g_settings.volume = std::clamp(value, 0, 10);

@@ -1531,6 +1531,22 @@ namespace native_renderer
         return ready ? ready->readPresentationFrame(frame, rgba, revision, waitForFreshFrame) : FrameRead::Missing;
     }
 
+    bool detail::vulkanActive()
+    {
+#if defined(PS2X_HAVE_VULKAN)
+        return g_vulkanActive.load(std::memory_order_relaxed);
+#else
+        return false;
+#endif
+    }
+
+    uint64_t detail::presentationArrival()
+    {
+        const std::shared_lock lock(g_presentationLifetime);
+        const auto ready = g_publishedBackend.load(std::memory_order_acquire);
+        return ready ? ready->presentationArrival() : 0u;
+    }
+
     void releasePresentationFrame(uint32_t texture)
     {
         if (!texture)

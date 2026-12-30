@@ -296,9 +296,12 @@ upscales the image from the internal resolution to the display area.
 **F1 → Display and sound → VSync** synchronizes frame presentation with the monitor to reduce
 tearing. VSync is enabled by default and can be changed during play.
 
-Enable **F1 → Display and sound → Frame generation** to interpolate between consecutive
-game frames when the display has time to show both. The game simulation keeps
-its original rate. Frame generation is off by default and adds presentation latency.
+**F1 → Display and sound → Frame generation** (**Disabled**, **2x**, **3x** or **4x**)
+multiplies the frames shown by adding generated ones between those the game
+draws: with 2x, 60 FPS become 120 and 50 become 100. With VSync the total stops
+at the monitor's refresh rate, so a 60 Hz monitor has no room for more than 60.
+The game simulation keeps its original rate; with **Limit to 30 FPS** on, 2x
+shows 30 + 30. Frame generation is disabled by default and adds input delay.
 
 **Import shader…** copies a **GLSL 330** post-processing fragment shader (`.frag`,
 `.fs`, or `.glsl`) and compiles it with your graphics driver. The launcher keeps

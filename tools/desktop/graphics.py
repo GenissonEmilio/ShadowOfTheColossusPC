@@ -37,9 +37,11 @@ DESKTOP_PRESETS = {
     "6": (2.5, 0, 5, 1, 1, 1),
     "7": (4, 0, 6, 2, 2, 1),
 }
+# Frames shown for each one the game draws. Up to v1.2.45, 1 meant 2x.
+FRAME_GENERATION = {0: "Desabilitado", 2: "2×", 3: "3×", 4: "4×"}
 GAME_SETTINGS = {
     "vsync": (1, 0, 1), "exact_alpha": (1, 0, 1),
-    "frame_generation": (0, 0, 1), "cap30": (0, 0, 1), "volume": (10, 0, 10),
+    "frame_generation": (0, 0, 4), "cap30": (0, 0, 1), "volume": (10, 0, 10),
     "render_scale": (1, 0.5, 8), "msaa": (0, 0, 3), "texture_filter": (2, 0, 6),
     "model_detail": (0, 0, 2), "water_detail": (0, 0, 2), "fxaa": (0, 0, 1),
     "bloom": (1, 0, 1), "bloom_strength": (1, 0, 2), "bloom_rounds": (1, 1, 6),
@@ -174,6 +176,8 @@ class Graphics:
                 result[key] = max(lower, min(upper, value))
             else:
                 result[key] = quality_defaults.get(key, default)
+        generation = round(result["frame_generation"])
+        result["frame_generation"] = 2 if generation == 1 else generation
         return result
 
     def save_game_setting(self, key, value):

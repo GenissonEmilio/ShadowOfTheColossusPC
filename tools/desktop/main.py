@@ -26,7 +26,7 @@ import subprocess
 import threading
 
 from model import Library, SAVE_STATES_AVAILABLE, VERSION, assets_directory, atomic_json, data_directory, program_directory
-from graphics import (GAME_SETTINGS, GRAPHICS_PROFILES, LEGACY_PROFILES, MENU_LANGUAGES, VULKAN_FALLBACK,
+from graphics import (FRAME_GENERATION, GAME_SETTINGS, GRAPHICS_PROFILES, LEGACY_PROFILES, MENU_LANGUAGES, VULKAN_FALLBACK,
                       WINDOW_RESOLUTIONS, GameGraphics, Graphics)
 from gamepad import Gamepad
 from language import (DEFAULT_STICK_DEADZONE, GRAPHICS_APIS, LANGUAGES, MAX_STICK_DEADZONE,
@@ -1272,9 +1272,10 @@ class Launcher:
         self.show_fps.connect("toggled", self.save_fps)
         panel.pack_start(self.show_fps, False, False, 0)
         for key, title in (("vsync", "Sincronização vertical (VSync)"),
-                           ("cap30", "Limitar a 30 fps"),
-                           ("frame_generation", "Geração de quadros (2×)")):
+                           ("cap30", "Limitar a 30 fps")):
             panel.pack_start(self.game_option(key, title), False, False, 0)
+        panel.pack_start(self.game_option("frame_generation", "Geração de quadros", choices=FRAME_GENERATION),
+                         False, False, 0)
         panel.pack_start(label(tr("Perfil gráfico"), "muted"), False, False, 0)
         self.quality_profile = style(Gtk.ComboBoxText(), "graphics-select")
         for profile_id, name in GRAPHICS_PROFILES + LEGACY_PROFILES:
@@ -1329,9 +1330,11 @@ class Launcher:
             row.pack_start(label(title, "muted"), False, False, 0)
             if choices is not None:
                 widget = style(Gtk.ComboBoxText(), "graphics-select")
-                for choice in choices:
-                    widget.append_text(tr(choice))
-                widget.connect("changed", lambda control: self.save_game_option(key, control.get_active()))
+                if not isinstance(choices, dict):
+                    choices = dict(enumerate(choices))
+                for value, choice in choices.items():
+                    widget.append(str(value), tr(choice))
+                widget.connect("changed", lambda control: self.save_game_option(key, int(control.get_active_id())))
             else:
                 _, lower, upper = GAME_SETTINGS[key]
                 widget = Gtk.SpinButton.new_with_range(lower, upper, step)
@@ -1376,6 +1379,8 @@ class Launcher:
         widget = self.game_option_widgets[key]
         if isinstance(widget, Gtk.SpinButton):
             widget.set_value(value)
+        elif isinstance(widget, Gtk.ComboBoxText):
+            widget.set_active_id(str(int(value)))
         else:
             widget.set_active(int(value))
 

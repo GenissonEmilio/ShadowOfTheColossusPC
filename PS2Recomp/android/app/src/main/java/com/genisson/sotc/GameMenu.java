@@ -314,8 +314,15 @@ final class GameMenu {
             int capabilities = options.capabilities();
             optionalToggle(R.string.game_vsync, values, VSYNC, capabilities);
             optionalToggle(R.string.game_fsr, values, UPSCALE_FSR, capabilities);
-            optionalToggle(R.string.game_frame_generation, values, FRAME_GENERATION, capabilities);
-            if (options.available(FRAME_GENERATION, capabilities)) note(R.string.game_frame_generation_help);
+            if (options.available(FRAME_GENERATION, capabilities)) {
+                String[] levels = strings(R.array.game_frame_generation_levels);
+                choice(R.string.game_frame_generation, levels,
+                        GameOptions.generationLevel(values[FRAME_GENERATION.ordinal()]), levels.length,
+                        level -> options.set(FRAME_GENERATION, GameOptions.generationValue(level)));
+                note(R.string.game_frame_generation_help);
+            } else {
+                optionalToggle(R.string.game_frame_generation, values, FRAME_GENERATION, capabilities);
+            }
             optionToggle(R.string.game_cap30, values, CAP_30);
             optionToggle(R.string.game_show_fps, values, SHOW_FPS);
             if (activity.canMoveFps()) {

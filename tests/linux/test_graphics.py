@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 import zlib
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"tools/desktop"))
-from graphics import Graphics
+from graphics import FRAME_GENERATION, Graphics
 from gpu import amd_environment, amd_is_integrated, nvidia_environment, prefer_discrete_gpu, prefer_windows_gpu, switcheroo_environment
 from model import BOOT, PAL_BOOT, PREFERENCES, Library, atomic_json
 from texture_mods import TextureMods
@@ -116,7 +116,10 @@ class GraphicsTests(unittest.TestCase):
         current = self.graphics.game_settings()
         self.assertEqual((current["cap30"], current["volume"], current["fog_amount"], current["vsync"]),
                          (1, 3, 0.65, 1))
-        self.graphics.save_game_setting("frame_generation", 1)
+        for saved, shown in ((0, 0), (1, 2), (2, 2), (3, 3), (4, 4)):  # 1: 2x up to v1.2.45
+            self.graphics.save_game_setting("frame_generation", saved)
+            self.assertEqual(self.graphics.game_settings()["frame_generation"], shown)
+            self.assertIn(shown, FRAME_GENERATION)
         self.assertEqual(self.graphics.settings()["dbg_frame_log"], "1")
         before = self.graphics.config.read_bytes()
         with self.assertRaises(ValueError):

@@ -9,6 +9,7 @@
 #include "android_state_archive.h"
 #include "runtime/desktop_video.h"
 #include "runtime/host_menu.h"
+#include "host_status.h"
 #include "runtime/native_renderer.h"
 #include "runtime/native_tuning.h"
 #include "runtime/state_manager.h"
@@ -134,7 +135,7 @@ namespace
         if (has(Volume)) settings.volume = optionIndex(values[Volume], 10);
         if (has(ScreenMode)) settings.screenMode = optionIndex(values[ScreenMode], hostmenu::kScreenInteger);
 #ifdef PS2X_DESKTOP_VIDEO
-        if (has(FrameGeneration)) settings.frameGeneration = values[FrameGeneration] >= 0.5f;
+        if (has(FrameGeneration)) hostmenu::setFrameGeneration(optionIndex(values[FrameGeneration], hostmenu::kMostGeneration));
         if (has(Vsync)) settings.vsync = values[Vsync] >= 0.5f;
         if (has(UpscaleFsr)) settings.upscaleFsr = values[UpscaleFsr] >= 0.5f;
 #endif
@@ -155,7 +156,7 @@ namespace
         values[Volume] = static_cast<float>(settings.volume.load());
         values[ScreenMode] = static_cast<float>(std::min(settings.screenMode.load(), static_cast<int>(hostmenu::kScreenInteger)));
 #ifdef PS2X_DESKTOP_VIDEO
-        values[FrameGeneration] = settings.frameGeneration.load() ? 1.0f : 0.0f;
+        values[FrameGeneration] = settings.frameGeneration.load() ? static_cast<float>(hostmenu::frameGenerationFactor()) : 0.0f;
         values[Vsync] = settings.vsync.load() ? 1.0f : 0.0f;
         values[UpscaleFsr] = settings.upscaleFsr.load() ? 1.0f : 0.0f;
 #endif

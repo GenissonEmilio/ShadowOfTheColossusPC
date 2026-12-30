@@ -10,6 +10,7 @@
 #include "ps2_runtime_macros.h"
 #include "game_overrides.h"
 #include "runtime/ee_scheduler.h"
+#include "runtime/host_menu.h"
 #include "runtime/native_tuning.h"
 #include "runtime/save_state_archive.h"
 #include "ps2x/iop/iop_subsystem.h"
@@ -509,7 +510,8 @@ namespace
     // SOTC_FRAME_INTERVAL=<n>: release a frame only n VBlanks after the
     // previous one at the earliest (2 = steady 30 fps). On Android the "Cap
     // at 30 fps" option does the same: it only held the picture, while the
-    // phone went on computing and drawing the frames in between.
+    // phone went on computing and drawing the frames in between. On the PC it
+    // does so with frame generation, whose pictures come on top of the 30.
     constexpr uint32_t kGpReleaseFrame = 0x001C8078u;
     constexpr uint32_t kFrameQueue = 0x0026D9A8u;
     PS2Runtime::RecompiledFunction g_gpReleaseFrame = nullptr;
@@ -521,7 +523,8 @@ namespace
 #if defined(__ANDROID__)
         const uint64_t interval = fixed ? fixedInterval : native_renderer::tuning().frameCap30 ? 2u : 0u;
 #else
-        const uint64_t interval = fixedInterval;
+        const uint64_t interval = fixed ? fixedInterval :
+            native_renderer::tuning().frameCap30 && hostmenu::settings().frameGeneration ? 2u : 0u;
 #endif
         const uint64_t tick = runtime->eeScheduler().currentVSyncTick();
         // The count goes back when a state is loaded.
@@ -900,12 +903,8 @@ namespace
             g_sg2RemoteTick = runtime.lookupFunction(0x001D21E8u);
             runtime.registerFunction(0x001D21E8u, sg2RemoteTickHook);
         }
-#if defined(__ANDROID__)
-        constexpr bool pacedFrames = true;
-#else
-        const bool pacedFrames = std::getenv("SOTC_FRAME_INTERVAL") != nullptr;
-#endif
-        if (pacedFrames && runtime.hasFunction(kGpReleaseFrame))
+        // Always: the options that hold the game to 30 can change during play.
+        if (runtime.hasFunction(kGpReleaseFrame))
         {
             g_gpReleaseFrame = runtime.lookupFunction(kGpReleaseFrame);
             runtime.registerFunction(kGpReleaseFrame, gpReleaseFrameHook);
