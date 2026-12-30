@@ -171,6 +171,7 @@ def refresh_runtime(root, build, prefix):
         raise ValueError("Runtime refresh requires the prior raylib and its private headers")
     source_root = compiler / "source"
     for relative in (*RUNTIME_REFRESH, "PS2Recomp/ps2xRuntime/src/lib/desktop_frame_pacing.h",
+                     "game/overrides/sotc_shadow_volume.h",
                      "tools/windows/package.py", "tools/desktop/release/select_compiler.py"):
         copy(ROOT / relative, source_root / relative)
 

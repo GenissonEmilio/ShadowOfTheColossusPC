@@ -21,6 +21,7 @@
 // from the lights in the instance's own packet.
 // Not yet: the second texture and mip levels.
 
+#include "sotc_shadow_volume.h"
 #include "sotc_button_prompts.h"
 #include "sotc_texture_mods.h"
 #include "ps2_runtime.h"
@@ -4198,9 +4199,11 @@ namespace sotc_native
         struct Edge
         {
             float at[4];
+            uint32_t point;
             bool behind;
         };
         static std::vector<Edge> edges;
+        static sotc::ShadowWalls walls;
         size_t stripVertices = 0, triangles = 0;
         for (const Strip &strip : strips)
             if (strip.size() > 2u)
@@ -4219,6 +4222,13 @@ namespace sotc_native
             return; // no room: this frame goes without it
         }
         uint32_t written = 0, indexCount = 0;
+        const auto put = [&](uint32_t p, uint32_t q, uint32_t r)
+        {
+            indices[indexCount++] = p;
+            indices[indexCount++] = q;
+            indices[indexCount++] = r;
+        };
+        walls.begin(stripVertices, triangles);
         for (const Strip &strip : strips)
         {
             if (strip.size() < 3u)
@@ -4230,6 +4240,7 @@ namespace sotc_native
             {
                 Edge &e = edges[i];
                 _mm_storeu_ps(e.at, toCamera(strip[i]));
+                e.point = walls.point(e.at, base + written);
                 float ends[2][3]; // near, far
                 for (int r = 0; r < 3; ++r)
                 {
@@ -4265,25 +4276,25 @@ namespace sotc_native
                 if (facing == 0.0f || edges[i - 2u].behind || edges[i - 1u].behind || edges[i].behind)
                     continue; // degenerate (strip joins), edge-on or behind
                 uint32_t near[3] = {first + (i - 2u) * 2u, first + (i - 1u) * 2u, first + i * 2u};
-                if (facing > 0.0f)
-                    std::swap(near[1], near[2]); // the near face looks away from the extrusion
-                const auto put = [&](uint32_t p, uint32_t q, uint32_t r)
+                uint32_t points[3] = {edges[i - 2u].point, edges[i - 1u].point, edges[i].point};
+                if (facing > 0.0f) // the near face looks away from the extrusion
                 {
-                    indices[indexCount++] = p;
-                    indices[indexCount++] = q;
-                    indices[indexCount++] = r;
-                };
-                // Closed prism, faces outwards: near, far (its vertex + 1) reversed, sides.
+                    std::swap(near[1], near[2]);
+                    std::swap(points[1], points[2]);
+                }
+                // Closed prism, faces outwards: near, far (its vertex + 1) reversed,
+                // and the sides its neighbours do not cancel, below.
                 put(near[0], near[1], near[2]);
                 put(near[0] + 1u, near[2] + 1u, near[1] + 1u);
                 for (int k = 0; k < 3; ++k)
-                {
-                    const uint32_t l = near[(k + 1) % 3];
-                    put(near[k], near[k] + 1u, l + 1u);
-                    put(near[k], l + 1u, l);
-                }
+                    walls.add(points[k], points[(k + 1) % 3]);
             }
         }
+        walls.emit([&](uint32_t from, uint32_t to)
+        {
+            put(from, from + 1u, to + 1u);
+            put(from, to + 1u, to);
+        });
         if (!indexCount)
         {
             native_renderer::cancelFrameMesh();

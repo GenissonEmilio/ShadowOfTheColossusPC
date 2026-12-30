@@ -44,7 +44,7 @@ RUNTIME_SOURCES = SOURCES | {RENDERER_HEADER, STATE_HEADER} | {"PS2Recomp/ps2xRu
 )}
 IOP_SOURCES = {"PS2Recomp/ps2xIOP/src/native/" + name for name in ("sound_mixer.cpp", "sound_mixer.h")}
 BASE_SOURCES = {"game/overrides/" + name for name in (
-    "sotc_native.cpp", "sotc_widescreen.cpp", "sotc_texture_mods.h", "sotc_texture_dds.h", "sotc_texture_bc7.h",
+    "sotc_native.cpp", "sotc_shadow_volume.h", "sotc_widescreen.cpp", "sotc_texture_mods.h", "sotc_texture_dds.h", "sotc_texture_bc7.h",
 )} | {RENDERER_HEADER, "PS2Recomp/ps2xRuntime/src/lib/native/native_backend.h"}
 INPUT_SOURCES = {"tools/linux/controller_profile.h", "tools/linux/input_tool.cpp"}
 HOST_SOURCES = RUNTIME_SOURCES | IOP_SOURCES | BASE_SOURCES | INPUT_SOURCES
@@ -55,6 +55,7 @@ SUPPORT = {"tools/desktop/compile_inputs.py", "tools/desktop/release/runtime_ref
            "tools/linux/test_renderer_states.sh",
            "tools/linux/stage_source.py", "tools/linux/test_mpeg_cd_drain.sh",
            "tools/linux/test_campaign_graphics.sh", "tools/linux/test_skinned_multipass.sh",
+           "tools/linux/test_shadow_volume.sh", "tests/native/shadow_volume.cpp",
            "tests/native/mpeg_cd_drain.cpp", "tests/native/campaign_graphics.cpp",
            "tests/native/skinned_multipass.cpp", "PS2Recomp/ps2xIOP/tests/native_sound_mixer_tests.cpp"}
 # The desktop archives also carry the corresponding source for the Android app.
