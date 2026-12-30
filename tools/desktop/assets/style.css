@@ -146,7 +146,7 @@ button:focus, combobox:focus button, treeview:focus, entry:focus, spinbutton:foc
     background-image: none;
     background-color: #1b1f1a;
 }
-.launcher-root:drop(active) .play-bar, .drop-zone:drop(active), .drop-target .play-bar { border-color: #e2c184; background-color: #2b2a1f; }
+.shell:drop(active) .play-bar { border-color: #e2c184; background-image: none; background-color: #2b2a1f; }
 .fact { color: #aeae9c; }
 .fact-value { font-size: 15px; color: #f1eada; }
 .home-details { padding: 22px 46px 20px; }
@@ -210,7 +210,7 @@ scrollbar slider:hover { background-color: #6b7363; }
 }
 .lead { font-size: 16px; color: #d9d3c0; }
 .eyebrow { color: #e2c184; margin-top: 14px; }
-.key { background: #232822; border: 1px solid #3a4137; border-radius: 6px; padding: 7px 12px; }
+.key { color: #f1eada; background: #232822; border: 1px solid #3a4137; border-radius: 6px; padding: 7px 12px; }
 
 .views { border-bottom: 1px solid #252a24; }
 .view {
@@ -330,7 +330,20 @@ checkbutton label { margin-left: 6px; }
 .notice { color: #d9d3c0; background-color: #1a1e1a; border: 1px solid #333a30; border-radius: 8px; padding: 15px; }
 
 /* Dialogs */
-dialog, .controller-dialog { background-color: #1a1e1a; color: #f1eada; }
+dialog, .controller-dialog, messagedialog { background-color: #1a1e1a; color: #f1eada; }
+dialog .dialog-action-area button, messagedialog .dialog-action-area button {
+    background: #232822;
+    color: #f1eada;
+    border: 1px solid #3a4137;
+    border-radius: 6px;
+    box-shadow: none;
+    text-shadow: none;
+    padding: 7px 16px;
+    min-height: 24px;
+    margin: 8px 6px 8px 0;
+}
+dialog .dialog-action-area button:hover, messagedialog .dialog-action-area button:hover { background: #2d332b; border-color: #59604f; }
+textview, textview text { background-color: #161a16; color: #e4dfcf; font-size: 14px; }
 tooltip, tooltip.background { background-color: #232822; color: #f1eada; border: 1px solid #3a4137; border-radius: 5px; }
 .input-editor { background: #141917; color: #f0efe5; }
 .input-editor .input-mapping-group {

@@ -490,6 +490,30 @@ class PortableUpdateTests(unittest.TestCase):
         self.check_profile()
 
 
+class HighlightTests(unittest.TestCase):
+    NOTES = """## Português
+
+- **FPS mais estável:** menos quedas no `segundo` colosso (PR #211). Medido no PC.
+- **Câmera:** veja o [guia](https://example.com/guia)
+- Um item sem título.
+- **Terceiro:** texto.
+
+## English
+
+- **Steadier FPS:** fewer drops.
+"""
+
+    def test_titled_items_in_the_launcher_language(self):
+        self.assertEqual(updates.release_highlights(self.NOTES, "pt", 2), [
+            ("FPS mais estável", "Menos quedas no segundo colosso."), ("Câmera", "Veja o guia")])
+        for name in ("en", "es", "ja"):
+            self.assertEqual(updates.release_highlights(self.NOTES, name), [("Steadier FPS", "Fewer drops.")])
+
+    def test_notes_without_titled_items(self):
+        for notes in ("", "Plain text", "## Português\n- Ajustes."):
+            self.assertEqual(updates.release_highlights(notes, "pt"), [])
+
+
 class PreferencesTests(unittest.TestCase):
     def test_launcher_presentation_and_sound_preferences(self):
         with tempfile.TemporaryDirectory() as directory:

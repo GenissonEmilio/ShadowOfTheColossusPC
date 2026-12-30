@@ -120,6 +120,8 @@ class Launcher:
         provider = Gtk.CssProvider(); provider.load_from_path(str(assets_directory() / "style.css"))
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         settings = Gtk.Settings.get_default()
+        # The style builds on the dark theme inside GTK, not on the one of the system.
+        settings.set_property("gtk-theme-name", "Adwaita")
         settings.set_property("gtk-application-prefer-dark-theme", True)
         self.window = Gtk.Window(title="Shadow of the Colossus PC")
         self.window.set_wmclass("shadow-of-the-colossus-pc", "ShadowOfTheColossusPC")
@@ -146,7 +148,7 @@ class Launcher:
         self.fullscreen_bar = box(Gtk.Orientation.HORIZONTAL, classes=("launcher-header",))
         self.fullscreen_bar.set_no_show_all(True)
         root.pack_start(self.fullscreen_bar, False, False, 0)
-        self.shell = Gtk.EventBox()
+        self.shell = style(Gtk.EventBox(), "shell")
         self.shell.add(root)
         self.window.add(self.shell)
 
@@ -505,7 +507,7 @@ class Launcher:
         options = box(spacing=6, margin=16)
         buttons = []
         for index, row in enumerate(model):
-            button = style(Gtk.Button(label=row[combo.get_entry_text_column()]), "secondary")
+            button = style(Gtk.Button(label=row[max(0, combo.get_entry_text_column())]), "secondary")
             if index == combo.get_active():
                 button.get_style_context().add_class("active")
             button.connect("clicked", lambda _, response=index: dialog.response(response))
@@ -869,9 +871,8 @@ class Launcher:
         self.disc_icon.set_visible(first)
         self.play_button.set_visible(not first)
         self.graphics_button.set_visible(not first)
-        for name in ("first-run", "drop-zone"):
-            context = self.home_bar.get_style_context()
-            (context.add_class if first else context.remove_class)(name)
+        context = self.home_bar.get_style_context()
+        (context.add_class if first else context.remove_class)("first-run")
         if running:
             caption, icon = tr("Em jogo…"), "gamepad"
         elif working:
@@ -1008,6 +1009,8 @@ class Launcher:
         self.controller_detection = label("", "status", wrap=True)
         page.pack_start(self.controller_detection, False, False, 0)
         self.controller_status = label("", "muted", wrap=True)
+        self.controller_status.set_no_show_all(True)
+        self.controller_status.connect("notify::label", lambda status, _: status.set_visible(bool(status.get_text())))
         page.pack_start(self.controller_status, False, False, 0)
         self.stick_deadzone_panel = box(spacing=8, classes=("panel",))
         self.stick_deadzone_panel.pack_start(label(tr("Zona morta dos analógicos"), "panel-title"), False, False, 0)
