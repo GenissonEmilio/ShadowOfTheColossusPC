@@ -34,6 +34,7 @@ WINDOWS_RUNTIME_SOURCES = {
     "PS2Recomp/ps2xRuntime/src/lib/ps2_runtime.cpp",
     "PS2Recomp/ps2xRuntime/src/lib/native/native_renderer_gl.cpp",
     "game/overrides/sotc_native.cpp",
+    "game/overrides/sotc_shadow_volume.h",
 }
 
 
