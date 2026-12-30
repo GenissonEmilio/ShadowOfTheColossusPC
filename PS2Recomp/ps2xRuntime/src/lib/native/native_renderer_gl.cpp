@@ -2373,7 +2373,7 @@ float4 main(float4 vUV : TEXCOORD0, uniform sampler2D uSrc, uniform sampler2D uS
             return true;
         }
 
-#if defined(PS2X_NATIVE_GL_DESKTOP)
+#if defined(PS2X_NATIVE_GL_DESKTOP) || defined(__ANDROID__)
         // Let the GPU hold one frame besides the one it draws. A scene it cannot
         // keep up with would otherwise fill the driver's queue: the window always
         // waits for the newest picture, so it would show one frame for each queue.
