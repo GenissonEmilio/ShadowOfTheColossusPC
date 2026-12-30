@@ -40,3 +40,10 @@ The PNGs in `menu/` are transparent cutouts of the five illustrations supplied
 by the project maintainer for Settings, About, Achievements, Check now and Exit.
 The built-in imagegen edit isolated each stone emblem and its cyan details
 from the wall. The launcher scales the cutouts to 32 pixels.
+
+## Launcher icons
+
+The PNGs in `icons/` are white 96 pixel renders of [Lucide](https://lucide.dev)
+icons, with a 1.75 stroke. `play.png` is an original triangle. The launcher uses
+their alpha as a mask and paints them with the text colour of the widget.
+See `icons/LICENSE`.

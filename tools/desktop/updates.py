@@ -207,6 +207,26 @@ def fetch_release_notes(update):
     return body.strip() if isinstance(body, str) else ""
 
 
+def installed_release(version):
+    """Identify the running version for its release notes and page."""
+    return Update(version, "", "", f"https://github.com/{REPOSITORY}/releases/download/v{version}/", 0, "")
+
+
+def release_highlights(notes, language, limit=3):
+    """Read the titled items of a release, in Portuguese or else in English."""
+    sections = re.split(r"^#{1,6}\s+(.*?)\s*$", notes, flags=re.MULTILINE)
+    named = dict(zip(sections[1::2], sections[2::2]))
+    body = named.get("Português" if language == "pt" else "English", "")
+    highlights = []
+    for title, text in re.findall(r"^- \*\*(.+?):?\*\*:?\s*(.*)$", body, re.MULTILINE):
+        text = re.sub(r"\[([^\]\n]+)\]\([^)\n]+\)", r"\1", text).replace("**", "").replace("`", "")
+        text = re.sub(r"\s*\([^()]*#\d+[^()]*\)", "", text)
+        sentence = re.match(r".*?[.!?](?=\s|$)", text)
+        summary = (sentence[0] if sentence else text).strip()
+        highlights.append((title.strip(), summary[:1].upper() + summary[1:]))
+    return highlights[:limit]
+
+
 def download(update, destination, progress):
     context = https_context()
     digest = hashlib.sha256()
