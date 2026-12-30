@@ -76,6 +76,7 @@ namespace ps2pad
     void pollGamepads() {}
     GamepadState readHostGamepad() { return fixture::gamepad; }
 }
+namespace native_renderer::detail { bool vulkanActive() { return false; } }
 namespace native_renderer
 {
     Tuning *g_tuning = nullptr;
@@ -437,9 +438,18 @@ int main()
     hostmenu::change(hostmenu::kFrameGeneration, 1);
     assert(hostmenu::settings().frameGeneration.load());
     nativePicture = true;
-    assert(hostmenu::rowEnabled(generation) && hostmenu::valueText(hostmenu::kFrameGeneration) == "On");
-    hostmenu::change(hostmenu::kFrameGeneration, 1);
-    assert(!hostmenu::settings().frameGeneration.load());
+    assert(hostmenu::rowEnabled(generation) && hostmenu::valueText(hostmenu::kFrameGeneration) == "2x");
+    for (const char *next : {"3x", "4x", "", "2x"})
+    {
+        hostmenu::change(hostmenu::kFrameGeneration, 1);
+        assert(hostmenu::settings().frameGeneration.load() == (*next != 0));
+        if (*next) assert(hostmenu::valueText(hostmenu::kFrameGeneration) == next);
+    }
+    hostmenu::change(hostmenu::kFrameGeneration, -1);
+    assert(hostmenu::frameGenerationFactor() == 1);
+    hostmenu::setFrameGeneration(1); // saved by v1.2.45 or older
+    assert(hostmenu::frameGenerationFactor() == 2);
+    hostmenu::setFrameGeneration(0);
     std::puts("PASS: compatibility renderer reports generation unavailable and preserves the native preference");
 
     // System > Multiplayer shows the session and leaves it on a second confirm.

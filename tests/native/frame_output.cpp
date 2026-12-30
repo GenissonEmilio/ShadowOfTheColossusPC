@@ -46,12 +46,12 @@ int main()
     std::puts("PASS: 20 frame copies for 100 host refreshes, including a resolution change");
 
     using desktop_video::presentationLimit;
-    static_assert(presentationLimit(120, false, false, true) == 120);
-    static_assert(presentationLimit(100, false, false, true) == 100);
-    static_assert(presentationLimit(120, false, false, false) == 60);
-    static_assert(presentationLimit(120, true, false, true) == 132);
-    static_assert(presentationLimit(120, true, true, true) == 30);
-    static_assert(presentationLimit(60, false, false, true) == 60);
+    static_assert(presentationLimit(120, false, false, 2) == 132);
+    static_assert(presentationLimit(100, false, false, 2) == 132);
+    static_assert(presentationLimit(120, false, false, 1) == 60);
+    static_assert(presentationLimit(120, true, false, 2) == 132);
+    static_assert(presentationLimit(120, true, true, 2) == 30);
+    static_assert(presentationLimit(60, false, false, 4) == 264);
     using desktop_video::androidSwapInterval;
     static_assert(androidSwapInterval(60, false, false) == 1);
     static_assert(androidSwapInterval(90, false, false) == 1);
@@ -65,11 +65,11 @@ int main()
     static_assert(desktop_video::presentationStalled(100000u));
     using desktop_video::OpenGlVsyncRecovery;
     using desktop_video::softwareVsyncLimit;
-    static_assert(softwareVsyncLimit(50, false, false) == 50);
-    static_assert(softwareVsyncLimit(144, false, false) == 60);
-    static_assert(softwareVsyncLimit(144, false, true) == 144);
-    static_assert(softwareVsyncLimit(360, false, true) == 240);
-    static_assert(softwareVsyncLimit(144, true, true) == 30);
+    static_assert(softwareVsyncLimit(50, false, 1) == 50);
+    static_assert(softwareVsyncLimit(144, false, 1) == 60);
+    static_assert(softwareVsyncLimit(144, false, 2) == 144);
+    static_assert(softwareVsyncLimit(360, false, 2) == 240);
+    static_assert(softwareVsyncLimit(144, true, 2) == 30);
     OpenGlVsyncRecovery sync;
     assert(!sync.observe(600000u, 600000u, 37));
     sync.setRequested(true);
@@ -190,13 +190,78 @@ int main()
     assert(readySharedSpare(inUse, 1, 0, 640, 480, reusable) == -1);
     std::puts("PASS: shared frame spare skips published, leased and pending slots");
 
-    using desktop_video::midpointHold;
-    static_assert(midpointHold(2, 1.0 / 60.0, true) == 1); // 60 on 120 Hz
-    static_assert(midpointHold(2, 1.0 / 50.0, true) == 1); // 50 on 100 Hz
-    static_assert(midpointHold(5, 1.0 / 20.0, true) == 2); // 20 on 100 Hz
-    static_assert(midpointHold(1, 1.0 / 60.0, true) == 0);
-    static_assert(midpointHold(8, 0.100, true) == 0); // stall
-    static_assert(midpointHold(2, 1.0 / 50.0, false) == 0); // missing real frame
+    // Plays a game at a steady rate through a display: the presenter's loop,
+    // without a window. Returns the real and generated pictures of 10 seconds.
+    struct Played { int real = 0, generated = 0, repeated = 0; };
+    const auto play = [](double gameFps, double displayHz, int factor, auto gameSlow) {
+        desktop_video::GeneratedPacing pacing;
+        const double turn = 1e6 / displayHz;
+        double published = 1e6;
+        int frame = 0, taken = 0, shown = 0;
+        Played played;
+        for (double now = 1e6; now < 11e6; now += turn)
+        {
+            while (true)
+            {
+                const double next = published + 1e6 / gameFps * (gameSlow(frame) ? 2.0 : 1.0);
+                if (next > now) break;
+                published = next;
+                ++frame;
+            }
+            if (!pacing.busy() && frame != taken)
+            {
+                const int frames = frame - taken;
+                taken = frame;
+                shown = 0;
+                if (!pacing.begin(now, published, frames, factor)) { ++played.real; continue; }
+            }
+            if (!pacing.busy()) { ++played.repeated; continue; }
+            const int step = pacing.next(now, turn);
+            assert(step >= shown && step >= 1 && step <= factor);
+            if (step == shown) ++played.repeated;
+            else if (step == factor) ++played.real;
+            else ++played.generated;
+            shown = step;
+        }
+        return played;
+    };
+    const auto steady = [](int) { return false; };
+    const auto near = [](int value, int wanted) { return std::abs(value - wanted) <= wanted / 50 + 2; };
+    for (const int factor : {2, 3, 4})
+    {
+        // Room for every picture: each real frame brings factor - 1 more.
+        for (const double fps : {30.0, 50.0, 59.94})
+            for (const double hz : {fps * factor * 1.1, 288.0, 360.0})
+            {
+                const auto played = play(fps, hz, factor, steady);
+                assert(near(played.real, static_cast<int>(fps * 10)));
+                assert(near(played.generated, static_cast<int>(fps * 10 * (factor - 1))));
+            }
+        // The game missing vertical blanks (60 and 30 mixed) changes nothing.
+        const auto mixed = play(60.0, 288.0, factor, [](int frame) { return frame % 5 == 0; });
+        assert(near(mixed.real, 500) && near(mixed.generated, 500 * (factor - 1)));
+    }
+    // 60 FPS at 144 Hz: 2x fits; 3x and 4x fill every refresh, real ones kept.
+    auto played = play(59.94, 143.88, 2, steady);
+    assert(near(played.real, 599) && near(played.generated, 599));
+    for (const int factor : {3, 4})
+    {
+        played = play(59.94, 143.88, factor, steady);
+        assert(near(played.real, 599) && played.real + played.generated > 1380);
+    }
+    played = play(59.94, 60.0, 2, steady); // no room: the game as it is
+    assert(near(played.real, 599) && played.generated < 12);
+    // Neither do frames that end a little late or early now and then.
+    for (const double fps : {58.0, 59.94, 60.0, 62.0})
+        for (const int factor : {2, 4})
+        {
+            played = play(fps, 60.0, factor, [](int frame) { return frame % 50 == 0; });
+            assert(played.real > 550);
+        }
+    desktop_video::GeneratedPacing stalled;
+    assert(!stalled.begin(1e6, 1e6, 1, 2) && stalled.begin(1.02e6, 1.02e6, 1, 2) && stalled.busy());
+    assert(!stalled.begin(2e6, 2e6, 1, 2) && !stalled.busy()); // a stall is not motion
+    std::puts("PASS: 2x, 3x and 4x multiply the frames shown, up to the display's rate");
 
     using desktop_video::FrameSource;
     desktop_video::FrameCounts presentation;

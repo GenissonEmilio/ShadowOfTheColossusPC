@@ -303,7 +303,7 @@ void checkFilters(const Program &fxaa, const Program &easu, const Program &rcas,
     expect(pixels[1], {52, 22, 104, 88}, "area filter integrates the right block");
 }
 
-void checkInterpolation(const Program &motion, const Program &midpoint)
+void checkInterpolation(const Program &luma, const Program &coarse, const Program &motion, const Program &midpoint)
 {
     constexpr int size = 64;
     constexpr int tiles = size / 16;
@@ -323,14 +323,23 @@ void checkInterpolation(const Program &motion, const Program &midpoint)
     // Like Raylib render textures, the motion pass writes the first source row
     // at the top of an FBO. The resolve must account for that orientation.
     const auto fieldFor = [&](Texture current) {
+        luma.use();
+        glUniform2f(luma.uniform("sourceSize"), size, size);
+        luma.sample("previousFrame", previous, 1);
+        const Texture pair = draw(luma, current, size / 4, size / 4, Orientation::FlipV);
+        coarse.use();
+        glUniform2f(coarse.uniform("sourceSize"), size, size);
+        const Texture wide = draw(coarse, pair, size / 32, size / 32, Orientation::FlipV);
         motion.use();
         glUniform2f(motion.uniform("sourceSize"), size, size);
         motion.sample("previousFrame", previous, 1);
+        motion.sample("coarseField", wide, 2);
         return draw(motion, current, tiles, tiles, Orientation::FlipV);
     };
     const auto resolve = [&](Texture current, Texture field) {
         midpoint.use();
         glUniform2f(midpoint.uniform("sourceSize"), size, size);
+        glUniform1f(midpoint.uniform("phase"), 0.5f);
         midpoint.sample("previousFrame", previous, 1);
         midpoint.sample("motionField", field, 2);
         return read(draw(midpoint, current, size, size, Orientation::FlipV));
@@ -338,7 +347,7 @@ void checkInterpolation(const Program &motion, const Program &midpoint)
 
     const Texture duplicate = texture(size, size, before.data());
     const Texture stillField = fieldFor(duplicate);
-    expectSolid(stillField, {128, 128, 0, 255}, "identical frames encode zero motion and confidence");
+    expectSolid(stillField, {128, 128, 255, 255}, "identical frames encode zero motion");
     const auto still = resolve(duplicate, stillField);
     for (int y = 0; y < size; ++y)
         for (int x = 0; x < size; ++x)
@@ -351,8 +360,8 @@ void checkInterpolation(const Program &motion, const Program &midpoint)
     const Texture moved = texture(size, size, shifted.data());
     const Texture movedField = fieldFor(moved);
     const auto vectors = read(movedField);
-    expect(vectors[2 * tiles + 1], {159, 128, 255, 255}, "moving half encodes four pixels of rightward motion");
-    expect(vectors[1 * tiles + 1], {128, 128, 0, 255}, "stationary half encodes no movement");
+    expect(vectors[2 * tiles + 1], {135, 128, 255, 255}, "moving half encodes four pixels of rightward motion");
+    expect(vectors[1 * tiles + 1], {128, 128, 255, 255}, "stationary half encodes no movement");
     const auto halfway = resolve(moved, movedField);
     expect(halfway[(size - 1 - 23) * size + 27], {100, 155, 100, 255}, "moving half advances two pixels at the midpoint", 2);
     expect(halfway[(size - 1 - 40) * size + 27], {108, 147, 108, 255}, "stationary half retains its RGB at the midpoint");
@@ -427,10 +436,12 @@ int main()
     const Program rcas(vertex, kRcasFragment, "FSR RCAS");
     const Program area(vertex, kAreaFragment, "area resolve");
     const Program motion(vertex, kFrameMotionFragment, "frame generation motion");
-    const Program midpoint(vertex, kFrameMidpointFragment, "frame generation midpoint");
+    const Program luma(vertex, kFrameLumaFragment, "frame generation luma");
+    const Program coarse(vertex, kFrameCoarseFragment, "frame generation search");
+    const Program midpoint(vertex, kFrameResolveFragment, "frame generation resolve");
     glDeleteShader(vertex);
     checkFilters(fxaa, easu, rcas, area);
-    checkInterpolation(motion, midpoint);
+    checkInterpolation(luma, coarse, motion, midpoint);
     checkSharing(egl, fxaa);
-    std::puts("PASS: six GLES 3 presentation shaders and bidirectional EGL texture sharing");
+    std::puts("PASS: eight GLES 3 presentation shaders and bidirectional EGL texture sharing");
 }

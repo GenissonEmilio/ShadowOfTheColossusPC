@@ -433,7 +433,8 @@ Não foi possível carregar as notas. Você pode abrir a versão no GitHub.	Coul
 Esta versão não tem notas publicadas.	No notes were published for this release.	No se han publicado notas para esta versión.	このバージョンのリリースノートはありません。
 Sincronização vertical (VSync)	Vertical sync (VSync)	Sincronización vertical (VSync)	垂直同期（VSync）
 Limitar a 30 fps	Cap at 30 FPS	Limitar a 30 FPS	30 FPS に制限
-Geração de quadros (2×)	Frame generation (2×)	Generación de fotogramas (2×)	フレーム生成（2×）
+Geração de quadros	Frame generation	Generación de fotogramas	フレーム生成
+Desabilitado	Disabled	Desactivada	無効
 Qualidade individual	Individual quality settings	Ajustes individuales de calidad	個別の画質設定
 Filtro de texturas	Texture filtering	Filtrado de texturas	テクスチャフィルタリング
 Mais próximo	Nearest neighbor	Vecino más próximo	最近傍

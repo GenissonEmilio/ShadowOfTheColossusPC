@@ -31,7 +31,10 @@
 #endif
 #ifdef PS2X_DESKTOP_VIDEO
 #include "desktop_widescreen.h"
+#include "desktop_frame_generation.h"
 #include "desktop_frame_pacing.h"
+#include "native/native_backend.h"
+#include "host_status.h"
 #include "rlgl.h"
 #if !defined(__ANDROID__)
 #include "desktop_benchmark.h"
@@ -3872,10 +3875,12 @@ void PS2Runtime::run()
 #ifdef PS2X_DESKTOP_VIDEO
     native_renderer::PresentationFrame sharedNative{};
     Texture2D previousNativeTex{};
-    Texture2D midpoint{};
-    double previousNativeArrival = -1.0;
-    uint64_t previousNativeSlot = 0;
-    uint64_t realFrameSlot = 0;
+    Texture2D midpoint{}; // the generated picture on screen, if one is
+    Texture2D interpolationPrevious{};
+    uint32_t retiredSharedTexture = 0; // held until its pair is on screen
+    desktop_video::GeneratedPacing generatedPacing;
+    int generatedStep = 0;
+    double turnStarted = 0.0, turnAverage = 0.0; // microseconds
     std::pair<uint32_t, uint32_t> softTextureSize;
     desktop_video::PresentedFrame gsPresentation;
     desktop_video::FrameCounts lastStatsPresentation;
@@ -4058,7 +4063,8 @@ void PS2Runtime::run()
                                      !directVulkan &&
 #endif
                                      desktop_video::frameGenerationAvailable();
-        const bool interpolationEnabled = frameGeneration && !hostmenu::isOpen() && !savestates::busy();
+        // With the menu open too: the counter shows at once what a choice does.
+        const bool interpolationEnabled = frameGeneration && !savestates::busy();
         const bool frameCap30 = native_renderer::tuning().frameCap30;
 #if defined(__ANDROID__)
         // Here the option makes the game itself start a frame every other
@@ -4066,9 +4072,12 @@ void PS2Runtime::run()
         // the two clocks beat: a frame shown late, the next one skipped.
         constexpr bool presentCap30 = false;
 #else
-        const bool presentCap30 = frameCap30;
+        // With frame generation the game itself keeps to 30 (gpReleaseFrameHook):
+        // the pictures added go on top of those.
+        const bool presentCap30 = frameCap30 && !frameGeneration;
 #endif
-        desktop_video::updatePresentation(hostmenu::settings().vsync, presentCap30, frameGeneration, visible);
+        desktop_video::updatePresentation(hostmenu::settings().vsync, presentCap30,
+                                          frameGeneration ? hostmenu::frameGenerationFactor() : 1, visible);
 #else
         {
             // Renderer setting 'Cap at 30 fps': the picture shown every other
@@ -4159,23 +4168,27 @@ void PS2Runtime::run()
         bool acquiredSharedFrame = false;
 #endif
 #ifdef PS2X_DESKTOP_VIDEO
+        const double turnNow = static_cast<double>(native_renderer::nowUs());
+        const double turnTook = turnNow - turnStarted;
+        turnStarted = turnNow;
+        if (turnTook > 0.0 && turnTook < desktop_video::GeneratedPacing::kLongestPeriod)
+            turnAverage += (turnTook - turnAverage) / 16.0;
+        const auto releaseRetired = [&] {
+            if (!retiredSharedTexture) return;
+            const auto releaseStart = tracePresentation(nullptr, 0);
+            native_renderer::releasePresentationFrame(retiredSharedTexture);
+            tracePresentation("release", releaseStart);
+            retiredSharedTexture = 0;
+        };
         if (!interpolationEnabled)
         {
-            previousNativeArrival = -1.0;
-            realFrameSlot = 0;
+            generatedPacing.reset();
             midpoint = {};
+            releaseRetired();
         }
         // Finish presenting the current pair before reading another frame.
-        // The midpoint and endpoint each hold for about half a game frame.
-        const bool presentingPair = realFrameSlot != 0;
-        if (presentingPair && hostFrames >= realFrameSlot)
-        {
-            midpoint = {};
-            realFrameSlot = 0;
-        }
-        uint64_t midpointSlots = 0;
-        Texture2D interpolationPrevious{};
-        uint32_t retiredSharedTexture = 0;
+        const bool presentingPair = generatedPacing.busy();
+        bool newPair = false;
         if (!nativeRequested && sharedNative.texture)
         {
             const auto releaseStart = tracePresentation(nullptr, 0);
@@ -4276,13 +4289,10 @@ void PS2Runtime::run()
                     ++displayTiming.shared;
                 if (interpolationEnabled && nativeRevision != lastRevision)
                 {
-                    const double arrived = GetTime();
-                    const double period = arrived - previousNativeArrival;
-                    const uint64_t slots = hostFrames - previousNativeSlot;
-                    if (previousNativeArrival >= 0.0)
-                        midpointSlots = desktop_video::midpointHold(slots, period, nativeRevision == lastRevision + 1u);
-                    previousNativeArrival = arrived;
-                    previousNativeSlot = hostFrames;
+                    const uint64_t arrived = cpuFrame ? 0u : native_renderer::detail::presentationArrival();
+                    newPair = generatedPacing.begin(turnNow, arrived ? static_cast<double>(arrived) : turnNow,
+                                                    nativeRevision - lastRevision, hostmenu::frameGenerationFactor());
+                    generatedStep = 0;
                     if (cpuFrame && !retiredSharedTexture)
                         std::swap(nativeTex, previousNativeTex);
                 }
@@ -4358,27 +4368,30 @@ void PS2Runtime::run()
                 displayTiming.gsMaxUs = std::max(displayTiming.gsMaxUs, elapsed);
                 ++displayTiming.gsPolls;
             }
-            previousNativeArrival = -1.0;
+            generatedPacing.reset();
+            midpoint = {};
         }
         const Texture2D picture = sharedNative.texture ? viewNativeFrame(sharedNative) : nativeTex;
-        if (nativeOnScreen && midpointSlots != 0)
+        const int step = nativeOnScreen && generatedPacing.busy() ?
+            generatedPacing.next(turnNow, std::max(desktop_video::presentationTurnUs(), turnAverage)) : 0;
+        if (step == 0 || !generatedPacing.busy())
+            midpoint = {}; // the real frame itself
+        else if (step != generatedStep)
         {
             const uint64_t start = logStats ? native_renderer::nowUs() : 0;
-            midpoint = desktop_video::interpolate(interpolationPrevious, picture);
+            midpoint = desktop_video::interpolate(interpolationPrevious, picture,
+                                                  static_cast<float>(step) / generatedPacing.factor(), newPair);
+            generatedStep = step;
             if (logStats)
             {
                 displayTiming.interpolationUs += native_renderer::nowUs() - start;
                 ++displayTiming.interpolations;
             }
-            if (midpoint.id)
-                realFrameSlot = hostFrames + midpointSlots;
+            if (!midpoint.id)
+                generatedPacing.reset(); // no memory for it, or the picture changed size
         }
-        if (retiredSharedTexture)
-        {
-            const auto releaseStart = tracePresentation(nullptr, 0);
-            native_renderer::releasePresentationFrame(retiredSharedTexture);
-            tracePresentation("release", releaseStart);
-        }
+        if (!generatedPacing.busy())
+            releaseRetired();
 #else
         const Texture2D &picture = nativeTex;
 #endif
@@ -4823,9 +4836,9 @@ void PS2Runtime::run()
         }
 #else
 #ifdef PS2X_DESKTOP_VIDEO
-        hostFrame = nativeOnScreen ? desktop_video::PresentedFrame{
-            midpoint.id ? desktop_video::FrameSource::Generated : desktop_video::FrameSource::Native, nativeRevision}
-            : gsPresentation;
+        hostFrame = !nativeOnScreen ? gsPresentation : midpoint.id ?
+            desktop_video::PresentedFrame{desktop_video::FrameSource::Generated, nativeRevision * 8u + generatedStep} :
+            desktop_video::PresentedFrame{desktop_video::FrameSource::Native, nativeRevision};
 #if defined(__ANDROID__)
         const auto &panelVideo = hostmenu::settings();
         const desktop_video::PanelPicture panelPicture{
@@ -5071,6 +5084,7 @@ void PS2Runtime::run()
     if (nativeTex.id) UnloadTexture(nativeTex);
 #endif
 #ifdef PS2X_DESKTOP_VIDEO
+    native_renderer::releasePresentationFrame(retiredSharedTexture);
     native_renderer::releasePresentationFrame(sharedNative.texture);
     if (previousNativeTex.id) UnloadTexture(previousNativeTex);
     desktop_video::shutdown();

@@ -56,7 +56,7 @@
     <string name="game_vsync">Vertical sync</string>
     <string name="game_fsr">Upscaling (FSR)</string>
     <string name="game_frame_generation">Frame generation</string>
-    <string name="game_frame_generation_help">The game adds intermediate frames when the display has room. The game keeps its base frame rate.</string>
+    <string name="game_frame_generation_help">Multiplies the frames shown: with 2x, 30 FPS become 60. The total stops at the screen\'s refresh rate. Adds some input delay.</string>
     <string name="launcher_settings">Settings</string>
     <string name="launcher_graphics">Graphics</string>
     <string name="launcher_graphics_resolution">Internal resolution</string>
@@ -125,6 +125,12 @@
         <item>PS2</item>
         <item>High</item>
         <item>Very high</item>
+    </string-array>
+    <string-array name="game_frame_generation_levels">
+        <item>Disabled</item>
+        <item>2x</item>
+        <item>3x</item>
+        <item>4x</item>
     </string-array>
     <string-array name="game_fps_positions">
         <item>Top left</item>

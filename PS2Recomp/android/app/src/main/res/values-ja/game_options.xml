@@ -56,7 +56,7 @@
     <string name="game_vsync">垂直同期</string>
     <string name="game_fsr">アップスケーリング（FSR）</string>
     <string name="game_frame_generation">フレーム生成</string>
-    <string name="game_frame_generation_help">画面の表示に余裕があるときに中間フレームを追加します。ゲーム本体のフレームレートは変わりません。</string>
+    <string name="game_frame_generation_help">表示フレーム数を増やします。2xでは30 FPSが60 FPSになります。上限は画面のリフレッシュレートです。操作の遅延が少し増えます。</string>
     <string name="launcher_settings">設定</string>
     <string name="launcher_graphics">グラフィック</string>
     <string name="launcher_graphics_resolution">内部解像度</string>
@@ -125,6 +125,12 @@
         <item>PS2</item>
         <item>高</item>
         <item>最高</item>
+    </string-array>
+    <string-array name="game_frame_generation_levels">
+        <item>無効</item>
+        <item>2x</item>
+        <item>3x</item>
+        <item>4x</item>
     </string-array>
     <string-array name="game_fps_positions">
         <item>左上</item>

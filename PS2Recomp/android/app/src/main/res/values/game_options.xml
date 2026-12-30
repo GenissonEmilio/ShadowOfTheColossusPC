@@ -56,7 +56,7 @@
     <string name="game_vsync">Sincronização vertical</string>
     <string name="game_fsr">Upscaling (FSR)</string>
     <string name="game_frame_generation">Geração de quadros</string>
-    <string name="game_frame_generation_help">O jogo usa quadros intermediários quando a tela tem margem, mantendo a taxa de quadros do jogo.</string>
+    <string name="game_frame_generation_help">Multiplica os quadros exibidos: em 2x, 30 FPS viram 60. O total vai até a taxa de atualização da tela. Aumenta um pouco o atraso dos comandos.</string>
     <string name="launcher_settings">Configurações</string>
     <string name="launcher_graphics">Gráficos</string>
     <string name="launcher_graphics_resolution">Resolução interna</string>
@@ -133,6 +133,12 @@
         <item>PS2</item>
         <item>Alta</item>
         <item>Muito alta</item>
+    </string-array>
+    <string-array name="game_frame_generation_levels">
+        <item>Desabilitado</item>
+        <item>2x</item>
+        <item>3x</item>
+        <item>4x</item>
     </string-array>
     <string-array name="game_fps_positions">
         <item>Superior esquerda</item>

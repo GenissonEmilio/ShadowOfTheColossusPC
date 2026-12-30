@@ -2,6 +2,7 @@
 #ifdef PS2X_DESKTOP_VIDEO
 #include "desktop_antialias.h"
 #include "desktop_fsr.h"
+#include "desktop_frame_generation.h"
 #include "desktop_frame_pacing.h"
 #include "desktop_interpolation.h"
 #include "presentation_shader_source.h"
@@ -72,6 +73,7 @@ namespace
     int frameLimit = 0;
     int refreshRate = 60;
     double nextRefreshCheck = 0.0;
+    double turnUs = 1e6 / 60.0; // the shortest time between two swaps
 #if defined(__ANDROID__)
     EGLSurface swapSurface = EGL_NO_SURFACE;
     unsigned int swapSurfaceGeneration = 0;
@@ -112,7 +114,7 @@ namespace
             if (shader.id) UnloadShader(shader);
             *this = {};
         }
-    } easu, rcas, area, fxaaShader, motionShader, midpointShader;
+    } easu, rcas, area, fxaaShader, lumaShader, coarseShader, motionShader, resolveShader;
 
     struct Pass
     {
@@ -186,7 +188,15 @@ namespace
         }
     };
 
-    Target motionField, midpointFrame;
+    Target lumaPair, coarseField, motionField, generatedFrame;
+
+    bool initializeGeneration()
+    {
+        return lumaShader.initialize(kFrameLumaFragment, "frame generation luma", true) &&
+               coarseShader.initialize(kFrameCoarseFragment, "frame generation search", true) &&
+               motionShader.initialize(kFrameMotionFragment, "frame generation motion", true) &&
+               resolveShader.initialize(kFrameResolveFragment, "frame generation resolve", true);
+    }
 
     std::array<Target, 3> targets;
     bool overTargetBudget = false;
@@ -486,11 +496,14 @@ void setFullscreen(bool enabled, [[maybe_unused]] bool hasVulkanCompanion)
 
 void updatePresentation(bool vsync, bool cap30, bool frameGeneration)
 {
-    updatePresentation(vsync, cap30, frameGeneration, true);
+    updatePresentation(vsync, cap30, frameGeneration ? 2 : 1, true);
 }
 
-void updatePresentation(bool vsync, bool cap30, bool frameGeneration, bool visible)
+double presentationTurnUs() { return turnUs; }
+
+void updatePresentation(bool vsync, bool cap30, int factor, bool visible)
 {
+    const bool frameGeneration = factor > 1;
     bool softwareVsync = false;
 #if defined(_WIN32) && !defined(__linux__)
     vsyncRecovery.setRequested(vsync);
@@ -568,19 +581,20 @@ void updatePresentation(bool vsync, bool cap30, bool frameGeneration, bool visib
 #if defined(__ANDROID__)
     // With a matching swap interval the display paces the 30 fps cap. A
     // second limiter at exactly 30 would make swaps miss refreshes.
-    int limit = presentationLimit(refreshRate, vsync, cap30 && !vsync, frameGeneration);
+    int limit = presentationLimit(refreshRate, vsync, cap30 && !vsync, factor);
 #else
-    int limit = presentationLimit(refreshRate, vsync, cap30, frameGeneration);
+    int limit = presentationLimit(refreshRate, vsync, cap30, factor);
 #endif
 #if defined(_WIN32) && !defined(__linux__)
     if (softwareVsync)
-        limit = softwareVsyncLimit(refreshRate, cap30, frameGeneration);
+        limit = softwareVsyncLimit(refreshRate, cap30, factor);
 #endif
     if (limit != frameLimit)
     {
         frameLimit = limit;
         SetTargetFPS(limit);
     }
+    turnUs = 1e6 / (vsync ? refreshRate : limit);
 #if defined(_WIN32) && !defined(__linux__)
     windowVsyncSynchronized.store(vsync && IsWindowFocused(), std::memory_order_relaxed);
     if (traceWindowEnabled()) traceWindowState("state");
@@ -589,39 +603,52 @@ void updatePresentation(bool vsync, bool cap30, bool frameGeneration, bool visib
 
 Texture2D interpolate(Texture2D previous, Texture2D current)
 {
+    return interpolate(previous, current, 0.5f, true);
+}
+
+Texture2D interpolate(Texture2D previous, Texture2D current, float phase, bool newPair)
+{
     if (!previous.id || !current.id || previous.width != current.width || previous.height != current.height ||
-        !motionShader.initialize(kFrameMotionFragment, "frame generation motion", true) ||
-        !midpointShader.initialize(kFrameMidpointFragment, "frame generation resolve", true))
+        !initializeGeneration())
         return {};
 
-    const int columns = (current.width + 15) / 16, rows = (current.height + 15) / 16;
-    if (midpointFrame.width != current.width || midpointFrame.height != current.height)
+    const int width = current.width, height = current.height;
+    if (generatedFrame.width != width || generatedFrame.height != height)
     {
-        midpointFrame.release();
-        motionField.release();
+        for (Target *target : {&lumaPair, &coarseField, &motionField, &generatedFrame}) target->release();
+        newPair = true;
     }
-    if (!motionField.prepare(columns, rows) || !midpointFrame.prepare(current.width, current.height))
+    if (!lumaPair.prepare((width + 3) / 4, (height + 3) / 4) || !coarseField.prepare((width + 31) / 32, (height + 31) / 32) ||
+        !motionField.prepare((width + 15) / 16, (height + 15) / 16) || !generatedFrame.prepare(width, height))
         return {};
-    motionField.setFilter(TEXTURE_FILTER_BILINEAR);
-    midpointFrame.setFilter(TEXTURE_FILTER_BILINEAR);
+    lumaPair.setFilter(TEXTURE_FILTER_BILINEAR);
+    generatedFrame.setFilter(TEXTURE_FILTER_BILINEAR);
 
-    const float size[] = {static_cast<float>(current.width), static_cast<float>(current.height)};
-    const Rectangle source{0, 0, size[0], size[1]};
-    const auto drawTo = [&](const BuiltinShader &program, const Target &target, bool resolve) {
+    const float size[] = {static_cast<float>(width), static_cast<float>(height)};
+    const auto drawTo = [&](const BuiltinShader &program, const Target &target, Texture2D input,
+                            const char *fieldName, const Target *field) {
         BeginTextureMode(target.frame);
         BeginShaderMode(program.shader);
         SetShaderValue(program.shader, program.sourceSize, size, SHADER_UNIFORM_VEC2);
-        SetShaderValueTexture(program.shader, GetShaderLocation(program.shader, "previousFrame"), previous);
-        if (resolve)
-            SetShaderValueTexture(program.shader, GetShaderLocation(program.shader, "motionField"), motionField.frame.texture);
-        DrawTexturePro(current, source, {0, 0, static_cast<float>(target.width), static_cast<float>(target.height)},
-                       {0, 0}, 0, WHITE);
+        if (const int location = GetShaderLocation(program.shader, "previousFrame"); location >= 0)
+            SetShaderValueTexture(program.shader, location, previous);
+        if (field)
+            SetShaderValueTexture(program.shader, GetShaderLocation(program.shader, fieldName), field->frame.texture);
+        if (const int location = GetShaderLocation(program.shader, "phase"); location >= 0)
+            SetShaderValue(program.shader, location, &phase, SHADER_UNIFORM_FLOAT);
+        DrawTexturePro(input, {0, 0, static_cast<float>(input.width), static_cast<float>(input.height)},
+                       {0, 0, static_cast<float>(target.width), static_cast<float>(target.height)}, {0, 0}, 0, WHITE);
         EndShaderMode();
         EndTextureMode();
     };
-    drawTo(motionShader, motionField, false);
-    drawTo(midpointShader, midpointFrame, true);
-    return midpointFrame.frame.texture;
+    if (newPair)
+    {
+        drawTo(lumaShader, lumaPair, current, nullptr, nullptr);
+        drawTo(coarseShader, coarseField, lumaPair.frame.texture, nullptr, nullptr);
+        drawTo(motionShader, motionField, current, "coarseField", &coarseField);
+    }
+    drawTo(resolveShader, generatedFrame, current, "motionField", &motionField);
+    return generatedFrame.frame.texture;
 }
 
 bool shaderActive() { return shader.id != 0; }
@@ -633,8 +660,7 @@ bool fxaaAvailable()
 
 bool frameGenerationAvailable()
 {
-    return IsWindowReady() && motionShader.initialize(kFrameMotionFragment, "frame generation motion", true) &&
-           midpointShader.initialize(kFrameMidpointFragment, "frame generation resolve", true);
+    return IsWindowReady() && initializeGeneration();
 }
 
 bool fsrAvailable()
@@ -823,10 +849,8 @@ void shutdown()
     rcas.release();
     area.release();
     fxaaShader.release();
-    motionShader.release();
-    midpointShader.release();
-    motionField.release();
-    midpointFrame.release();
+    for (auto *program : {&lumaShader, &coarseShader, &motionShader, &resolveShader}) program->release();
+    for (auto *target : {&lumaPair, &coarseField, &motionField, &generatedFrame}) target->release();
     for (auto &target : targets) target.release();
     lastFilteredFrame.reset();
     overTargetBudget = false;

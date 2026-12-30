@@ -56,7 +56,7 @@
     <string name="game_vsync">Sincronización vertical</string>
     <string name="game_fsr">Escalado (FSR)</string>
     <string name="game_frame_generation">Generación de fotogramas</string>
-    <string name="game_frame_generation_help">El juego añade fotogramas intermedios cuando la pantalla lo permite y conserva su frecuencia de fotogramas base.</string>
+    <string name="game_frame_generation_help">Multiplica los fotogramas mostrados: con 2x, 30 FPS pasan a 60. El total llega hasta la frecuencia de la pantalla. Añade algo de retraso a los controles.</string>
     <string name="launcher_settings">Ajustes</string>
     <string name="launcher_graphics">Gráficos</string>
     <string name="launcher_graphics_resolution">Resolución interna</string>
@@ -125,6 +125,12 @@
         <item>PS2</item>
         <item>Alta</item>
         <item>Muy alta</item>
+    </string-array>
+    <string-array name="game_frame_generation_levels">
+        <item>Desactivada</item>
+        <item>2x</item>
+        <item>3x</item>
+        <item>4x</item>
     </string-array>
     <string-array name="game_fps_positions">
         <item>Arriba a la izquierda</item>

@@ -13,6 +13,10 @@
 
 namespace native_renderer::detail
 {
+    // Backend::presentationArrival of the backend in use.
+    uint64_t presentationArrival();
+    // The Vulkan backend draws into its own window.
+    bool vulkanActive();
     inline constexpr float kDefaultNearClip = 0.1f;
     void drawWithNearClip(uint64_t mesh, const float clip[16], const DrawState &state, float nearClip);
 
@@ -157,6 +161,8 @@ namespace native_renderer::detail
             return readFrame(rgba, frame.width, frame.height, &revision);
         }
         virtual void releasePresentationFrame(uint32_t) {}
+        // When (nowUs) the frame read last was finished; 0: not known.
+        virtual uint64_t presentationArrival() { return 0; }
         virtual bool sharedFrameReady() { return false; }
         virtual bool waitPresentationFrame(uint64_t, uint32_t) { return false; }
 #endif

@@ -154,6 +154,17 @@ final class GameOptions {
         edit.apply();
     }
 
+    // Frame generation is stored as the frames shown for each one drawn: 0 off,
+    // 2, 3 or 4. Up to v1.2.45 it was a switch, whose 1 is 2x.
+    static int generationLevel(float stored) {
+        int factor = Math.round(stored);
+        return factor <= 0 ? 0 : Math.max(1, Math.min(3, factor - 1));
+    }
+
+    static float generationValue(int level) {
+        return level == 0 ? 0 : level + 1;
+    }
+
     private static float[] emptyOptions() {
         float[] values = new float[OPTIONS.length];
         Arrays.fill(values, Float.NaN);
