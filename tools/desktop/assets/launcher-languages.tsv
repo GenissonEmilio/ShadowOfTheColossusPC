@@ -8,7 +8,6 @@ SUA BIBLIOTECA	YOUR LIBRARY	TU BIBLIOTECA	ライブラリ
 ◇   Sobre o port	◇   About	◇   Acerca de	◇   この移植版について
 BIBLIOTECA    /    SHADOW OF THE COLOSSUS	LIBRARY    /    SHADOW OF THE COLOSSUS	BIBLIOTECA    /    SHADOW OF THE COLOSSUS	ライブラリ    /    ワンダと巨像
 F1 abre os ajustes durante o jogo.	F1 opens settings during play.	F1 abre los ajustes durante la partida.	プレイ中に F1 で設定を開きます。
-Início	Home	Inicio	ホーム
 Compilar / atualizar	Compile / update	Compilar / actualizar	コンパイル・更新
 Prepara a compilação em segundo plano. Inicie o jogo quando quiser.	Prepares the build in the background. Start the game whenever you are ready.	Prepara la compilación en segundo plano. Inicia el juego cuando quieras.	バックグラウンドでコンパイルします。準備ができたらゲームを開始できます。
 Compilando em segundo plano…	Compiling in the background…	Compilando en segundo plano…	バックグラウンドでコンパイル中…
@@ -16,30 +15,23 @@ Compilação pronta. Inicie o jogo quando quiser.	Build ready. Start the game wh
 A compilação falhou. Tente novamente. Detalhes em last-prepare.log.	Compilation failed. Retry when ready. Details in last-prepare.log.	La compilación ha fallado. Vuelve a intentarlo. Detalles en last-prepare.log.	コンパイルに失敗しました。再試行できます。詳細は last-prepare.log を確認してください。
 Configurações	Settings	Configuración	設定
 Menu	Menu	Menú	メニュー
-Abrir menu · F1	Open menu · F1	Abrir menú · F1	メニューを開く · F1
-Fechar menu	Close menu	Cerrar menú	メニューを閉じる
 Tela cheia	Full screen	Pantalla completa	全画面
 Sair da tela cheia	Exit full screen	Salir de pantalla completa	全画面を終了
 Sair do launcher	Exit launcher	Cerrar el lanzador	ランチャーを終了
 Sons da interface	Interface sounds	Sonidos de la interfaz	インターフェース効果音
 Meus saves ↗	My saves ↗	Mis partidas ↗	セーブデータ ↗
-Escolha sua ROM para começar.	Choose your disc image to get started.	Elige la imagen del disco para empezar.	ディスクイメージを選択してください。
 A atualização falhou	The update failed	La actualización falló	更新に失敗しました
 Controle: direcional/analógico · A/✕ confirmar · B/○ voltar\nLB/RB páginas · Start jogar/aceitar · ←/→ ajustar	Controller: D-pad/stick · A/✕ confirm · B/○ back\nLB/RB switch pages · Start play/accept · ←/→ adjust	Mando: cruceta/palanca · A/✕ confirmar · B/○ volver\nLB/RB cambiar de página · Start jugar/aceptar · ←/→ ajustar	コントローラー: 十字キーまたはスティック · A/✕ 決定 · B/○ 戻る\nLB/RB ページ切替 · Start 開始・決定 · ←/→ 調整
 Seu jogo	Your game	Tu juego	ゲーム
-Selecione sua ROM	Select your disc image	Selecciona la imagen del disco	ディスクイメージを選択
-ISO, RAR, ZIP ou 7Z · edições USA e PAL	ISO, RAR, ZIP or 7Z · USA and PAL editions	ISO, RAR, ZIP o 7Z · ediciones USA y PAL	ISO、RAR、ZIP、7Z · 北米版と PAL 版
 Escolher arquivo…	Choose file…	Elegir archivo…	ファイルを選択…
 Seu arquivo fica apenas neste computador.	Your file stays on this computer.	Tu archivo se queda en este equipo.	ファイルはこの PC にのみ保存されます。
 ▶   Iniciar jogo	▶   Play	▶   Jugar	▶   ゲームを開始
 Abrir Shadow of the Colossus nativamente no PC	Launch Shadow of the Colossus natively on PC	Abre Shadow of the Colossus de forma nativa en tu PC	『ワンダと巨像』を PC で起動します
-Dica: você também pode arrastar o arquivo para a área acima.	You can also drag the file into the area above.	También puedes arrastrar el archivo a la zona superior.	上の領域にファイルをドラッグすることもできます。
 Durante o jogo: F5 salva rápido · F8 carrega · F1 gerencia estados.	In game: F5 quick save · F8 quick load · F1 manage saved states.	En el juego: F5 guardado rápido · F8 carga rápida · F1 gestionar estados.	プレイ中: F5 クイックセーブ · F8 クイックロード · F1 ステート管理。
 Na edição PAL, salve no cartão de memória.	In the PAL edition, save to the memory card.	En la edición PAL, guarda en la tarjeta de memoria.	PAL 版ではメモリーカードにセーブしてください。
 Controles	Controls	Controles	操作
 Teclado e mouse ou controle USB/Bluetooth.\nF1 abre o menu, libera o cursor e oferece Voltar ao launcher. Esc pausa o jogo.	Use a keyboard and mouse or a USB/Bluetooth controller.\nF1 opens settings, releases the cursor and lets you return to the launcher. Esc pauses the game.	Usa teclado y ratón o un mando USB/Bluetooth.\nF1 abre los ajustes, libera el cursor y permite volver al iniciador. Esc pausa el juego.	キーボードとマウス、または USB/Bluetooth コントローラーを使えます。\nF1 でメニューを開き、カーソルの解放やランチャーへの復帰ができます。Esc で一時停止します。
 Personalizar teclado e mouse…	Customize keyboard and mouse…	Personalizar teclado y ratón…	キーボードとマウスを設定…
-F5 · Salvar estado rápido    /    F8 · Carregar estado rápido\nF1 · Gerenciar estados, configurações e sair    /    F11 · Tela cheia	F5 · Quick save    /    F8 · Quick load\nF1 · Save states, settings and exit    /    F11 · Fullscreen	F5 · Guardado rápido    /    F8 · Carga rápida\nF1 · Estados, ajustes y salir    /    F11 · Pantalla completa	F5 · クイックセーブ    /    F8 · クイックロード\nF1 · ステート、設定、終了    /    F11 · 全画面
 Controle USB / Bluetooth	USB / Bluetooth controller	Mando USB / Bluetooth	USB / Bluetooth コントローラー
 Perfis automáticos para Xbox, PlayStation e genéricos.\nSe os botões não responderem ou estiverem trocados, configure seu controle.	Automatic profiles for Xbox, PlayStation and generic controllers.\nConfigure your controller if buttons do not respond or are mapped incorrectly.	Perfiles automáticos para mandos Xbox, PlayStation y genéricos.\nConfigura el mando si los botones no responden o están mal asignados.	Xbox、PlayStation、汎用コントローラーの自動設定に対応。\nボタンが反応しない場合や割り当てが違う場合は、コントローラーを設定してください。
 Configurar meu controle…	Configure my controller…	Configurar mi mando…	コントローラーを設定…
@@ -51,7 +43,6 @@ Agarrar	Grab	Agarrarse	つかむ
 Ação / luz da espada	Action / sword light	Acción / luz de la espada	アクション / 剣の光
 Trocar arma	Switch weapon	Cambiar de arma	武器切替
 Confirmar / voltar nos menus	Menu confirm / back	Confirmar / volver en menús	メニューで決定 / 戻る
-Mouse  ·  Câmera	Mouse  ·  Camera	Ratón  ·  Cámara	マウス  ·  カメラ
 Câmera pelo mouse desativada	Mouse camera disabled	Cámara con ratón desactivada	マウスでのカメラ操作は無効
 Feche o jogo	Close the game	Cierra el juego	ゲームを終了してください
 O perfil será aplicado na próxima abertura do jogo.	The profile takes effect the next time you open the game.	El perfil se aplicará la próxima vez que abras el juego.	次回の起動時にプロファイルが適用されます。
@@ -64,7 +55,6 @@ Perfil salvo. Ele será usado na próxima abertura do jogo.	Profile saved. It ta
 Configuração não concluída. Os perfis anteriores foram preservados.	Setup was incomplete. Existing profiles were kept.	La configuración quedó incompleta. Se conservaron los perfiles anteriores.	設定が完了しませんでした。以前のプロファイルは保存されています。
 Gráficos	Graphics	Gráficos	グラフィック
 Escolha como jogar. As mudanças serão usadas na próxima abertura do jogo.	Changes take effect the next time you open the game.	Los cambios se aplican al volver a abrir el juego.	変更はゲームの次回起動時に反映されます。
-Tela e proporção	Display and aspect ratio	Pantalla y proporción	画面とアスペクト比
 Janela redimensionável	Resizable window	Ventana redimensionable	サイズ変更可能なウィンドウ
 Tela cheia · resolução do monitor	Fullscreen · monitor resolution	Pantalla completa · resolución del monitor	全画面 · モニターの解像度
 Original 4:3 · preservar proporção	Original 4:3 · keep aspect ratio	Original 4:3 · conservar proporción	オリジナル 4:3 · 比率を維持
@@ -110,7 +100,6 @@ Analógico direito (%)	Right stick (%)	Stick derecho (%)	右スティック (%)
 Restaurar zonas mortas padrão	Restore default deadzones	Restablecer zonas muertas	デッドゾーンを初期値に戻す
 O padrão do port é 18%. Os ajustes no controle físico valem na próxima abertura do jogo.	The port defaults to 18%. Controller changes apply the next time you launch the game.	El valor predeterminado del port es 18 %. Los cambios del mando se aplican al volver a iniciar el juego.	ポートの初期値は18%です。コントローラーの変更は次回のゲーム起動時に適用されます。
 Zona morta inválida.	Invalid deadzone.	Zona muerta no válida.	デッドゾーンの値が無効です。
-Atualizações	Updates	Actualizaciones	アップデート
 Versão instalada {version}	Installed version {version}	Versión instalada {version}	インストール済みバージョン {version}
 Verificar agora	Check now	Buscar ahora	今すぐ確認
 Atualizar	Update	Actualizar	更新
@@ -141,10 +130,7 @@ Escolha sua ROM de Shadow of the Colossus	Choose your Shadow of the Colossus dis
 Selecionar ROM	Select disc image	Seleccionar imagen de disco	ディスクイメージを選択
 Escolha um arquivo deste computador.	Choose a file on this computer.	Elige un archivo de este equipo.	この PC にあるファイルを選択してください。
 Confira o arquivo escolhido	Check the selected file	Revisa el archivo seleccionado	選択したファイルを確認してください
-SCUS-97472  ·  Edição americana validada	SCUS-97472  ·  North American edition verified	SCUS-97472  ·  Edición norteamericana validada	SCUS-97472  ·  北米版を確認済み
-SCES-53326  ·  Edição europeia PAL	SCES-53326  ·  European PAL edition	SCES-53326  ·  Edición europea PAL	SCES-53326  ·  PAL 版
 ●  Pronto para jogar	●  Ready to play	●  Listo para jugar	●  プレイできます
-Trocar ROM…	Change disc image…	Cambiar imagen de disco…	ディスクイメージを変更…
 Preparando seu jogo…	Preparing your game…	Preparando el juego…	ゲームを準備中…
 Não foi possível preparar essa ROM.	Could not prepare this disc image.	No se pudo preparar esta imagen de disco.	このディスクイメージを準備できませんでした。
 Abrindo o jogo…	Starting the game…	Iniciando el juego…	ゲームを起動中…
@@ -155,8 +141,6 @@ Em jogo…	Playing…	En partida…	プレイ中…
 O jogo encerrou com um erro.	The game exited with an error.	El juego se cerró con un error.	ゲームがエラーで終了しました。
 O jogo foi encerrado	The game closed	El juego se cerró	ゲームが終了しました
 Código de saída {code}.\n\nDetalhes em {path}	Exit code {code}.\n\nDetails in {path}	Código de salida {code}.\n\nDetalles en {path}	終了コード {code}。\n\n詳細: {path}
-Meus saves	My saves	Mis partidas	セーブデータ
-Voltar	Back	Volver	戻る
 Fechar	Close	Cerrar	閉じる
 Leve sua aventura para outro PC	Move your save to another PC	Lleva tu partida a otro PC	別の PC にセーブデータを移す
 Importe seu cartão ou exporte uma cópia para usar em outro computador.\nDepois, escolha Carregar jogo no menu do próprio jogo.	Import your memory card or export a copy for another computer.\nThen choose Load Game from the game's menu.	Importa tu tarjeta de memoria o exporta una copia para otro equipo.\nDespués, elige Cargar partida en el menú del juego.	メモリーカードを読み込むか、別の PC 用にコピーを書き出します。\nその後、ゲームのメニューで「ロード」を選択します。
@@ -282,8 +266,6 @@ Esperado exatamente um disco; encontrados {count}.	Expected one disc image, foun
 A pasta de destino já existe. Os dados foram preservados.	The destination folder exists. Its data was preserved.	La carpeta de destino ya existe. Se conservaron sus datos.	保存先のフォルダーは既に存在します。データは保持されています。
 Clique numa atribuição para trocar a tecla ou o botão do mouse.	Click a binding to change its key or mouse button.	Haz clic en una asignación para cambiar la tecla o el botón del ratón.	割り当てをクリックしてキーやマウスボタンを変更します。
 O GitHub limitou as consultas. Tente mais tarde.	GitHub has rate-limited update checks. Try again later.	GitHub ha limitado las consultas de actualizaciones. Inténtalo más tarde.	GitHub のリクエスト上限に達しました。しばらくしてからお試しください。
-Direcional/analógico mover · {confirm} confirmar · {back} voltar · {tabs} trocar aba · {start} jogar · Select menu	D-pad/stick move · {confirm} confirm · {back} back · {tabs} switch tabs · {start} play · Select menu	Cruceta/palanca mover · {confirm} confirmar · {back} volver · {tabs} cambiar de pestaña · {start} jugar · Select menú	十字キー/スティック 移動 · {confirm} 決定 · {back} 戻る · {tabs} タブ切替 · {start} プレイ · Select メニュー
-Setas mover · Enter confirmar · Esc voltar · F1 menu · F11 tela cheia	Arrow keys move · Enter confirm · Esc back · F1 menu · F11 full screen	Flechas mover · Enter confirmar · Esc volver · F1 menú · F11 pantalla completa	↑↓←→ 移動 · Enter 決定 · Esc 戻る · F1 メニュー · F11 全画面
 Controle no launcher: {devices}	Launcher controller: {devices}	Mando en el lanzador: {devices}	ランチャーで使用中のコントローラー: {devices}
 Controle sem mapeamento: {devices}. Use Configurar meu controle.	Unmapped controller: {devices}. Use Configure my controller.	Mando sin asignaciones: {devices}. Usa Configurar mi mando.	設定されていないコントローラー: {devices}。「コントローラーを設定」を使ってください。
 Não foi possível iniciar a leitura do controle. Teclado e mouse continuam disponíveis.	Could not start reading controller input. Keyboard and mouse are still available.	No se pudo iniciar la lectura del mando. El teclado y el ratón siguen disponibles.	コントローラーを使えません。キーボードとマウスは引き続き使えます。
@@ -324,8 +306,6 @@ Automático usa OpenGL. Vulkan requer a edição USA e um driver compatível. Se
 Vulkan indisponível nesta sessão. O jogo iniciou com OpenGL.	Vulkan was unavailable for this session. The game started with OpenGL.	Vulkan no estaba disponible para esta sesión. El juego se inició con OpenGL.	このセッションでは Vulkan を使用できなかったため、ゲームを OpenGL で起動しました。
 GS · compatibilidade	GS · compatibility	GS · compatibilidad	GS · 互換モード
 Nativo · experimental	Native · experimental	Nativo · experimental	ネイティブ · 試験版
-F11 alterna entre janela e tela cheia. Tela larga adapta a câmera à proporção da tela e preserva a forma da interface.	F11 toggles fullscreen. Widescreen adapts the camera to the display aspect and preserves interface proportions.	F11 alterna la pantalla completa. El modo panorámico adapta la cámara a la proporción de la pantalla y conserva las proporciones de la interfaz.	F11 で全画面を切り替えます。ワイドモードでは画面の縦横比に合わせてカメラを調整し、インターフェースの比率を保ちます。
-Mais opções	More Options	Más opciones	追加オプション
 Compilação local	Local compilation	Compilación local	ローカルコンパイル
 Arquivos do disco	Disc files	Archivos del disco	ディスクファイル
 Confere os arquivos já importados do disco selecionado.	Checks the files imported from the selected disc.	Comprueba los archivos importados del disco seleccionado.	選択中のディスクから読み込んだファイルを確認します。
@@ -338,8 +318,6 @@ Abrir log da preparação	Open build log	Abrir registro de compilación	コン�
 Execução do jogo	Game session	Sesión de juego	ゲームの実行
 Veja as mensagens da última execução do jogo.	See messages from the latest game session.	Consulta los mensajes de la última sesión de juego.	前回ゲームを起動したときのメッセージを確認できます。
 Abrir log do jogo	Open game log	Abrir registro del juego	ゲームログを開く
-Cartão de memória	Memory card	Tarjeta de memoria	メモリーカード
-Importe seu cartão de PS2 ou exporte uma cópia.	Import your PS2 memory card or export a copy.	Importa tu tarjeta de memoria de PS2 o exporta una copia.	PS2 のメモリーカードを読み込むか、コピーを書き出します。
 Preferências da interface	Interface preferences	Preferencias de la interfaz	インターフェース設定
 Restaura os sons e o modo de exibição do launcher.	Resets launcher sounds and display mode.	Restablece los sonidos y el modo de visualización del lanzador.	ランチャーのサウンドと表示モードを初期設定に戻します。
 Restaurar preferências da interface?	Reset interface preferences?	¿Restablecer las preferencias de la interfaz?	インターフェース設定を初期設定に戻しますか?
@@ -435,7 +413,6 @@ Sincronização vertical (VSync)	Vertical sync (VSync)	Sincronización vertical 
 Limitar a 30 fps	Cap at 30 FPS	Limitar a 30 FPS	30 FPS に制限
 Geração de quadros	Frame generation	Generación de fotogramas	フレーム生成
 Desabilitado	Disabled	Desactivada	無効
-Qualidade individual	Individual quality settings	Ajustes individuales de calidad	個別の画質設定
 Filtro de texturas	Texture filtering	Filtrado de texturas	テクスチャフィルタリング
 Mais próximo	Nearest neighbor	Vecino más próximo	最近傍
 Bilinear	Bilinear	Bilineal	バイリニア
@@ -449,9 +426,7 @@ Escolha do jogo	Game default	Opción del juego	ゲームの既定値
 Mais detalhado	More detailed	Más detallado	より詳細
 Máximo	Maximum	Máximo	最大
 Detalhe da água	Water detail	Detalle del agua	水面の詳細度
-Resolução interna (×)	Internal resolution (×)	Resolución interna (×)	内部解像度（×）
 Suavização de bordas (FXAA)	Anti-aliasing (FXAA)	Suavizado de bordes (FXAA)	アンチエイリアス（FXAA）
-Efeitos do renderizador	Rendering effects	Efectos de renderizado	描画エフェクト
 Transparências precisas	Exact transparency	Transparencia precisa	正確な透過処理
 Bloom	Bloom	Bloom	ブルーム
 Névoa por distância	Distance fog	Niebla por distancia	距離フォグ
@@ -480,3 +455,51 @@ Deseja sair das configurações sem salvar suas alterações?	Leave settings wit
 Descartar alterações	Discard changes	Descartar cambios	変更を破棄
 Genisson Emilio lidera o desenvolvimento e a manutenção deste port para Windows, Linux e Android. Seu trabalho inclui a integração do runtime, melhorias de renderização e desempenho, controles, launcher, validação e distribuição.	Genisson Emilio leads development and maintenance of this port for Windows, Linux, and Android. His work includes runtime integration, rendering and performance improvements, controls, the launcher, testing, and distribution.	Genisson Emilio lidera el desarrollo y mantenimiento de este port para Windows, Linux y Android. Su trabajo incluye la integración del entorno de ejecución, las mejoras gráficas y de rendimiento, los controles, el lanzador, las pruebas y la distribución.	Genisson Emilio は Windows、Linux、Android 向けのこの移植版の開発と保守を主導しています。ランタイムの統合、描画とパフォーマンスの改善、操作、ランチャー、検証、配布を担当しています。
 O port se apoia no trabalho de HenryKun55 e colaboradores no Celosia (GPL-3.0) e de ran-j e colaboradores no PS2Recomp. Tenkaichi3Decomp é uma referência para o PS2. ForbiddenMemoriesPC e CrashBandicootPC são referências para o launcher. Shadow of the Colossus pertence a seus respectivos titulares.	This port builds on Celosia (GPL-3.0) by HenryKun55 and contributors and PS2Recomp by ran-j and contributors. Tenkaichi3Decomp is a PS2 reference. ForbiddenMemoriesPC and CrashBandicootPC are launcher references. Shadow of the Colossus belongs to its respective rights holders.	Este port se basa en Celosia (GPL-3.0), de HenryKun55 y colaboradores, y en PS2Recomp, de ran-j y colaboradores. Tenkaichi3Decomp es una referencia para PS2. ForbiddenMemoriesPC y CrashBandicootPC son referencias para el lanzador. Shadow of the Colossus pertenece a sus respectivos titulares.	この移植版は HenryKun55 と貢献者による Celosia（GPL-3.0）と ran-j と貢献者による PS2Recomp を基盤としています。PS2 の参考は Tenkaichi3Decomp、ランチャーの参考は ForbiddenMemoriesPC と CrashBandicootPC です。『ワンダと巨像』の権利は各権利者に帰属します。
+Setas mover · Enter confirmar · Esc voltar · F1 configurações · F11 tela cheia	Arrows move · Enter confirm · Esc back · F1 settings · F11 full screen	Flechas mover · Enter confirmar · Esc volver · F1 ajustes · F11 pantalla completa	矢印 移動 · Enter 決定 · Esc 戻る · F1 設定 · F11 全画面
+Direcional/analógico mover · {confirm} confirmar · {back} voltar · {tabs} trocar aba · {start} jogar · Select configurações	D-pad/stick move · {confirm} confirm · {back} back · {tabs} change tab · {start} play · Select settings	Cruceta/stick mover · {confirm} confirmar · {back} volver · {tabs} cambiar pestaña · {start} jugar · Select ajustes	方向キー/スティック 移動 · {confirm} 決定 · {back} 戻る · {tabs} タブ切替 · {start} プレイ · Select 設定
+Jogo	Game	Juego	ゲーム
+Saves	Saves	Partidas	セーブ
+Sobre	About	Acerca de	情報
+Geral	General	General	一般
+Manutenção	Maintenance	Mantenimiento	メンテナンス
+Disco pronto	Disc ready	Disco listo	ディスク準備完了
+Edição USA	USA edition	Edición USA	北米版
+Edição PAL	PAL edition	Edición PAL	欧州版
+Trocar disco	Change disc	Cambiar disco	ディスクを変更
+Abrindo…	Opening…	Abriendo…	起動中…
+Preparando…	Preparing…	Preparando…	準備中…
+{unlocked} de {total}	{unlocked} of {total}	{unlocked} de {total}	{unlocked} / {total}
+Colossos derrotados	Colossi defeated	Colosos derrotados	倒した巨像
+Novidades da {version}	What's new in {version}	Novedades de {version}	{version} の新機能
+Escolha o seu disco para começar	Choose your disc to begin	Elige tu disco para empezar	ディスクを選んで始めましょう
+Arraste o arquivo para cá ou procure no computador. ISO, RAR, ZIP ou 7Z, edições USA e PAL.	Drag the file here or browse your computer. ISO, RAR, ZIP or 7Z, USA and PAL editions.	Arrastra el archivo aquí o búscalo en tu PC. ISO, RAR, ZIP o 7Z, ediciones USA y PAL.	ここにファイルをドラッグするか、PC から選択してください。ISO、RAR、ZIP、7Z、北米版と欧州版に対応。
+Dica: você também pode arrastar o arquivo para a janela.	Tip: you can also drag the file onto the window.	Consejo: también puedes arrastrar el archivo a la ventana.	ヒント：ファイルをウィンドウにドラッグすることもできます。
+Escolha o disco	Choose the disc	Elige el disco	ディスクを選択
+O launcher confere a edição. Seu arquivo fica apenas neste computador.	The launcher checks the edition. Your file stays on this computer.	El iniciador comprueba la edición. Tu archivo se queda en este PC.	ランチャーが版を確認します。ファイルはこの PC にのみ保存されます。
+Aguarde a preparação	Wait for the preparation	Espera la preparación	準備を待つ
+O jogo é compilado uma vez, no seu computador. Você acompanha o progresso aqui.	The game is compiled once, on your computer. You can follow the progress here.	El juego se compila una vez, en tu PC. Puedes seguir el progreso aquí.	ゲームは PC 上で一度だけコンパイルされます。進行状況はここに表示されます。
+Jogue	Play	Juega	プレイ
+Nas próximas vezes, é só clicar em Iniciar jogo.	From then on, just click Play.	Las próximas veces, solo haz clic en Jugar.	次回からは「プレイ」をクリックするだけです。
+Tela	Display	Pantalla	画面
+Qualidade	Quality	Calidad	画質
+Efeitos	Effects	Efectos	エフェクト
+Modo de exibição	Display mode	Modo de pantalla	表示モード
+F11 alterna entre janela e tela cheia.	F11 switches between window and full screen.	F11 alterna entre ventana y pantalla completa.	F11でウィンドウと全画面を切り替えます。
+Proporção	Aspect ratio	Relación de aspecto	アスペクト比
+Tela larga adapta a câmera à proporção da tela e preserva a forma da interface.	Widescreen fits the camera to the screen shape and keeps the interface undistorted.	La pantalla ancha adapta la cámara a la proporción de la pantalla y conserva la forma de la interfaz.	ワイドスクリーンはカメラを画面比率に合わせ、インターフェースの形を保ちます。
+Resolução interna	Internal resolution	Resolución interna	内部解像度
+Resolução {scale}×	{scale}× resolution	Resolución {scale}×	解像度 {scale}×
+Se o jogo estiver lento, reduza este ajuste primeiro.	If the game is slow, lower this setting first.	Si el juego va lento, reduce primero este ajuste.	動作が遅い場合は、まずこの設定を下げてください。
+Deixa o chão e as paredes nítidos à distância.	Keeps floors and walls sharp in the distance.	Mantiene nítidos el suelo y las paredes a distancia.	遠くの地面や壁を鮮明に保ちます。
+Define quando os modelos simplificados aparecem.	Sets when simplified models appear.	Define cuándo aparecen los modelos simplificados.	簡略化されたモデルが表示される距離を設定します。
+Resolução dos reflexos na água.	Resolution of the reflections on water.	Resolución de los reflejos en el agua.	水面の反射の解像度です。
+Reduz o serrilhado nos contornos.	Reduces jagged edges on outlines.	Reduce los dientes de sierra en los contornos.	輪郭のギザギザを軽減します。
+Idioma	Language	Idioma	言語
+Jogo e som	Game and sound	Juego y sonido	ゲームと音
+Mouse	Mouse	Ratón	マウス
+Câmera	Camera	Cámara	カメラ
+Salvar estado rápido	Quick save	Guardado rápido	クイックセーブ
+Carregar estado rápido	Quick load	Carga rápida	クイックロード
+Gerenciar estados, configurações e sair	Manage states, settings and exit	Gestionar estados, ajustes y salir	ステート管理、設定、終了
+Estados rápidos	Quick states	Estados rápidos	クイックステート
+Baixando {percent}%	Downloading {percent}%	Descargando {percent}%	ダウンロード中 {percent}%

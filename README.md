@@ -189,7 +189,7 @@ time spent in the game, the renderer, GPU readback and render waits.
 Open **About** to create a shortcut in your applications menu. The data location
 is `~/.local/share/ShadowOfTheColossusPC` on Linux (under `XDG_DATA_HOME` if set)
 and `%LOCALAPPDATA%\ShadowOfTheColossusPC` on Windows. Saves are memory card
-images in `player/memcards`. Use **My saves** to import or export an 8 MB
+images in `player/memcards`. Use the **Saves** tab to import or export an 8 MB
 PS2/PCSX2 memory card (`.ps2`, 8,650,752 bytes) between computers. Close the
 game before transferring it. Importing a card backs up the previous card in
 `player/memcards/backups`. After importing, choose **Load Game** from the game’s
@@ -199,15 +199,15 @@ disc image stays intact.
 
 ## Launcher preferences and updates
 
-Select **Full screen** in the footer or press **F11** to toggle launcher full
-screen. The launcher remembers this preference. Tabs and the save and exit
-shortcuts stay visible as the page scrolls. Use **Settings → Interface sounds
-→ Apply** to change whether navigation and confirmation sounds play.
+Select the full-screen icon in the title bar or press **F11** to toggle launcher
+full screen. The launcher remembers this preference. The tabs stay visible as
+the page scrolls. Use **Settings → Interface sounds → Apply** to change whether
+navigation and confirmation sounds play.
 
-The launcher checks public GitHub releases on startup. On the **Home** tab,
-the **Updates** panel appears below **Your game**. When a compatible version
-is available, the panel displays **Update**. Select **Check now** to check again
-and see whether the launcher is up to date.
+The launcher checks public GitHub releases on startup. When a compatible version
+is available, **Update** takes the place of the installed version in the title
+bar. Otherwise, select the version number to check again. The **Game** tab shows
+the result of the check and the main changes of the installed version.
 
 For the Linux tarball and Windows ZIP, **Update** downloads the package,
 verifies the SHA-256 published by GitHub, updates the launcher in the same
@@ -234,7 +234,7 @@ into `data/`. Allow enough space for the copy. The earlier profile stays
 available for rollback and for RecompLauncher. After updating from an older
 launcher, close it and open the new executable normally to start the transfer.
 **Settings → Portable mode** shows the active path and lets you switch profiles.
-For memory-card transfers, use **More Options → My saves**. RecompLauncher
+For memory-card transfers, use the **Saves** tab. RecompLauncher
 continues to manage its own profile and cloud saves.
 
 ### Linux AppImage
@@ -259,7 +259,7 @@ On Windows and Linux, press **F5** to quick save and **F8** to quick load. In **
 choose the quick slot or one of five manual slots to save, load, or delete a
 state. The manager displays timestamps and file sizes and asks for confirmation
 before overwriting or deleting a slot. Files are stored in `player/savestates`.
-The launcher displays the shortcuts and opens the folder from **My saves**.
+The launcher displays the shortcuts and opens the folder from the **Saves** tab.
 
 Save states capture execution state, memory, audio, and native services. They
 can carry across updates of the same disc edition when the state schema and
@@ -388,13 +388,13 @@ recognized by SDL2 use the bundled mappings and the profile saved through
 is connected. Controller navigation works while the launcher window has focus.
 The launcher releases the device while the game or calibration is open.
 
-**Select/Back** or **F1** opens the launcher’s slide-out menu. Focus stays in
-the menu until you choose a page or go back. Buttons grow when focused or
+**Select/Back** or **F1** opens the launcher’s settings and returns to the game.
+Page Up and Page Down switch tabs. Buttons grow when focused or
 hovered, and their clickable areas stay the same size. **F11** toggles launcher
 full screen. Arrow keys, Enter, and Esc also work with Steam Input profiles
 that emulate the keyboard. The launcher detects newly connected controllers
-and combines physical and virtual input to avoid duplicate confirmations. The
-**Controls** tab shows detected devices and flags unmapped controllers.
+and combines physical and virtual input to avoid duplicate confirmations.
+**Settings → Controls** shows detected devices and flags unmapped controllers.
 
 Under **Settings → In-game button icons**, choose **Automatic**, **PlayStation**,
 **Xbox**, or **Keyboard and mouse**. For new profiles, **Automatic** is the

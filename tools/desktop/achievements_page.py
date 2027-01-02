@@ -1,151 +1,122 @@
 """GTK collection view for achievements earned in the launcher's active profile."""
 
-from gi.repository import GdkPixbuf, GLib, Gtk, Pango
+from gi.repository import GLib, Gtk
 
 from achievement_data import PROGRESS_FILE, RARITIES, load_catalog, load_progress, unlock_date
 from language import translate as tr
 from model import SOURCE_ROOT, assets_directory
+from widgets import Icon, Medal, box, label, style
 
 
-def style(widget, *names):
-    context = widget.get_style_context()
-    for name in names:
-        context.add_class(name)
-    return widget
-
-
-def label(text, *names, wrap=False):
-    widget = style(Gtk.Label(label=text, xalign=0), *names)
-    if wrap:
-        widget.set_line_wrap(True)
-        widget.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-        widget.set_max_width_chars(44)
-    return widget
-
-
-class AchievementRow(Gtk.Box):
+class AchievementCard(Gtk.Box):
     def __init__(self, achievement, directory, language):
-        super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
         style(self, "achievement-row")
         self.language = language
-        self.icon = style(Gtk.Image(), "achievement-icon")
-        self.icon.set_size_request(50, 50)
-        self.icon.set_valign(Gtk.Align.CENTER)
-        self.pack_start(self.icon, False, False, 0)
         try:
-            self.color = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(directory / achievement.icon), 48, 48, True)
+            self.icon = Medal(directory / achievement.icon, 70)
         except GLib.Error:
-            self.color = self.grayscale = None
-        else:
-            self.grayscale = self.color.copy()
-            self.color.saturate_and_pixelate(self.grayscale, 0.08, False)
+            self.icon = Icon("trophy", 40)
+        self.pack_start(self.icon, False, False, 0)
 
         name, description = achievement.text(language)
-        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER)
-        info.pack_start(label(name, "achievement-name", wrap=True), False, False, 0)
-        info.pack_start(label(description, "achievement-description", wrap=True), False, False, 0)
-        self.pack_start(info, True, True, 0)
-
-        details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER)
-        rarity = style(Gtk.Label(label=tr(RARITIES[achievement.rarity]), halign=Gtk.Align.END),
-                       "achievement-rarity", f"rarity-{achievement.rarity}")
+        info = box(spacing=2)
+        info.set_valign(Gtk.Align.CENTER)
+        for text, name in ((name, "achievement-name"), (description, "muted")):
+            line = label(text, name, wrap=True)
+            line.set_width_chars(20)
+            line.set_max_width_chars(34)
+            info.pack_start(line, False, False, 0)
+        details = box(Gtk.Orientation.HORIZONTAL, spacing=9)
+        rarity = label(tr(RARITIES[achievement.rarity]), "small", f"rarity-{achievement.rarity}")
         rarity.set_tooltip_text(tr("Raridade estimada pela dificuldade"))
         details.pack_start(rarity, False, False, 0)
-        self.status = style(Gtk.Label(halign=Gtk.Align.END), "achievement-status")
+        self.status = label("", "small", "muted")
         details.pack_start(self.status, False, False, 0)
-        self.date = style(Gtk.Label(halign=Gtk.Align.END), "achievement-date")
-        self.date.set_no_show_all(True)
-        details.pack_start(self.date, False, False, 0)
-        self.pack_end(details, False, False, 0)
+        info.pack_start(details, False, False, 3)
+        self.pack_start(info, True, True, 0)
 
     def set_progress(self, timestamp):
         unlocked = timestamp is not None
         context = self.get_style_context()
         (context.add_class if unlocked else context.remove_class)("achievement-unlocked")
-        if self.color is not None:
-            self.icon.set_from_pixbuf(self.color if unlocked else self.grayscale)
-        else:
-            fallback = "emblem-ok-symbolic" if unlocked else "changes-prevent-symbolic"
-            self.icon.set_from_icon_name(fallback, Gtk.IconSize.DND)
-        self.icon.set_opacity(1 if unlocked else .73)
+        if isinstance(self.icon, Medal):
+            self.icon.set_unlocked(unlocked)
         date = unlock_date(timestamp, self.language) if unlocked else ""
-        self.status.set_text(tr("Desbloqueada" if unlocked else "Bloqueada"))
-        self.date.set_text(date)
-        self.date.set_visible(bool(date))
+        self.status.set_text(date or tr("Desbloqueada" if unlocked else "Bloqueada"))
 
 
 class AchievementsPage(Gtk.Box):
     def __init__(self, library, language):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        style(self, "achievements-page")
-        self.set_size_request(510, -1)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.language = language
         self.progress_path = library.player_directory / PROGRESS_FILE
         bundle = assets_directory() / "achievements"
         self.directory = bundle if bundle.is_dir() else SOURCE_ROOT / "game/achievements"
         self.rows = {}
+        self.catalog = ()
         self.progress = {}
         self.filter = "all"
 
-        summary = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=11), "achievement-summary")
-        summary.pack_start(label(tr("Conquistas"), "achievement-title"), False, False, 0)
-        self.pack_start(summary, False, False, 0)
-
-        self.summary = style(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), "achievement-overview")
-        metrics = Gtk.Box(spacing=12)
-        self.count = label("", "achievement-count")
-        self.count.set_valign(Gtk.Align.CENTER)
+        heading = box(Gtk.Orientation.HORIZONTAL, spacing=30)
+        self.pack_start(heading, False, False, 0)
+        self.summary = box(spacing=6)
+        self.summary.set_size_request(420, -1)
+        self.summary.pack_start(label(tr("Conquistas"), "section-title"), False, False, 0)
+        metrics = box(Gtk.Orientation.HORIZONTAL, spacing=12)
+        self.count = label("", "muted")
         metrics.pack_start(self.count, True, True, 0)
-        self.percent = style(Gtk.Label(halign=Gtk.Align.END), "achievement-percent")
+        self.percent = label("", "accent")
         metrics.pack_end(self.percent, False, False, 0)
         self.summary.pack_start(metrics, False, False, 0)
-        self.bar = style(Gtk.ProgressBar(), "achievement-progress")
+        self.bar = Gtk.ProgressBar()
         self.bar.get_accessible().set_name(tr("Progresso deste perfil"))
+        self.bar.set_tooltip_text(tr("Progresso deste perfil"))
         self.summary.pack_start(self.bar, False, False, 0)
-        self.summary.pack_start(label(tr("Progresso deste perfil"), "achievement-local"), False, False, 0)
-        self.summary.show_all()
-        self.summary.set_no_show_all(True)
-        self.summary.hide()
-        summary.pack_start(self.summary, False, False, 0)
+        heading.pack_start(self.summary, False, False, 0)
 
-        self.filters = style(Gtk.Box(spacing=6), "achievement-filters")
-        self.filters.set_no_show_all(True)
+        self.filters = box(Gtk.Orientation.HORIZONTAL, spacing=4, classes=("segments",))
+        self.filters.set_valign(Gtk.Align.END)
         group = None
         for key, text in (("all", "Todas"), ("unlocked", "Desbloqueadas"), ("locked", "Bloqueadas")):
-            button = style(Gtk.RadioButton.new_with_label_from_widget(group, tr(text)), "achievement-filter")
+            button = style(Gtk.RadioButton.new_with_label_from_widget(group, tr(text)), "segment")
             button.set_mode(False)
             button.connect("toggled", self.on_filter, key)
-            button.show_all()
             self.filters.pack_start(button, False, False, 0)
             group = button
-        self.pack_start(self.filters, False, False, 0)
+        heading.pack_end(self.filters, False, False, 0)
 
-        self.notice = label("", "achievement-notice", wrap=True)
+        self.notice = label("", "notice", wrap=True)
         self.notice.set_no_show_all(True)
         self.pack_start(self.notice, False, False, 0)
 
-        self.collection = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
+        self.collection = Gtk.FlowBox(homogeneous=True, selection_mode=Gtk.SelectionMode.NONE,
+                                      min_children_per_line=1, max_children_per_line=3,
+                                      column_spacing=12, row_spacing=12)
+        self.collection.set_sort_func(self.compare)
+        self.collection.set_filter_func(self.matches)
         self.pack_start(self.collection, False, False, 0)
-        self.empty = label("", "achievement-notice", wrap=True)
+        self.empty = label("", "notice", wrap=True)
         self.empty.set_no_show_all(True)
         self.pack_start(self.empty, False, False, 0)
 
     def refresh(self):
         if not self.rows:
             try:
-                catalog = load_catalog(self.directory)
+                self.catalog = load_catalog(self.directory)
             except (OSError, ValueError) as error:
                 self.notice.set_text(tr("Não foi possível carregar o catálogo de conquistas."))
                 self.notice.set_tooltip_text(str(error))
                 self.notice.show()
                 return
-            for achievement in catalog:
-                row = AchievementRow(achievement, self.directory, self.language)
-                self.collection.pack_start(row, False, False, 0)
-                row.show_all()
-                self.rows[achievement.id] = row
-            self.summary.show()
-            self.filters.show()
+            for achievement in self.catalog:
+                card = AchievementCard(achievement, self.directory, self.language)
+                child = Gtk.FlowBoxChild(can_focus=False)
+                child.achievement = achievement.id
+                child.add(card)
+                child.show_all()
+                self.collection.add(child)
+                self.rows[achievement.id] = card
 
         try:
             self.progress = load_progress(self.progress_path, set(self.rows))
@@ -161,12 +132,20 @@ class AchievementsPage(Gtk.Box):
         self.percent.set_text(f"{unlocked * 100 // total}%")
         self.bar.set_fraction(unlocked / total)
 
-        order = sorted(self.rows, key=lambda key: (key not in self.progress, -self.progress.get(key, 0)))
-        for position, key in enumerate(order):
-            row = self.rows[key]
-            row.set_progress(self.progress.get(key))
-            self.collection.reorder_child(row, position)
+        for key, card in self.rows.items():
+            card.set_progress(self.progress.get(key))
+        self.collection.invalidate_sort()
         self.apply_filter()
+
+    def compare(self, first, second):
+        """List the latest unlocks first, then the locked ones in campaign order."""
+        order = [achievement.id for achievement in self.catalog]
+        keys = [(child.achievement not in self.progress, -self.progress.get(child.achievement, 0),
+                 order.index(child.achievement)) for child in (first, second)]
+        return (keys[0] > keys[1]) - (keys[0] < keys[1])
+
+    def matches(self, child):
+        return self.filter == "all" or (child.achievement in self.progress) == (self.filter == "unlocked")
 
     def on_filter(self, button, key):
         if button.get_active():
@@ -174,12 +153,9 @@ class AchievementsPage(Gtk.Box):
             self.apply_filter()
 
     def apply_filter(self):
-        visible = 0
-        for key, row in self.rows.items():
-            unlocked = key in self.progress
-            show = self.filter == "all" or unlocked == (self.filter == "unlocked")
-            row.set_visible(show)
-            visible += show
+        self.collection.invalidate_filter()
+        visible = {"all": len(self.rows), "unlocked": len(self.progress),
+                   "locked": len(self.rows) - len(self.progress)}[self.filter]
         if self.filter == "unlocked":
             self.empty.set_text(tr("Nenhuma conquista desbloqueada ainda."))
         elif self.filter == "locked":

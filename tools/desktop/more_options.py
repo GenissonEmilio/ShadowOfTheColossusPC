@@ -1,55 +1,30 @@
-"""Support and maintenance actions for the GTK launcher."""
+"""Support and maintenance actions, a category of the launcher's settings."""
 import threading
 
 from gi.repository import GLib, Gtk
 
-import controller_focus
 from language import PREFERENCES, translate as tr
 from model import atomic_json
 from motion import FocusButton
+from widgets import box, label, style
 
 
 class MoreOptions:
-    def __init__(self, launcher, *, box, label, style):
+    def __init__(self, launcher):
         self.launcher = launcher
         self.verifying = False
         self.verification_disc = None
-        self.page = box(spacing=9, classes=("more-options-page",))
-        heading = box(Gtk.Orientation.HORIZONTAL, spacing=16, classes=("more-options-heading",))
-        self.title = label(tr("Mais opções"), "section-title")
-        heading.pack_start(self.title, True, True, 0)
-        self.back_button = style(FocusButton(label=tr("Voltar")), "secondary")
-        self.back_button.set_valign(Gtk.Align.CENTER)
-        self.back_button.set_no_show_all(True)
-        self.back_button.connect("clicked", lambda *_: self.close_saves())
-        heading.pack_start(self.back_button, False, False, 0)
-        self.close_button = style(FocusButton(label=tr("Fechar")), "secondary")
-        self.close_button.set_valign(Gtk.Align.CENTER)
-        self.close_button.connect("clicked", lambda *_: launcher.set_more_options_open(False))
-        heading.pack_start(self.close_button, False, False, 0)
-        self.page.pack_start(heading, False, False, 0)
-        self.views = Gtk.Stack()
-        self.views.set_hhomogeneous(False)
-        self.views.set_vhomogeneous(False)
-        self.page.pack_start(self.views, False, False, 0)
-        panel = self.actions = box(classes=("more-options-panel",))
-        self.views.add_named(panel, "actions")
-        self.saves_panel = None
+        self.page = panel = box()
         actions = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
 
-        def add_row(icon, title, description, button):
-            row = box(Gtk.Orientation.HORIZONTAL, spacing=16, classes=("more-options-row",))
-            image = label(icon, "more-options-icon")
-            image.set_width_chars(2)
-            image.set_xalign(.5)
-            image.set_valign(Gtk.Align.CENTER)
-            row.pack_start(image, False, False, 0)
-            info = box(spacing=4)
+        def add_row(title, description, button):
+            row = box(Gtk.Orientation.HORIZONTAL, spacing=24, classes=("setting-row",))
+            info = box(spacing=2)
             info.set_valign(Gtk.Align.CENTER)
-            info.pack_start(label(tr(title), "panel-title", wrap=True), False, False, 0)
-            info.pack_start(label(tr(description), "muted", wrap=True), False, False, 0)
+            info.pack_start(label(tr(title), "setting-title", wrap=True), False, False, 0)
+            info.pack_start(label(tr(description), "small", "muted", wrap=True), False, False, 0)
             row.pack_start(info, True, True, 0)
-            style(button, "secondary", "more-options-action")
+            style(button, "secondary")
             button.set_valign(Gtk.Align.CENTER)
             actions.add_widget(button)
             row.pack_end(button, False, False, 0)
@@ -61,12 +36,12 @@ class MoreOptions:
             button.connect("clicked", callback)
             return button
 
-        add_row("▦", "Compilação local",
+        add_row("Compilação local",
                 "Prepara a compilação em segundo plano. Inicie o jogo quando quiser.",
                 launcher.compile_button)
 
         self.verify_button = action("Verificar arquivos", self.verify)
-        verify_info = add_row("✓", "Arquivos do disco",
+        verify_info = add_row("Arquivos do disco",
                               "Confere os arquivos já importados do disco selecionado.",
                               self.verify_button)
         self.verify_status = label("", "status", wrap=True)
@@ -83,47 +58,17 @@ class MoreOptions:
             path = launcher.library.directory / filename
             button = action(caption, lambda _, path=path: launcher.open_desktop_path(path))
             button.set_tooltip_text(filename)
-            add_row("≡", title, description, button)
+            add_row(title, description, button)
             self.logs.append((path, button))
 
-        self.saves_button = action("Meus saves", self.open_saves)
-        add_row("▣", "Cartão de memória",
-                "Importe seu cartão de PS2 ou exporte uma cópia.",
-                self.saves_button)
         self.reset_button = action("Restaurar padrão", self.reset_preferences)
-        reset_info = add_row("↻", "Preferências da interface",
+        reset_info = add_row("Preferências da interface",
                              "Restaura os sons e o modo de exibição do launcher.",
                              self.reset_button)
         self.reset_status = label("", "status", "ready", wrap=True)
         self.reset_status.set_no_show_all(True)
         reset_info.pack_start(self.reset_status, False, False, 0)
         self.refresh()
-
-    def open_saves(self, *_):
-        if self.saves_panel is not None:
-            return
-        self.saves_panel = self.launcher.build_saves_panel(self.launcher.window)
-        self.launcher.connect_feedback(self.saves_panel)
-        self.views.add_named(self.saves_panel, "saves")
-        self.saves_panel.show_all()
-        self.views.set_visible_child(self.saves_panel)
-        self.title.set_text(tr("Meus saves"))
-        self.back_button.show()
-        adjustment = self.launcher.more_scroller.get_vadjustment()
-        adjustment.set_value(adjustment.get_lower())
-        controller_focus.grab(self.back_button)
-
-    def close_saves(self, *, restore_focus=True):
-        if self.saves_panel is None:
-            return False
-        self.views.set_visible_child(self.actions)
-        self.saves_panel.destroy()
-        self.saves_panel = None
-        self.back_button.hide()
-        self.title.set_text(tr("Mais opções"))
-        if restore_focus:
-            controller_focus.grab(self.saves_button)
-        return True
 
     def refresh(self):
         launcher = self.launcher

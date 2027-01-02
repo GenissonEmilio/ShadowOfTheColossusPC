@@ -12,6 +12,9 @@ def widgets(root):
 def focusables(root):
     if not (root.get_visible() and root.get_child_visible() and root.is_sensitive()):
         return
+    if isinstance(root, Gtk.Window) and root.get_titlebar() is not None:
+        # Container children leave out the title bar, where the launcher's tabs are.
+        yield from focusables(root.get_titlebar())
     if isinstance(root, Gtk.ComboBox) and not root.get_has_entry():
         # A non-editable combo delegates focus to its internal button.
         yield root

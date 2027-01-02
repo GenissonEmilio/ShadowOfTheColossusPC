@@ -49,24 +49,16 @@ main.fetch_release_notes = lambda update: '# Novidades\n- Ajustes.' if update ==
 args = argparse.Namespace(data_dir=data, page='home', rom=None, test_game=False, screenshot=None)
 app = Launcher(args)
 try:
-    body = app.stack.get_parent()
-    assert all(getattr(body, 'get_margin_' + edge)() == 0
-               for edge in ('top', 'bottom', 'start', 'end'))
-    padding = body.get_style_context().get_padding(Gtk.StateFlags.NORMAL)
-    assert min(padding.left, padding.top, padding.right, padding.bottom) > 0
     assert not app.update_button.get_visible()
     settle(lambda: app.update_button.get_visible())
     assert calls == [main.VERSION], calls
     assert app.update_button.get_label() == 'Atualizar para 0.4.2'
     assert app.update_status_label.get_text() == 'Versão 0.4.2 disponível.'
-    assert app.check_button.get_parent() == app.update_status_label.get_parent().get_parent()
-    assert app.check_button.is_ancestor(app.status_strip) and app.check_button.is_visible()
-    assert app.more_button.is_ancestor(app.navigation_rail)
-    assert app.update_button.is_ancestor(app.status_strip)
-    app.set_more_options_open(True)
-    assert app.stack.get_visible_child_name() == 'home' and not app.update_button.is_sensitive()
-    app.set_more_options_open(False)
-    assert app.check_button.is_visible() and app.update_button.is_sensitive()
+    # In the title bar, in place of the version, on every page.
+    assert app.update_button.is_ancestor(app.header) and not app.check_button.get_visible()
+    app.navigate('settings')
+    assert app.update_button.is_visible() and app.update_button.is_sensitive()
+    app.navigate('home')
     assert app.notes_button.is_visible()
     app.notes_button.clicked()
     dialog = next(window for window in Gtk.Window.list_toplevels()
@@ -78,11 +70,10 @@ try:
            == 'Novidades\n• Ajustes.')
     dialog.response(Gtk.ResponseType.CLOSE)
 
-    app.check_button.clicked()
+    app.check_updates()
     settle(lambda: app.update_status_label.get_text() == 'O launcher já está atualizado.')
     assert not app.update_button.get_visible()
-    assert not app.notes_button.get_visible()
-    assert app.check_button.get_sensitive()
+    assert app.check_button.get_visible() and app.check_button.get_sensitive()
 
     app.check_button.clicked()
     settle(lambda: app.update_status_label.get_tooltip_text() == 'TLS test failure')
