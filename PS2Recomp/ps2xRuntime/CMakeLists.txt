@@ -476,6 +476,7 @@ add_library(ps2_runtime STATIC
     src/lib/host_ui.cpp
     src/lib/state_manager.cpp
     src/lib/desktop_video.cpp
+    src/lib/desktop_keep_awake.cpp
     src/lib/ps2_rom_device.cpp
     src/lib/ps2_vfs.cpp
     src/lib/ps2_runtime.cpp

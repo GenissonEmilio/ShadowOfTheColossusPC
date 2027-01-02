@@ -26,6 +26,7 @@
 #include "runtime/state_manager.h"
 #include "runtime/desktop_input.h"
 #include "runtime/desktop_video.h"
+#include "desktop_keep_awake.h"
 #if defined(PS2X_DESKTOP_VIDEO)
 #include "coop/coop_view.h"
 #endif
@@ -1468,6 +1469,8 @@ bool PS2Runtime::initialize(const char *title)
         // indexes its four-slot name cache with an unbounded GLFW joystick ID.
         if (IsWindowReady())
             glfwSetJoystickCallback(nullptr);
+        if (IsWindowReady() && !std::getenv("PS2X_HIDDEN_WINDOW"))
+            desktop_keep_awake::start();
 #endif
 #if defined(__ANDROID__)
         // Keep the renderer.env reference mode on the traditional CPU path.
@@ -5096,6 +5099,7 @@ void PS2Runtime::run()
 #endif
 #endif
     ps2pad::stopRumble();
+    desktop_keep_awake::stop();
     CloseWindow();
 
     savestates::bind(nullptr);
